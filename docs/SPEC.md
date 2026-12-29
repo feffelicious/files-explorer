@@ -262,7 +262,7 @@ The main number is **size on disk**, because that is what deleting frees. File s
 - Screen reader support comes through AccessKit, which egui includes.
 - egui does not look like a native Windows app, and tidy typography takes work. The prototype (`crates/app`) was tried on the reference machine and egui was accepted.
 - Measured in the prototype with 3 million files on a 4-core cloud machine without a graphics card: arranging a 3000 × 2000 pixel treemap takes 2 to 8 ms, and an idle window uses no CPU. Smoothness on real hardware (P8) is still to be measured.
-- A search makes a second set of totals that shares names and structure with the full one, so every pane follows it without knowing about searches. It runs in the background and stops when the next letter is typed. On the same cloud machine it takes 7 to 31 ms per million files.
+- A search makes a second set of totals that shares names and structure with the full one, so every pane follows it without knowing about searches. It runs in the background and stops when the next letter is typed. On the same cloud machine it takes 7 to 31 ms per million files, and at most 24 to 33 ms on GitHub's Windows machines.
 
 ### 6.8 Code layout
 
@@ -310,7 +310,9 @@ M0 comes first because it tests the two assumptions the rest depends on: that we
 
 M1 is under way. Working: MFT scan, directory walk, index, and all size rules of section 6.5, checked against ntfs-3g on real images. On a 4-core cloud machine with 3 million files, building the tree now takes about 175 ms instead of 300, and the totals by type and age 140 ms instead of 385. Memory (P10) is met on a Windows Server drive with 1.2 million files: 79 bytes per name in the finished index, and at most about 200 MB in use during the scan, where P10 allows about 270. The scan accounts for all space in use there (C2). Still open, and only measurable on the reference machine: P1 and P6 against WizTree, P2, and P3 as far as its 1.9 million files show it.
 
-M2 is nearly complete. Working: start page, helper, scans in the background with partial results for walks, treemap, tree with sortable columns, largest files, file types, search and filters. On the 4-core cloud machine P9 is met (at most 31 ms for 1 million files), and the window has its first content after about 90 ms (P11). Both are now part of the smoothness test, to be confirmed on the reference machine together with P8. With 3 million files the app uses 398 MB, and 452 MB during a search that matches nearly all of them, where P10 allows 455.
+M2 is built, and waits for measurements on the reference machine. Working: start page, helper, scans in the background with partial results for walks, treemap, tree with sortable columns, largest files, file types, search and filters. On the 4-core cloud machine P9 is met (at most 31 ms for 1 million files), and the window has its first content after about 90 ms (P11). Both are now part of the smoothness test, to be confirmed on the reference machine together with P8. With 3 million files the app uses 398 MB, and 452 MB during a search that matches nearly all of them, where P10 allows 455.
+
+On GitHub's Windows machines the first scan waits about 1.4 s longer than later ones. The time goes into the first reads of the MFT, not into opening the drive or starting the helper, and a second program does not have to wait again. Windows may be writing out its own changes to the MFT first, but that is not confirmed. To be checked on the reference machine.
 
 ## 9. Risks
 
