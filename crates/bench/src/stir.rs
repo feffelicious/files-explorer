@@ -290,6 +290,16 @@ impl Stir {
         Ok(())
     }
 
+    /// A file that takes up less than it holds, but only once Windows has written it.
+    pub fn compressed(&self) -> io::Result<&'static str> {
+        const NAME: &str = "compressed-later";
+        let path = self.base.join(NAME);
+        File::create(&path)?;
+        Command::new("compact").args(["/c", "/q"]).arg(&path).output()?;
+        OpenOptions::new().append(true).open(path)?.write_all(&vec![b'a'; 1 << 20])?;
+        Ok(NAME)
+    }
+
     /// Small files, a thousand in each folder.
     pub fn create_many(&mut self, count: u32) -> io::Result<()> {
         for start in (0..count).step_by(1000) {

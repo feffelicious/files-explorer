@@ -218,6 +218,8 @@ Used without admin rights, for folders, and for every file system other than NTF
 
 Windows writes some things to the journal only when a file is closed. A log that a program keeps open shows its new size after that, or after the next scan. NTFS's own files are not in the journal at all.
 
+The journal also says nothing when Windows writes a compressed or sparse file from memory to the disk, which is seconds after the file was closed, and is what decides how much space it takes. So the helper looks at such files once more after 15 seconds.
+
 **While open, everything else.** Not live yet, and the status bar does not claim it. Planned: directory change notifications on the scanned root. If Windows reports lost notifications, the affected folder is rescanned.
 
 **On reopen.** The app stores the index together with the journal's ID and position. The next time it shows the stored index at once, marked "catching up", and applies everything that happened since. Catching up needs the helper, and therefore the approval in U2. The index is stored after a scan, and again whenever the journal has grown by 8 MB. So closing the app takes no time, and there is little to catch up with. A new file replaces the old one only when it is complete.

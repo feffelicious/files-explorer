@@ -28,7 +28,9 @@ pub const ATTR_BITMAP: u32 = 0xB0;
 pub const ATTR_REPARSE_POINT: u32 = 0xC0;
 
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+pub const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
 pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+pub const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
 /// Set on files whose contents have to be fetched from the cloud first.
 pub const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
 

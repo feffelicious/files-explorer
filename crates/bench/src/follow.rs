@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(250);
+/// How long it can take until everything is as it stays if nothing happens any more.
+const SETTLED: Duration = Duration::from_secs(17);
 
 /// A tree, and what it takes to keep it up to date.
 struct Followed {
@@ -128,8 +130,20 @@ fn check(drive: &str, source: &Source, stir: &mut Stir, files: u32, seconds: u64
         result
     })?;
     println!("{}", stir.summary());
-    std::thread::sleep(POLL * 2);
-    followed.catch_up(&mut follower, &probes)?;
+    let name = stir.compressed()?;
+    let begin = Instant::now();
+    let mut sizes = Vec::new();
+    while begin.elapsed() < SETTLED {
+        std::thread::sleep(POLL);
+        followed.catch_up(&mut follower, &probes)?;
+        let tree = &followed.tree;
+        let node = (0..tree.len()).find(|&n| tree.name(n as u32) == name.as_bytes());
+        let size = node.map(|n| tree.allocated[n]);
+        if sizes.last().is_none_or(|(_, last)| *last != size) {
+            sizes.push((begin.elapsed().as_secs_f32(), size));
+        }
+    }
+    println!("Size on disk of a compressed file, after so many seconds: {sizes:?}");
     println!("{}", probes.summary());
     wrong += probes.missing();
     println!("Applied {} changes in {:.1} ms", followed.changes, followed.applying.as_secs_f64() * 1e3);

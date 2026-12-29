@@ -116,12 +116,15 @@ mod live {
     use crate::win::ioctl;
     use crate::{layout, mft, now};
     use fx_ntfs::{
-        ATTR_ATTRIBUTE_LIST, AttrBody, Attributes, Batch, FIRST_USER_RECORD, Geometry, apply_fixups,
-        parse_fixed, reference, u16_at, u32_at, u64_at,
+        ATTR_ATTRIBUTE_LIST, AttrBody, Attributes, Batch, FILE_ATTRIBUTE_COMPRESSED,
+        FILE_ATTRIBUTE_SPARSE_FILE, FIRST_USER_RECORD, Geometry, apply_fixups, parse_fixed, reference,
+        u16_at, u32_at, u64_at,
     };
+    use std::collections::{HashMap, HashSet};
     use std::io;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
 
     const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
     const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
@@ -138,6 +141,12 @@ mod live {
     const BEFORE: u64 = 60 * 10_000_000;
     /// ... though not more than so many bytes of it.
     const BEFORE_BYTES: u64 = 16 << 20;
+
+    /// Files that get their size on disk only when Windows writes what is in
+    /// them from memory to the disk. The journal does not mention that, so they
+    /// are looked at once more after so long.
+    const WRITTEN_LATER: u32 = FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE;
+    const LATER: Duration = Duration::from_secs(15);
 
     /// Windows' journal of a volume.
     #[derive(Debug)]
@@ -207,6 +216,10 @@ mod live {
         waiting: Vec<u32>,
         /// Where the journal was read up to for these.
         reached: u64,
+        /// Those among them that did not change, but are looked at for the second time.
+        second: HashSet<u32>,
+        /// When to look at which files once more.
+        later: HashMap<u32, Instant>,
     }
 
     impl Follower {
@@ -226,6 +239,8 @@ mod live {
                 position: from,
                 waiting: Vec::new(),
                 reached: from.next,
+                second: HashSet::new(),
+                later: HashMap::new(),
             })
         }
 
@@ -234,6 +249,7 @@ mod live {
         pub fn read(&mut self) -> io::Result<Changes> {
             if self.waiting.is_empty() {
                 self.waiting = self.read_journal().map_err(|e| self.explain(e))?;
+                self.look_again();
             }
             let rest = self.waiting.len().saturating_sub(AT_ONCE);
             let mut records = self.waiting.split_off(rest);
@@ -241,12 +257,24 @@ mod live {
             if self.waiting.is_empty() {
                 self.position.next = self.reached;
             }
-            Ok(Changes {
-                now: self.look(&records)?,
-                records,
-                position: self.position,
-                up_to_date: self.waiting.is_empty(),
-            })
+            let now = self.look(&records)?;
+            let at = Instant::now() + LATER;
+            for file in now.files.iter().filter(|f| f.attributes & WRITTEN_LATER != 0) {
+                if !self.second.contains(&file.record) {
+                    self.later.insert(file.record, at);
+                }
+            }
+            Ok(Changes { now, records, position: self.position, up_to_date: self.waiting.is_empty() })
+        }
+
+        /// Adds the files whose time has come to those that have changed.
+        fn look_again(&mut self) {
+            let now = Instant::now();
+            let changed: HashSet<u32> = self.waiting.iter().copied().collect();
+            let due = self.later.extract_if(|_, at| *at <= now).map(|(record, _)| record);
+            self.second = due.filter(|record| !changed.contains(record)).collect();
+            self.waiting.extend(&self.second);
+            self.waiting.sort_unstable_by(|a, b| b.cmp(a));
         }
 
         /// Reads the journal to its end. Gives each record once, the lowest last.
