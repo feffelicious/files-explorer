@@ -1,5 +1,4 @@
 use fx_index::{NONE, Tree};
-#[cfg(any(windows, test))]
 use fx_ntfs::Batch;
 use fx_volume::Source;
 use fx_volume::mft::{Mft, Options, Scan};
@@ -76,6 +75,38 @@ pub fn raw(source: &Source, options: impl Fn(&Mft) -> Options) -> io::Result<(Ru
     let open = start.elapsed();
     let scan = mft.scan(options(&mft))?;
     Ok(finish(start, open, scan))
+}
+
+/// How long the pipes between helper and app take for the results of a scan,
+/// if all of them are ready at once.
+pub fn hand_over(batches: &[Batch]) -> io::Result<Duration> {
+    let batches: std::sync::Arc<[Batch]> = batches.into();
+    let all = batches.len();
+    let session = fx_ipc::Session::local(move |_, sink| {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {
+                s.spawn(|| {
+                    while let Some((order, batch)) = {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        batches.get(i).map(|b| (i as u32, b.clone()))
+                    } {
+                        let _ = sink(fx_volume::Piece { order, of: batches.len() as u32, batch });
+                    }
+                });
+            }
+        });
+        Ok(fx_ipc::Done::default())
+    })?;
+    let pieces = std::sync::Mutex::new(Vec::with_capacity(all));
+    let start = Instant::now();
+    session.scan('C', &|piece| {
+        pieces.lock().unwrap().push(piece);
+        std::ops::ControlFlow::Continue(())
+    })?;
+    let spent = start.elapsed();
+    assert_eq!(pieces.into_inner().unwrap().len(), all);
+    Ok(spent)
 }
 
 /// Scan by asking Windows for the file layout.

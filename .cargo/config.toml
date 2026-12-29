@@ -1,8 +1,9 @@
-# Lets the Windows build be produced on Linux with mingw-w64.
-[target.x86_64-pc-windows-gnu]
-linker = "x86_64-w64-mingw32-gcc"
-rustflags = ["-C", "target-feature=+crt-static"]
-
-# One self-contained .exe, without the Visual C++ runtime.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+    # One file that runs anywhere, without the Visual C++ runtime installed.
+    "-Ctarget-feature=+crt-static",
+    # Load Windows' own libraries from System32 only. Otherwise a file with the
+    # right name next to the program would be loaded, also by the helper that
+    # runs with administrator rights.
+    "-Clink-arg=/DEPENDENTLOADFLAG:0x800",
+]

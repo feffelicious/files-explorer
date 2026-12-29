@@ -1160,6 +1160,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fx-ipc"
+version = "0.0.1"
+dependencies = [
+ "crossbeam-channel",
+ "fx-ntfs",
+ "fx-volume",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "fx-ntfs"
 version = "0.0.1"
 
@@ -1177,6 +1187,7 @@ name = "fxbench"
 version = "0.0.1"
 dependencies = [
  "fx-index",
+ "fx-ipc",
  "fx-ntfs",
  "fx-volume",
  "serde",

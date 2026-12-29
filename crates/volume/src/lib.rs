@@ -13,4 +13,44 @@ pub mod walk;
 #[cfg(windows)]
 pub mod win;
 
+use fx_ntfs::Batch;
+use std::io;
+use std::ops::ControlFlow;
+use std::sync::Mutex;
+
+/// A piece of a scan's result.
+#[derive(Debug, Clone, Default)]
+pub struct Piece {
+    /// Its place among the others. They arrive in any order.
+    pub order: u32,
+    /// How many there will be, or 0 if that is not known.
+    pub of: u32,
+    pub batch: Batch,
+}
+
+/// Takes the pieces, on several threads at once. Breaking stops the scan, which
+/// then ends with [`io::ErrorKind::Interrupted`].
+pub type Sink<'a> = &'a (dyn Fn(Piece) -> ControlFlow<()> + Sync);
+
+/// Puts the pieces in order.
+pub fn in_order(mut pieces: Vec<Piece>) -> Vec<Batch> {
+    pieces.sort_unstable_by_key(|p| p.order);
+    pieces.into_iter().map(|p| p.batch).collect()
+}
+
+/// Runs a scan and keeps everything it finds.
+fn collect(scan: impl FnOnce(Sink<'_>) -> io::Result<mft::Scan>) -> io::Result<mft::Scan> {
+    let pieces = Mutex::new(Vec::new());
+    let mut done = scan(&|piece| {
+        pieces.lock().unwrap().push(piece);
+        ControlFlow::Continue(())
+    })?;
+    done.batches = in_order(pieces.into_inner().unwrap());
+    Ok(done)
+}
+
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "the scan was stopped")
+}
+
 pub use source::{AlignedBuf, Reader, Source};

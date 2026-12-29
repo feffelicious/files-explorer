@@ -6,6 +6,7 @@
 //! the place of the volume's root.
 
 use crate::mft::{Asked, Scan};
+use crate::{Piece, Sink};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FIRST_USER_RECORD, FileEntry, ROOT_RECORD};
 use std::collections::HashMap;
 use std::io;
@@ -169,8 +170,18 @@ impl Queue {
     }
 }
 
+/// How many files a thread collects before handing them over, and for how long at most.
+const PIECE: usize = 4096;
+const PIECE_TIME: Duration = Duration::from_millis(200);
+
 /// Lists `root` and everything below it, without following links to other places.
 pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
+    crate::collect(|sink| walk_into(root, threads, sink))
+}
+
+/// Like [`walk`], but hands over the results as they come. A folder can arrive
+/// after what is inside it.
+pub fn walk_into(root: &Path, threads: usize, sink: Sink<'_>) -> io::Result<Scan> {
     let start = Instant::now();
     // This also resolves a link given as the starting point.
     let root = std::fs::canonicalize(root)?;
@@ -197,7 +208,15 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
     let error = Mutex::new(None);
     let reading = AtomicU64::new(0);
     let asked = Mutex::new(asked);
-    let done = Mutex::new(vec![first]);
+    let order = AtomicU32::new(0);
+    let hand_over = |batch| {
+        let piece = Piece { order: order.fetch_add(1, Relaxed), of: 0, batch };
+        if sink(piece).is_break() {
+            error.lock().unwrap().get_or_insert(crate::stopped());
+            queue.fail();
+        }
+    };
+    hand_over(first);
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
@@ -206,6 +225,7 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
                 let mut own: Vec<Job> = Vec::new();
                 let mut spent = Duration::ZERO;
                 let mut asked_here = Asked::default();
+                let mut handed_over = Instant::now();
                 while let Some(job) = own.pop().or_else(|| queue.take(threads)) {
                     let t = Instant::now();
                     match list(&mut lister, &job, &numbers, &mut batch, &mut own, &mut asked_here) {
@@ -220,6 +240,12 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
                         }
                     }
                     spent += t.elapsed();
+                    if batch.files.len() >= PIECE
+                        || !batch.files.is_empty() && handed_over.elapsed() > PIECE_TIME
+                    {
+                        hand_over(std::mem::take(&mut batch));
+                        handed_over = Instant::now();
+                    }
                     if own.len() > 1 && queue.hungry.load(Relaxed) > 0 {
                         queue.share(&mut own);
                     }
@@ -227,7 +253,9 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
                         break;
                     }
                 }
-                done.lock().unwrap().push(batch);
+                if !queue.failed.load(Relaxed) {
+                    hand_over(batch);
+                }
                 reading.fetch_add(spent.as_nanos() as u64, Relaxed);
                 let mut asked = asked.lock().unwrap();
                 asked.files += asked_here.files;
@@ -239,7 +267,6 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
         return Err(e);
     }
     Ok(Scan {
-        batches: done.into_inner().unwrap(),
         elapsed: start.elapsed(),
         reading: Duration::from_nanos(reading.into_inner()),
         asked: asked.into_inner().unwrap(),
@@ -581,6 +608,23 @@ mod tests {
             (r"\\?\D:\a", "C:", r"\\?\D:\a\C:"),
         ] {
             assert_eq!(child(Path::new(folder), &utf16(name)).as_os_str(), expected);
+        }
+    }
+
+    #[test]
+    fn stops_when_told() {
+        let temp = Temp::new("stop");
+        for i in 0..200 {
+            std::fs::create_dir_all(temp.0.join(format!("{i}/a/b"))).unwrap();
+        }
+        for threads in [1, 8] {
+            let pieces = AtomicUsize::new(0);
+            let result = walk_into(&temp.0, threads, &|_| {
+                pieces.fetch_add(1, Relaxed);
+                std::ops::ControlFlow::Break(())
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+            assert_eq!(pieces.into_inner(), 1, "nothing comes after stopping");
         }
     }
 

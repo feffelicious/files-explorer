@@ -1,6 +1,7 @@
 //! Direct MFT scan: readers fetch chunks, parsers turn them into [`Batch`]es.
 
 use crate::source::{AlignedBuf, Reader, Source};
+use crate::{Piece, Sink};
 use fx_ntfs::{
     ATTR_ATTRIBUTE_LIST, ATTR_BITMAP, ATTR_DATA, AttrBody, Attributes, Batch, Geometry, Runs,
     VOLUME_BITMAP_RECORD, apply_fixups, parse_record, reference, u16_at, u32_at, u64_at,
@@ -310,27 +311,33 @@ impl Mft {
 
     /// Only reads, to find out how fast the disk can deliver the MFT.
     pub fn read_only(&self, options: Options) -> io::Result<Scan> {
-        self.run(options, false)
+        self.run(options, None)
     }
 
     /// Reads and parses every record.
     pub fn scan(&self, options: Options) -> io::Result<Scan> {
-        let mut scan = self.run(options, true)?;
-        let start = Instant::now();
-        for batch in &mut scan.batches {
-            for record in std::mem::take(&mut batch.torn) {
-                match self.fetch(record)? {
-                    Some(good) => {
-                        scan.reread += 1;
-                        batch.stats.torn -= 1;
-                        batch.append(&good);
-                    }
-                    None => batch.torn.push(record),
+        crate::collect(|sink| self.scan_into(options, sink))
+    }
+
+    /// Reads and parses every record, and hands over the results as they come.
+    pub fn scan_into(&self, options: Options, sink: Sink<'_>) -> io::Result<Scan> {
+        self.run(options, Some(sink))
+    }
+
+    /// Reads records again that were caught mid-write. Returns how many came out right.
+    fn mend(&self, batch: &mut Batch) -> io::Result<u64> {
+        let mut mended = 0;
+        for record in std::mem::take(&mut batch.torn) {
+            match self.fetch(record)? {
+                Some(good) => {
+                    mended += 1;
+                    batch.stats.torn -= 1;
+                    batch.append(&good);
                 }
+                None => batch.torn.push(record),
             }
         }
-        scan.elapsed += start.elapsed();
-        Ok(scan)
+        Ok(mended)
     }
 
     /// Reads and parses one record. Gives nothing if it is being written all the time.
@@ -346,7 +353,9 @@ impl Mft {
         Ok(None)
     }
 
-    fn run(&self, options: Options, parse: bool) -> io::Result<Scan> {
+    /// Without a `sink` the records are only read, not parsed.
+    fn run(&self, options: Options, sink: Option<Sink<'_>>) -> io::Result<Scan> {
+        let parse = sink.is_some();
         let start = Instant::now();
         let jobs = self.plan(options.chunk, options.skip_unused)?;
         let readers = options.readers.clamp(1, jobs.len().max(1));
@@ -364,12 +373,16 @@ impl Mft {
         let failed = AtomicBool::new(false);
         let error = Mutex::new(None);
         let (reading, parsing) = (AtomicU64::new(0), AtomicU64::new(0));
-        let done = Mutex::new(Vec::with_capacity(jobs.len()));
+        let reread = AtomicU64::new(0);
+        let fail = |e: io::Error| {
+            failed.store(true, Relaxed);
+            error.lock().unwrap().get_or_insert(e);
+        };
 
         std::thread::scope(|s| {
             for _ in 0..readers {
                 let (free_tx, free_rx, full_tx) = (free_tx.clone(), free_rx.clone(), full_tx.clone());
-                let (jobs, next, failed, error, reading) = (&jobs, &next, &failed, &error, &reading);
+                let (jobs, next, failed, fail, reading) = (&jobs, &next, &failed, &fail, &reading);
                 s.spawn(move || {
                     let mut spent = Duration::ZERO;
                     let result = (|| -> io::Result<()> {
@@ -397,32 +410,42 @@ impl Mft {
                         Ok(())
                     })();
                     if let Err(e) = result {
-                        failed.store(true, Relaxed);
-                        error.lock().unwrap().get_or_insert(e);
+                        fail(e);
                     }
                     reading.fetch_add(spent.as_nanos() as u64, Relaxed);
                 });
             }
-            for _ in 0..if parse { parsers } else { 0 } {
+            for sink in sink.iter().flat_map(|sink| std::iter::repeat_n(*sink, parsers)) {
                 let (free_tx, full_rx) = (free_tx.clone(), full_rx.clone());
-                let (jobs, parsing, done, geometry) = (&jobs, &parsing, &done, &self.geometry);
+                let (jobs, parsing, failed, fail, reread) = (&jobs, &parsing, &failed, &fail, &reread);
+                let geometry = &self.geometry;
                 s.spawn(move || {
                     let mut spent = Duration::ZERO;
-                    let mut mine = Vec::new();
                     let size = geometry.record_size as usize;
                     for (index, mut buf) in full_rx {
+                        // Keep taking buffers, or the readers would wait forever.
+                        if failed.load(Relaxed) {
+                            let _ = free_tx.send(buf);
+                            continue;
+                        }
                         let t = Instant::now();
                         let job = &jobs[index];
                         let mut batch = Batch::with_capacity(job.len / size);
                         for (i, rec) in buf.as_mut()[..job.len].chunks_exact_mut(size).enumerate() {
                             parse_record(rec, job.first_record + i as u32, geometry, &mut batch);
                         }
-                        mine.push((index, batch));
                         spent += t.elapsed();
                         // Fails only when all readers have finished, and then nobody needs it.
                         let _ = free_tx.send(buf);
+                        match self.mend(&mut batch) {
+                            Ok(mended) => _ = reread.fetch_add(mended, Relaxed),
+                            Err(e) => fail(e),
+                        }
+                        let piece = Piece { order: index as u32, of: jobs.len() as u32, batch };
+                        if !failed.load(Relaxed) && sink(piece).is_break() {
+                            fail(crate::stopped());
+                        }
                     }
-                    done.lock().unwrap().extend(mine);
                     parsing.fetch_add(spent.as_nanos() as u64, Relaxed);
                 });
             }
@@ -433,12 +456,9 @@ impl Mft {
         if let Some(e) = error.into_inner().unwrap() {
             return Err(e);
         }
-        let mut done = done.into_inner().unwrap();
-        done.sort_unstable_by_key(|(index, _)| *index);
         Ok(Scan {
-            batches: done.into_iter().map(|(_, b)| b).collect(),
             bytes_read: jobs.iter().map(|j| j.len as u64).sum(),
-            reread: 0,
+            reread: reread.into_inner(),
             elapsed: start.elapsed(),
             reading: Duration::from_nanos(reading.into_inner()),
             parsing: Duration::from_nanos(parsing.into_inner()),

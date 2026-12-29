@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 fx-index.workspace = true
+fx-ipc.workspace = true
 fx-ntfs.workspace = true
 fx-volume.workspace = true
 serde.workspace = true

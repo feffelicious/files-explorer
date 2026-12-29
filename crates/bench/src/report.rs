@@ -4,6 +4,7 @@ use crate::external::{self, External, median};
 use crate::measure::{self, Comparison, Run, WalkComparison};
 use crate::{Args, Result, cores};
 use fx_index::Tree;
+use fx_ntfs::Batch;
 use fx_volume::Source;
 use fx_volume::mft::{Mft, Options};
 use fx_volume::walk;
@@ -19,6 +20,8 @@ struct Report {
     volume: Volume,
     disk_floor: Vec<Floor>,
     raw: Method,
+    /// Passing the results from the helper with administrator rights to the app.
+    hand_over_ms: f64,
     layout_one_thread: Option<Method>,
     layout_parallel: Option<Method>,
     /// Raw scan (a) against the Windows call (b).
@@ -87,14 +90,13 @@ struct TreeBuild {
     steps_ms: Vec<(&'static str, f64)>,
 }
 
-fn tree_builds(mft: &Mft, options: Options) -> Result<Vec<TreeBuild>> {
+fn tree_builds(batches: &[Batch]) -> Vec<TreeBuild> {
     println!("\nBuilding the folder tree");
-    let batches = mft.scan(options)?.batches;
     let mut all = Vec::new();
     for threads in [1, cores().min(16)] {
         // The best of three.
         let runs = (0..3).map(|_| {
-            let copy = batches.clone();
+            let copy = batches.to_vec();
             let start = Instant::now();
             let (tree, steps) = Tree::build_timed(copy, threads);
             let ms = measure::ms(start.elapsed());
@@ -107,7 +109,7 @@ fn tree_builds(mft: &Mft, options: Options) -> Result<Vec<TreeBuild>> {
         println!("  {threads:>2} threads {:>21.0} ms   ({})", best.ms, steps.join(", "));
         all.push(best);
     }
-    Ok(all)
+    all
 }
 
 /// Listing every folder, which is what is left without administrator rights.
@@ -242,6 +244,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
 
     println!("\nFull scans, including the folder tree");
     let mut raw_runs = Vec::new();
+
     let mut tree = Tree::default();
     let layout_threads = args.parsers.unwrap_or_else(cores);
     let (mut one, mut many) = (Vec::new(), Vec::new());
@@ -251,6 +254,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         let (run, t) = measure::raw(source, |_| options)?;
         tree = t;
         raw_runs.push(run);
+
         for (threads, list) in [(1, &mut one), (layout_threads, &mut many)] {
             if !layout_works {
                 continue;
@@ -265,16 +269,25 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         }
     }
     let raw = Method::new(options.parsers, Some(options), raw_runs);
+
     let of = |threads, runs: Vec<Run>| (runs.len() > 1).then(|| Method::new(threads, None, runs));
     let (one, many) = (of(1, one), of(layout_threads, many));
     line("raw MFT", &raw);
+
     for (name, m) in [("Windows call, 1 thread", &one), ("Windows call, parallel", &many)] {
         if let Some(m) = m {
             line(name, m);
         }
     }
 
-    let tree_builds = tree_builds(mft, options)?;
+    let batches = mft.scan(options)?.batches;
+    // The best of three.
+    let mut hand_over_ms = f64::MAX;
+    for _ in 0..3 {
+        hand_over_ms = hand_over_ms.min(measure::ms(measure::hand_over(&batches)?));
+    }
+    println!("\nPassing the results from the helper to the app: {hand_over_ms:.0} ms, partly while reading");
+    let tree_builds = tree_builds(&batches);
     let raw_vs_layout =
         if layout_works { cross_check(mft, source, options, layout_threads, &mut problems) } else { None };
 
@@ -361,6 +374,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         volume,
         disk_floor: floor,
         raw,
+        hand_over_ms,
         layout_one_thread: one,
         layout_parallel: many,
         raw_vs_layout,

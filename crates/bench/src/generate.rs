@@ -228,6 +228,7 @@ mod tests {
     use super::*;
     use fx_volume::Source;
     use fx_volume::mft::{Mft, Options};
+    use std::ops::ControlFlow;
 
     #[test]
     fn records_caught_mid_write_are_noticed_and_can_be_read_later() {
@@ -252,6 +253,44 @@ mod tests {
         assert!(mft.fetch(100).unwrap().is_none());
         write(&[1, 0]);
         assert_eq!(mft.fetch(100).unwrap().unwrap().files[0].record, 100);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_helper_gives_the_same_result_and_can_be_stopped() {
+        let path = std::env::temp_dir().join(format!("fxbench-helper-{}.img", std::process::id()));
+        image(&path, 20_000).unwrap();
+        let source = Source::new(path.to_str().unwrap());
+        let mft = Mft::open(&source).unwrap();
+        let direct = mft.scan(Options::suggested(&mft)).unwrap();
+
+        let session = fx_ipc::Session::local(move |drive, sink| {
+            let missing = Source::new("no/such/drive");
+            fx_ipc::scan_volume(if drive == 'C' { &source } else { &missing }, sink)
+        });
+        let session = session.unwrap();
+        let scan = |drive, most| {
+            let pieces = std::sync::Mutex::new(Vec::new());
+            let result = session.scan(drive, &|piece| {
+                let mut pieces = pieces.lock().unwrap();
+                pieces.push(piece);
+                if pieces.len() < most { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+            });
+            (result, pieces.into_inner().unwrap())
+        };
+        // The same session goes on after a failure and after being stopped.
+        for _ in 0..2 {
+            assert_eq!(scan('D', 1000).0.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+            assert_eq!(scan('C', 2).0.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+            let (done, pieces) = scan('c', 1000);
+            let done = done.unwrap();
+            assert_eq!((done.capacity, done.used), (mft.geometry.volume_bytes(), mft.used_bytes().ok()));
+            assert!(pieces.len() > 3 && pieces.iter().all(|p| p.of as usize == pieces.len()));
+            let batches = fx_volume::in_order(pieces);
+            assert_eq!(format!("{batches:?}"), format!("{:?}", direct.batches));
+        }
+        assert!(scan('/', 1).0.is_err());
+        drop(session);
         std::fs::remove_file(&path).unwrap();
     }
 
