@@ -28,7 +28,9 @@ pub enum Step {
     Window,
     /// wgpu knows all graphics cards.
     Cards,
-    /// Everything is there to draw with.
+    /// The one to draw with is set up, with what egui needs.
+    SetUp,
+    /// Fonts are there as well, so everything is ready to draw.
     Ready,
     /// The first picture is on the screen.
     Shown,
@@ -73,11 +75,11 @@ impl Launch {
     pub fn text(&self) -> String {
         let steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
         let after = |step: Step| steps.iter().find(|(s, _)| *s == step).map_or(0.0, |s| s.1);
-        let [open, window, cards, ready, shown] =
-            [Step::Open, Step::Window, Step::Cards, Step::Ready, Step::Shown].map(after);
+        let [open, window, cards, set_up, ready, shown] =
+            [Step::Open, Step::Window, Step::Cards, Step::SetUp, Step::Ready, Step::Shown].map(after);
         format!(
             "Start-up: {shown:.0} ms. Window after {window:.0}, graphics cards open after {open:.0} and found \
-             after {cards:.0}, ready after {ready:.0}."
+             after {cards:.0}, set up after {set_up:.0}, ready after {ready:.0}."
         )
     }
 }

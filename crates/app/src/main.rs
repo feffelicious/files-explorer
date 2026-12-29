@@ -95,6 +95,7 @@ enum Wish {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, arguments: Arguments, launch: Arc<Launch>) -> Self {
+        launch.reached(Step::SetUp);
         theme::apply(&cc.egui_ctx);
         if let Some(theme) = arguments.theme {
             cc.egui_ctx.set_theme(theme);
