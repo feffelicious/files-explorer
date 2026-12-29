@@ -61,15 +61,23 @@ pub fn median(values: &[f64]) -> f64 {
 /// Times WizTree and our own scan the same way, alternating: start the
 /// program, scan the drive, exit. WizTree is asked to export a list that
 /// matches nothing, so that writing the export costs next to no time.
-pub fn against_wiztree(wiztree: &Path, target: &str, own: &[String], runs: usize) -> Result<Vec<External>> {
+/// `own` are the arguments that make this program do the same. With `admin`
+/// WizTree reads the MFT, without it lists folders.
+pub fn against_wiztree(
+    wiztree: &Path,
+    target: &str,
+    own: &[String],
+    admin: bool,
+    runs: usize,
+) -> Result<Vec<External>> {
     let export = std::env::temp_dir().join(format!("fxbench-{}.csv", std::process::id()));
     let this = std::env::current_exe()?;
     let (mut ours, mut theirs) = (Vec::new(), Vec::new());
     // The first round only warms up and is not counted.
     for round in 0..=runs {
-        let mine = time(Command::new(&this).args(["scan", target]).args(own))?;
+        let mine = time(Command::new(&this).args(own))?;
         let mut c = Command::new(wiztree);
-        wiztree_args(&mut c, target, &export);
+        wiztree_args(&mut c, target, &export, admin);
         let other = time(&mut c);
         let exported = std::fs::remove_file(&export).is_ok();
         let other = other?;
@@ -82,16 +90,23 @@ pub fn against_wiztree(wiztree: &Path, target: &str, own: &[String], runs: usize
         }
     }
     Ok(vec![
-        External { name: "fxbench scan".into(), runs_ms: ours },
+        External { name: format!("fxbench {}", own.first().map_or("", |o| o)), runs_ms: ours },
         External { name: "WizTree".into(), runs_ms: theirs },
     ])
 }
 
-fn wiztree_args(c: &mut Command, target: &str, export: &Path) {
+pub fn print(all: &[External]) {
+    for e in all {
+        let (min, max) = e.runs_ms.iter().fold((f64::MAX, 0f64), |(a, b), &v| (a.min(v), b.max(v)));
+        println!("  {:<24}{:>8.0} ms   ({min:.0} to {max:.0})", e.name, median(&e.runs_ms));
+    }
+}
+
+fn wiztree_args(c: &mut Command, target: &str, export: &Path, admin: bool) {
     let args = [
         format!("\"{target}\""),
         format!("/export=\"{}\"", export.display()),
-        "/admin=1".to_owned(),
+        format!("/admin={}", u8::from(admin)),
         "/filter=\"fxbench-matches-nothing\"".to_owned(),
     ];
     // WizTree expects quotes inside the argument, which normal quoting would escape.

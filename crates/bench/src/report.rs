@@ -1,11 +1,12 @@
 //! The full benchmark: measures everything, prints a summary, writes JSON.
 
 use crate::external::{self, External, median};
-use crate::measure::{self, Comparison, Run};
+use crate::measure::{self, Comparison, Run, WalkComparison};
 use crate::{Args, Result, cores};
 use fx_index::Tree;
 use fx_volume::Source;
 use fx_volume::mft::{Mft, Options};
+use fx_volume::walk;
 use serde::Serialize;
 use std::path::Path;
 use std::process::Command;
@@ -21,6 +22,7 @@ struct Report {
     layout_parallel: Option<Method>,
     /// Raw scan (a) against the Windows call (b).
     raw_vs_layout: Option<Comparison>,
+    walk: Option<Walks>,
     external: Vec<External>,
     problems: Vec<String>,
 }
@@ -73,6 +75,81 @@ struct Method {
     first_ms: f64,
     median_ms: f64,
     runs: Vec<Run>,
+}
+
+/// Listing every folder, which is what is left without administrator rights.
+/// This program has them here, so it can read more folders than it could without.
+#[derive(Serialize)]
+struct Walks {
+    default_threads: usize,
+    /// (threads, milliseconds), the better of two runs each.
+    runs: Vec<(usize, f64)>,
+    files: u64,
+    folders: u64,
+    unreadable: usize,
+    allocated_bytes: u64,
+    against_mft: WalkComparison,
+}
+
+fn walks(target: &str, mft: &Tree, problems: &mut Vec<String>) -> Option<Walks> {
+    let root = format!("{}\\", target.trim_end_matches(['\\', '/']));
+    let root = Path::new(&root);
+    let default_threads = walk::threads_for(root);
+    println!("\nDirectory walk, the way to scan without administrator rights");
+    let mut counts = vec![4, 8, 16, 32, default_threads];
+    counts.sort_unstable();
+    counts.dedup();
+    counts.retain(|&c| c <= default_threads * 4);
+    let mut runs = Vec::new();
+    let mut last = None;
+    for threads in counts {
+        let mut best = f64::MAX;
+        for _ in 0..2 {
+            match measure::walk(root, threads) {
+                Ok((run, tree)) => {
+                    best = best.min(run.total_ms);
+                    last = Some(tree);
+                }
+                Err(e) => {
+                    problems.push(format!("directory walk: {e}"));
+                    return None;
+                }
+            }
+        }
+        println!("  {threads:>2} threads {best:>21.0} ms");
+        runs.push((threads, best));
+    }
+    let tree = last?;
+    let c = measure::compare_walk(mft, &tree);
+    let on_disk = tree.allocated.get(tree.root as usize).copied().unwrap_or(0);
+    println!(
+        "  {:.2} GB in {} files; {} folders could not be read",
+        gb(on_disk),
+        tree.totals.files,
+        tree.unreadable.len()
+    );
+    println!(
+        "  Missing {} names with {:.2} GB; {} new; size differs for {}",
+        c.only_in_mft,
+        gb(c.only_in_mft_bytes),
+        c.only_in_walk,
+        c.size_differs
+    );
+    println!(
+        "  Size on disk differs for {}: {:.3} GB too much, {:.3} GB too little",
+        c.allocated_differs,
+        gb(c.allocated_over),
+        gb(c.allocated_under)
+    );
+    Some(Walks {
+        default_threads,
+        runs,
+        files: tree.totals.files,
+        folders: tree.totals.folders,
+        unreadable: tree.unreadable.len(),
+        allocated_bytes: on_disk,
+        against_mft: c,
+    })
 }
 
 impl Method {
@@ -182,22 +259,22 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
     let mut external = Vec::new();
     if let Some(path) = &args.wiztree {
         println!("\nWhole programs, from launch to exit, taking turns with WizTree");
-        let own = [
+        let mut own = vec!["scan".to_owned(), target.to_owned()];
+        for (option, value) in [
             ("--readers", options.readers),
             ("--parsers", options.parsers),
             ("--chunk-kib", options.chunk / 1024),
-        ]
-        .iter()
-        .flat_map(|(k, v)| [(*k).to_owned(), v.to_string()])
-        .collect::<Vec<_>>();
-        match external::against_wiztree(Path::new(path), target, &own, runs) {
+        ] {
+            own.extend([option.to_owned(), value.to_string()]);
+        }
+        match external::against_wiztree(Path::new(path), target, &own, true, runs) {
             Ok(list) => external = list,
             Err(e) => problems.push(format!("WizTree: {e}")),
         }
-        for e in &external {
-            println!("  {:<24}{:>8.0} ms   {}", e.name, median(&e.runs_ms), spread(&e.runs_ms));
-        }
+        external::print(&external);
     }
+
+    let walk = if source.is_live() { walks(target, &tree, &mut problems) } else { None };
 
     println!("\nResult");
     let count = (volume.files + volume.folders) as f64;
@@ -242,6 +319,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         layout_one_thread: one,
         layout_parallel: many,
         raw_vs_layout,
+        walk,
         external,
         problems,
     };

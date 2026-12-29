@@ -1,9 +1,18 @@
 //! The only place that calls Windows directly.
 
-use std::fs::File;
+use crate::AlignedBuf;
+use crate::walk::listing::{self, Form};
+use crate::walk::{Entry, Volume};
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Storage::FileSystem as fs;
 use windows_sys::Win32::System::IO::DeviceIoControl;
+
+const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 
 /// Runs a synchronous device control request. Returns the number of bytes written to `output`.
 ///
@@ -31,8 +40,7 @@ pub fn ioctl(file: &File, code: u32, input: &[u32], output: &mut [u8]) -> io::Re
 /// Model and connection of the disk behind a volume, for benchmark reports.
 /// The serial number is deliberately not read.
 pub fn disk(file: &File) -> io::Result<(String, String)> {
-    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
-    let mut out = crate::AlignedBuf::new(4096);
+    let mut out = AlignedBuf::new(4096);
     let n = ioctl(file, IOCTL_STORAGE_QUERY_PROPERTY, &[0, 0, 0], out.as_mut())?;
     let d = &out.as_mut()[..n];
     let field = |at: usize| {
@@ -57,10 +65,8 @@ pub fn disk(file: &File) -> io::Result<(String, String)> {
 
 /// Starts this program again with administrator rights. Windows asks the user first.
 pub fn run_as_admin(arguments: &str) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
     let program = wide(std::env::current_exe()?.as_os_str());
     let (verb, arguments) = (wide("runas".as_ref()), wide(arguments.as_ref()));
     // SAFETY: all strings end in a zero and outlive the call.
@@ -76,4 +82,155 @@ pub fn run_as_admin(arguments: &str) -> io::Result<()> {
     };
     // Documented: values above 32 mean success.
     if result as isize > 32 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// With the zero at the end that Windows expects.
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain([0]).collect()
+}
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Opens a folder for listing. A link is opened itself, not what it points to.
+fn open_folder(path: &Path) -> io::Result<File> {
+    let share = fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE;
+    let flags = fs::FILE_FLAG_BACKUP_SEMANTICS | fs::FILE_FLAG_OPEN_REPARSE_POINT;
+    let access = fs::FILE_LIST_DIRECTORY | fs::SYNCHRONIZE;
+    OpenOptions::new().access_mode(access).share_mode(share).custom_flags(flags).open(path)
+}
+
+/// The next part of a folder's listing. Returns whether there was any.
+fn next_entries(folder: &File, form: Form, out: &mut [u8]) -> io::Result<bool> {
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const ERROR_NO_MORE_FILES: i32 = 18;
+    let class = match form {
+        Form::Extended => fs::FileIdExtdDirectoryInfo,
+        Form::Both => fs::FileIdBothDirectoryInfo,
+        Form::Full => fs::FileFullDirectoryInfo,
+    };
+    let len = u32::try_from(out.len()).unwrap_or(u32::MAX);
+    // SAFETY: the handle is open, and the buffer is valid for `len` bytes and aligned to 8 or more.
+    let ok = unsafe {
+        fs::GetFileInformationByHandleEx(folder.as_raw_handle() as _, class, out.as_mut_ptr().cast(), len)
+    };
+    match check(ok) {
+        Ok(()) => Ok(true),
+        Err(e) if matches!(e.raw_os_error(), Some(ERROR_NO_MORE_FILES | ERROR_FILE_NOT_FOUND)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The root of the volume that holds `path`, such as `C:\`.
+fn volume_root(path: &Path) -> io::Result<Vec<u16>> {
+    let path = wide(path.as_os_str());
+    let mut root = vec![0u16; path.len() + 260];
+    // SAFETY: `path` ends in a zero, and `root` is valid for the length given.
+    check(unsafe { fs::GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) })?;
+    Ok(root)
+}
+
+pub(crate) fn volume(path: &Path) -> io::Result<Volume> {
+    let folder = open_folder(path)?;
+    let mut name = [0u16; 32];
+    let null = std::ptr::null_mut::<u32>();
+    // SAFETY: the handle is open, `name` is valid for the length given, and the rest may be null.
+    check(unsafe {
+        fs::GetVolumeInformationByHandleW(
+            folder.as_raw_handle() as _,
+            std::ptr::null_mut(),
+            0,
+            null,
+            null,
+            null,
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    })?;
+    let name: Vec<u16> = name.into_iter().take_while(|&c| c != 0).collect();
+    let (mut sectors, mut sector) = (0u32, 0u32);
+    let root = volume_root(path)?;
+    // SAFETY: `root` ends in a zero, and the pointers are valid for writing one number each.
+    let ok = unsafe { fs::GetDiskFreeSpaceW(root.as_ptr(), &mut sectors, &mut sector, null, null) };
+    let cluster_size = if check(ok).is_ok() { u64::from(sectors) * u64::from(sector) } else { 512 };
+    let ntfs = String::from_utf16_lossy(&name) == "NTFS";
+    let root = if ntfs { Some(folder_id(&folder)?) } else { None };
+    Ok(Volume { ntfs, cluster_size, root })
+}
+
+fn folder_id(folder: &File) -> io::Result<u128> {
+    let mut info = fs::BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open and `info` is valid for writing.
+    check(unsafe { fs::GetFileInformationByHandle(folder.as_raw_handle() as _, &mut info) })?;
+    Ok(u128::from(info.nFileIndexHigh) << 32 | u128::from(info.nFileIndexLow))
+}
+
+/// Lists folders, reusing one buffer.
+pub(crate) struct Lister {
+    buf: AlignedBuf,
+    form: Form,
+    ntfs: bool,
+    cluster_size: u64,
+}
+
+impl Lister {
+    pub fn new(volume: &Volume) -> Self {
+        let Volume { ntfs, cluster_size, .. } = *volume;
+        Self { buf: AlignedBuf::new(128 << 10), form: Form::Extended, ntfs, cluster_size }
+    }
+
+    pub fn list(&mut self, path: &Path, each: &mut dyn FnMut(Entry<'_>)) -> io::Result<()> {
+        const ERROR_INVALID_PARAMETER: i32 = 87;
+        const ERROR_NOT_SUPPORTED: i32 = 50;
+        const ERROR_INVALID_LEVEL: i32 = 124;
+        let folder = open_folder(path)?;
+        let mut started = false;
+        loop {
+            match next_entries(&folder, self.form, self.buf.as_mut()) {
+                Ok(true) => started = true,
+                Ok(false) => return Ok(()),
+                // Not every file system offers every form. The one that works is kept.
+                Err(e)
+                    if !started
+                        && self.form != Form::Full
+                        && matches!(
+                            e.raw_os_error(),
+                            Some(ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED | ERROR_INVALID_LEVEL)
+                        ) =>
+                {
+                    self.form = if self.form == Form::Extended { Form::Both } else { Form::Full };
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            // Only NTFS and ReFS, which know the extended form, have hard links.
+            let want_ids = self.ntfs || self.form == Form::Extended;
+            listing::parse(self.buf.as_mut(), self.form, self.cluster_size, want_ids, each)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unexpected folder listing"))?;
+        }
+    }
+}
+
+pub(crate) enum DriveKind {
+    HardDisk,
+    Network,
+    Other,
+}
+
+pub(crate) fn drive_kind(path: &Path) -> DriveKind {
+    const DRIVE_REMOTE: u32 = 4;
+    const SEEK_PENALTY: u32 = 7;
+    let Ok(root) = std::fs::canonicalize(path).and_then(|p| volume_root(&p)) else { return DriveKind::Other };
+    // SAFETY: `root` ends in a zero.
+    if unsafe { fs::GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE {
+        return DriveKind::Network;
+    }
+    let text = String::from_utf16_lossy(&root);
+    let letter = text.trim_end_matches('\0').trim_end_matches('\\').trim_start_matches(r"\\?\").to_owned();
+    // Asking about the drive, without access to its contents, needs no special rights.
+    let drive = OpenOptions::new().access_mode(0).share_mode(3).open(PathBuf::from(format!(r"\\.\{letter}")));
+    let mut out = [0u8; 16];
+    let answer = drive.and_then(|d| ioctl(&d, IOCTL_STORAGE_QUERY_PROPERTY, &[SEEK_PENALTY, 0, 0], &mut out));
+    if answer.is_ok_and(|n| n > 8) && out[8] != 0 { DriveKind::HardDisk } else { DriveKind::Other }
 }

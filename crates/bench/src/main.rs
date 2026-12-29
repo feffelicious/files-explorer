@@ -7,6 +7,8 @@ mod report;
 
 use fx_volume::Source;
 use fx_volume::mft::{Mft, Options};
+use fx_volume::walk::threads_for;
+use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str = "\
@@ -15,14 +17,18 @@ fxbench: how fast can this NTFS volume be scanned?
   fxbench C:                     Full benchmark. Prints a report and writes fxbench-C.json
   fxbench C: --wiztree PATH      Same, and also times WizTree64.exe on the same volume
   fxbench scan C:                One scan, for timing from outside
+  fxbench walk FOLDER            Scan by listing folders, which needs no administrator.
+                                 --wiztree PATH compares with WizTree doing the same
   fxbench time --runs 5 -- CMD   Time any other command
   fxbench gen FILE --files N     Create a synthetic volume image (sparse, about 1.1 KB per file)
-  fxbench list FILE              Print kind, size, size on disk and path of everything in a volume
+  fxbench list TARGET            Print kind, size, size on disk and path of everything in a
+                                 volume, or in a folder
 
 Options for the full benchmark and for scan:
   --runs N         Measured runs per method (default 5)
   --readers N      Reads in flight (default: measured, or 8 for scan)
   --parsers N      Parser threads (default: number of cores)
+  --threads N      Folders listed at the same time (default: depends on the drive)
   --chunk-kib N    Size of one read (default: measured, or 1024 for scan)
   --read-all       Also read parts of the MFT that hold no files
 
@@ -38,6 +44,7 @@ pub struct Args {
     pub readers: Option<usize>,
     pub parsers: Option<usize>,
     pub chunk_kib: Option<usize>,
+    pub threads: Option<usize>,
     pub files: Option<u32>,
     pub read_all: bool,
     pub wiztree: Option<String>,
@@ -58,6 +65,7 @@ impl Args {
                 "--readers" => a.readers = Some(number()?.min(256)),
                 "--parsers" => a.parsers = Some(number()?.min(256)),
                 "--chunk-kib" => a.chunk_kib = Some(number()?.min(65536)),
+                "--threads" => a.threads = Some(number()?.min(256)),
                 "--files" => a.files = Some(u32::try_from(number()?)?),
                 "--read-all" => a.read_all = true,
                 "--wiztree" => a.wiztree = Some(args.next().ok_or("--wiztree needs a path")?),
@@ -117,6 +125,33 @@ fn run() -> Result<()> {
         }
         ["time"] => external::time_command(&args.command, args.runs.unwrap_or(5))?,
         ["gen", file] => generate::image(file.as_ref(), args.files.unwrap_or(1_000_000))?,
+        ["walk", folder] => {
+            let folder = Path::new(folder);
+            let threads = args.threads.unwrap_or_else(|| threads_for(folder));
+            let (run, tree) = measure::walk(folder, threads)?;
+            let root = tree.root as usize;
+            println!(
+                "{} files and {} folders in {:.0} ms with {threads} threads, about {:.2} GB on disk",
+                tree.totals.files,
+                tree.totals.folders,
+                run.total_ms,
+                tree.allocated[root] as f64 / 1e9
+            );
+            if !tree.unreadable.is_empty() {
+                println!("{} folders could not be read", tree.unreadable.len());
+            }
+            if let Some(wiztree) = &args.wiztree {
+                println!("\nWhole programs, from launch to exit, taking turns with WizTree");
+                let target = folder.to_string_lossy();
+                let own = ["walk", &target, "--threads", &threads.to_string()].map(str::to_owned);
+                let runs = args.runs.unwrap_or(5);
+                external::print(&external::against_wiztree(Path::new(wiztree), &target, &own, false, runs)?);
+            }
+        }
+        ["list", target] if Path::new(target).is_dir() => {
+            let folder = Path::new(target);
+            measure::print(&measure::walk(folder, args.threads.unwrap_or_else(|| threads_for(folder)))?.1)?;
+        }
         ["list", target] => measure::list(&open(target)?.1)?,
         [target] => {
             let (source, mft) = open(target)?;
