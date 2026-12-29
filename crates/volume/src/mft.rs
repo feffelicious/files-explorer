@@ -136,7 +136,8 @@ impl Mft {
 
         // A very fragmented MFT describes itself in further records. Each of
         // them lies in a part of the MFT that is already mapped.
-        for record in list.iter().flat_map(|l| list_records(l)) {
+        let wanted = |kind| kind == ATTR_DATA || kind == ATTR_BITMAP;
+        for record in list.iter().flat_map(|l| list_records(l, 0, wanted)) {
             let rec = mft.fixed(|| mft.read_record(record))?;
             mft.collect(&rec, &mut bitmap.0)?;
         }
@@ -467,15 +468,16 @@ impl Mft {
     }
 }
 
-/// Records other than the base one that hold parts of $MFT's $DATA or $BITMAP,
-/// in the order they must be read.
-fn list_records(list: &[u8]) -> Vec<u32> {
+/// Records other than the base one that hold attributes of a wanted kind, in
+/// the order of the attribute list.
+pub(crate) fn list_records(list: &[u8], base: u32, wanted: impl Fn(u32) -> bool) -> Vec<u32> {
     let mut found = Vec::new();
     let mut rest = list;
     while let (Some(kind), Some(len)) = (u32_at(rest, 0), u16_at(rest, 4)) {
         let record = u64_at(rest, 16).and_then(reference).map(|(r, _)| r);
-        if let (ATTR_DATA | ATTR_BITMAP, Some(r)) = (kind, record)
-            && r != 0
+        if let Some(r) = record
+            && wanted(kind)
+            && r != base
             && !found.contains(&r)
         {
             found.push(r);

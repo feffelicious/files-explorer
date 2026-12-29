@@ -153,7 +153,12 @@ pub fn parse_record(rec: &mut [u8], record: u32, geo: &Geometry, out: &mut Batch
             return;
         }
     }
-    let rec = &*rec;
+    parse_fixed(rec, record, geo, out);
+}
+
+/// Parses a record in use whose fixups are applied already.
+#[inline]
+pub fn parse_fixed(rec: &[u8], record: u32, geo: &Geometry, out: &mut Batch) {
     let sequence = u16_at(rec, 16).unwrap_or(0);
     let base_raw = u64_at(rec, 32).unwrap_or(0);
     let Some((base, base_sequence)) = reference(base_raw) else {
@@ -203,7 +208,7 @@ pub fn parse_record(rec: &mut [u8], record: u32, geo: &Geometry, out: &mut Batch
     out.stats.damaged += u64::from(damaged);
 
     if base_raw == 0 {
-        let is_dir = flags & FLAG_DIRECTORY != 0;
+        let is_dir = u16_at(rec, 22).unwrap_or(0) & FLAG_DIRECTORY != 0;
         if is_dir {
             attributes |= FILE_ATTRIBUTE_DIRECTORY;
         } else if cloud && allocated == 0 && size > Some(0) {

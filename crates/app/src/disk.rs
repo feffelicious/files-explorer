@@ -5,7 +5,6 @@ use crate::query::Query;
 use fx_index::{NONE, Tree};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::time::SystemTime;
 
 /// Age groups by last change, newest first.
 pub const AGES: usize = 6;
@@ -368,12 +367,6 @@ fn go_by_place(tree: &Tree, label: &str, folders: &[u32], slot: &[u32], class: &
             });
         }
     });
-}
-
-/// The time as a Windows FILETIME: 100 ns steps since 1601.
-pub fn now() -> u64 {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    (since.as_nanos() / 100) as u64 + 116_444_736_000_000_000
 }
 
 /// Position of the largest total.

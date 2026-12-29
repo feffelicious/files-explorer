@@ -1,6 +1,6 @@
 //! The search box, its menu of common filters, and filtering in the background.
 
-use crate::disk::{self, Disk, date_text};
+use crate::disk::{Disk, date_text};
 use crate::kinds;
 use crate::query::{self, Query, word_for};
 use crate::theme;
@@ -143,7 +143,7 @@ impl Search {
             single(ui, "size", value, label);
         }
         title(ui, "Last changed");
-        let back = |days: u64| date_text(disk::now() - days * DAY).unwrap_or_default();
+        let back = |days: u64| date_text(fx_volume::now() - days * DAY).unwrap_or_default();
         for (label, value) in [
             ("In the past month", format!(">{}", back(30))),
             ("More than a year ago", format!("<{}", back(365))),

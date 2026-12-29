@@ -1,6 +1,6 @@
 //! Scans in the background, so that the window never waits.
 
-use crate::disk::{Disk, now};
+use crate::disk::Disk;
 use fx_index::{NONE, Tree};
 use fx_ipc::Session;
 use fx_volume::{Piece, drives, in_order, walk};
@@ -452,7 +452,7 @@ fn arrange(label: String, pieces: Vec<Piece>) -> io::Result<Disk> {
     if tree.is_empty() || tree.root == NONE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "it has no root folder"));
     }
-    Ok(Disk::new(label, tree, now()))
+    Ok(Disk::new(label, tree, fx_volume::now()))
 }
 
 #[cfg(windows)]

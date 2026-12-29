@@ -80,6 +80,42 @@ jobs:
         shell: pwsh
         run: tests/pictures.ps1 target/release/files-explorer.exe
 
+  # Follows a drive through its journal while files are created, moved and
+  # deleted there, and then compares with a new scan.
+  follow:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - run: cargo build --release --locked -p fxbench
+      # A drive that nothing else uses, so that every difference is a mistake.
+      - name: Make a drive
+        shell: pwsh
+        run: |
+          @(
+            "create vdisk file=$env:RUNNER_TEMP\test.vhdx maximum=8192 type=expandable"
+            'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=test', 'assign letter=V'
+          ) | Set-Content script.txt
+          diskpart /s script.txt
+          fsutil usn createjournal m=33554432 a=8388608 V:
+          fsutil usn queryjournal V:
+      - name: Follow it
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($drive in 'V:', 'C:') {
+            $out = & target/release/fxbench.exe follow $drive --in "$drive\" --files 50000 --seconds 20 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            Write-Output $out
+            $short = $out.Trim()
+            if ($short.Length -gt 6000) { $short = $short.Substring(0, 6000) }
+            Write-Output ("::notice title=follow ${drive}::" + $short.Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          }
+          if ($failed) { throw 'it did not end up the same as a new scan' }
+
   # On its own, as it takes longer than everything else together.
   benchmark:
     needs: windows-release

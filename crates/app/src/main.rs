@@ -738,7 +738,7 @@ fn fit(ctx: &egui::Context) {
 }
 
 fn setting(gpu: &str, disk: &Disk, ctx: &egui::Context) -> String {
-    let size = ctx.content_rect().size() * ctx.pixels_per_point();
+    let size = (ctx.content_rect().size() * ctx.pixels_per_point()).round();
     let items = count_text(disk.tree.len() as u64);
     format!("{gpu}, {} x {} pixels, {items} files and folders", size.x, size.y)
 }

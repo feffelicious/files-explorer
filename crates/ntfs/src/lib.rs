@@ -15,7 +15,8 @@ pub use batch::{Batch, FileEntry, Link, Part, Stats, push_name};
 pub use boot::{BootError, Geometry};
 pub use bytes::{u16_at, u32_at, u64_at};
 pub use record::{
-    AttrBody, Attribute, Attributes, FixupError, STRIDE, apply_fixups, is_cloud_tag, parse_record, reference,
+    AttrBody, Attribute, Attributes, FixupError, STRIDE, apply_fixups, is_cloud_tag, parse_fixed,
+    parse_record, reference,
 };
 pub use runs::{Run, Runs};
 

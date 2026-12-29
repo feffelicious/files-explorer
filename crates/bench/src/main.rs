@@ -1,9 +1,13 @@
-//! Command-line benchmark for scanning NTFS volumes. Only ever reads from the volume.
+//! Command-line benchmark for scanning NTFS volumes. Only `follow --in` writes, in a folder of its own.
 
 mod external;
+#[cfg(windows)]
+mod follow;
 mod generate;
 mod measure;
 mod report;
+#[cfg(windows)]
+mod stir;
 
 use fx_volume::Source;
 use fx_volume::mft::{Mft, Options};
@@ -21,6 +25,9 @@ fxbench: how fast can this NTFS volume be scanned?
                                  --wiztree PATH compares with WizTree doing the same
   fxbench time --runs 5 -- CMD   Time any other command
   fxbench gen FILE --files N     Create a synthetic volume image (sparse, about 1.1 KB per file)
+  fxbench follow C:              Scan, and then say how many files change, for --seconds N
+                                 --in FOLDER makes changes in a new folder there, measures how
+                                 long the news of them takes, and compares with new scans
   fxbench list TARGET            Print kind, size, size on disk and path of everything in a
                                  volume, or in a folder
 
@@ -33,7 +40,7 @@ Options for the full benchmark and for scan:
   --read-all       Also read parts of the MFT that hold no files
 
 A drive letter needs an administrator terminal. The volume is only read, never
-written. The JSON report holds counts and timings, but no file names.";
+written, except by follow with --in, which deletes its folder again. The JSON report holds counts and timings, but no file names.";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -48,6 +55,8 @@ pub struct Args {
     pub files: Option<u32>,
     pub read_all: bool,
     pub wiztree: Option<String>,
+    seconds: Option<usize>,
+    folder: Option<PathBuf>,
     command: Vec<String>,
 }
 
@@ -67,6 +76,8 @@ impl Args {
                 "--chunk-kib" => a.chunk_kib = Some(number()?.min(65536)),
                 "--threads" => a.threads = Some(number()?.min(256)),
                 "--files" => a.files = Some(u32::try_from(number()?)?),
+                "--seconds" => a.seconds = Some(number()?),
+                "--in" => a.folder = Some(args.next().ok_or("--in needs a folder")?.into()),
                 "--read-all" => a.read_all = true,
                 "--wiztree" => a.wiztree = Some(args.next().ok_or("--wiztree needs a path")?),
                 "-h" | "--help" => a.words = vec!["help".into()],
@@ -166,6 +177,12 @@ fn run() -> Result<()> {
                 let runs = args.runs.unwrap_or(5);
                 external::print(&external::against_wiztree(Path::new(wiztree), &target, &own, false, runs)?);
             }
+        }
+        #[cfg(windows)]
+        ["follow", target] => {
+            open(target)?;
+            let (files, seconds) = (args.files.unwrap_or(50_000), args.seconds.unwrap_or(20) as u64);
+            follow::run(target, args.folder.as_deref(), files, seconds)?;
         }
         ["list", target] if Path::new(target).is_dir() && !is_drive(target) => {
             let folder = Path::new(target);

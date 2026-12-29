@@ -94,13 +94,15 @@ fn each(entry: &[u8], first: u32, next_at: usize, mut f: impl FnMut(&[u8]) -> Op
 }
 
 #[cfg(windows)]
+pub(crate) use live::one;
+#[cfg(windows)]
 pub use live::scan;
 
 #[cfg(windows)]
 mod live {
     use super::parse;
     use crate::mft::Scan;
-    use crate::source::{AlignedBuf, Source};
+    use crate::source::{AlignedBuf, Reader, Source};
     use crate::win::ioctl;
     use fx_ntfs::Batch;
     use std::io;
@@ -114,6 +116,47 @@ mod live {
     // Names, streams, extra info, and streams without clusters.
     const INCLUDE: u32 = 0x02 | 0x04 | 0x10 | 0x20;
     const FILTER_FILE_ID: u32 = 2;
+
+    /// Asks about a single file. Gives an empty batch if there is none with this number.
+    pub fn one(reader: &Reader, record: u32) -> io::Result<Batch> {
+        let mut batch = Batch::default();
+        ask(reader, Some([record.into(); 2]), &mut AlignedBuf::new(1 << 16), &mut batch, |_, _| {})?;
+        Ok(batch)
+    }
+
+    /// Asks about all files, or those with numbers in a range, both ends included.
+    /// Tells `spent` how long Windows took for each answer, and how long it took to parse.
+    fn ask(
+        reader: &Reader,
+        range: Option<[u64; 2]>,
+        out: &mut AlignedBuf,
+        batch: &mut Batch,
+        mut spent: impl FnMut(Duration, Duration),
+    ) -> io::Result<()> {
+        let mut input = [0u32; 8];
+        input[1] = INCLUDE | RESTART;
+        if let Some(bounds) = range {
+            input[0] = 1;
+            input[2] = FILTER_FILE_ID;
+            for (i, b) in bounds.into_iter().enumerate() {
+                input[4 + 2 * i] = b as u32;
+                input[5 + 2 * i] = (b >> 32) as u32;
+            }
+        }
+        loop {
+            let t = Instant::now();
+            let len = match ioctl(reader.file(), FSCTL_QUERY_FILE_LAYOUT, &input, out.as_mut()) {
+                Ok(n) => n,
+                Err(e) if e.raw_os_error() == Some(ERROR_HANDLE_EOF) => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            let asked = t.elapsed();
+            parse(&out.as_mut()[..len], batch)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unexpected file layout data"))?;
+            spent(asked, t.elapsed() - asked);
+            input[1] &= !RESTART;
+        }
+    }
 
     /// Scans with `threads` threads, each asking for its own ranges of file IDs.
     /// One thread asks for everything at once, without a filter.
@@ -129,7 +172,7 @@ mod live {
             for _ in 0..threads.max(1) {
                 s.spawn(|| {
                     let mut mine = Vec::new();
-                    let (mut ask, mut parsed) = (Duration::ZERO, Duration::ZERO);
+                    let (mut asked, mut parsed) = (Duration::ZERO, Duration::ZERO);
                     let result = (|| -> io::Result<()> {
                         let mut out = AlignedBuf::new(buffer);
                         loop {
@@ -139,34 +182,13 @@ mod live {
                             }
                             // A handle carries the position of its enumeration.
                             let reader = source.open()?;
-                            let mut input = [0u32; 8];
-                            input[1] = INCLUDE | RESTART;
-                            if ranges > 1 {
-                                let bounds = [records * r / ranges, records * (r + 1) / ranges - 1];
-                                input[0] = 1;
-                                input[2] = FILTER_FILE_ID;
-                                for (i, b) in bounds.into_iter().enumerate() {
-                                    input[4 + 2 * i] = b as u32;
-                                    input[5 + 2 * i] = (b >> 32) as u32;
-                                }
-                            }
+                            let range =
+                                (ranges > 1).then(|| [records * r / ranges, records * (r + 1) / ranges - 1]);
                             let mut batch = Batch::default();
-                            loop {
-                                let t = Instant::now();
-                                let got = ioctl(reader.file(), FSCTL_QUERY_FILE_LAYOUT, &input, out.as_mut());
-                                ask += t.elapsed();
-                                let len = match got {
-                                    Ok(n) => n,
-                                    Err(e) if e.raw_os_error() == Some(ERROR_HANDLE_EOF) => break,
-                                    Err(e) => return Err(e),
-                                };
-                                let t = Instant::now();
-                                parse(&out.as_mut()[..len], &mut batch).ok_or_else(|| {
-                                    io::Error::new(io::ErrorKind::InvalidData, "unexpected file layout data")
-                                })?;
-                                parsed += t.elapsed();
-                                input[1] &= !RESTART;
-                            }
+                            ask(&reader, range, &mut out, &mut batch, |a, p| {
+                                asked += a;
+                                parsed += p;
+                            })?;
                             mine.push((r, batch));
                         }
                     })();
@@ -175,7 +197,7 @@ mod live {
                         error.lock().unwrap().get_or_insert(e);
                     }
                     done.lock().unwrap().extend(mine);
-                    asking.fetch_add(ask.as_nanos() as u64, Relaxed);
+                    asking.fetch_add(asked.as_nanos() as u64, Relaxed);
                     parsing.fetch_add(parsed.as_nanos() as u64, Relaxed);
                 });
             }
