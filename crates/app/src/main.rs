@@ -6,6 +6,7 @@
 mod check;
 mod disk;
 mod gpu;
+mod graphics;
 mod kinds;
 mod layout;
 mod measure;
@@ -23,6 +24,8 @@ mod window;
 
 use disk::{Disk, count_text, size_text};
 use eframe::egui::{self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, Ui, pos2, vec2};
+use eframe::wgpu;
+use graphics::Launch;
 use measure::Measure;
 use scan::{Access, Event, Found, How, Job, Target, Why};
 use std::path::{Path, PathBuf};
@@ -39,7 +42,7 @@ const SIZE: [f32; 2] = [1440.0, 860.0];
 const FOLDERS_KEPT: usize = 3;
 
 /// What the command line asks for.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Arguments {
     open: Option<Target>,
     problem: Option<String>,
@@ -67,9 +70,7 @@ struct App {
     report: Option<measure::Report>,
     test: bool,
     frame_times: bool,
-    started: Instant,
-    /// Milliseconds until the graphics were ready, and until the first picture was on screen.
-    launch: (f32, Option<f32>),
+    launch: Arc<Launch>,
     gpu: String,
 }
 
@@ -84,7 +85,7 @@ enum Wish {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, arguments: Arguments, started: Instant) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, arguments: Arguments, launch: Arc<Launch>) -> Self {
         theme::apply(&cc.egui_ctx);
         if let Some(theme) = arguments.theme {
             cc.egui_ctx.set_theme(theme);
@@ -95,6 +96,7 @@ impl App {
             let info = state.adapter.get_info();
             gpu = format!("{} ({:?})", info.name, info.backend);
         }
+        launch.ready();
         let mut app = App {
             access: Access::new(window_handle(cc)),
             drives: start::Drives::new(arguments.made_up),
@@ -109,8 +111,7 @@ impl App {
             report: None,
             test: arguments.test,
             frame_times: false,
-            started,
-            launch: (started.elapsed().as_secs_f32() * 1000.0, None),
+            launch,
             gpu,
         };
         if let Some(target) = arguments.open {
@@ -430,7 +431,9 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.label(RichText::new("At 60 Hz the target is 99% within 16.7 ms.").weak());
-                ui.label(report.others());
+                for line in &report.others {
+                    ui.label(line);
+                }
                 ui.add_space(8.0);
                 if ui.button("Copy results").clicked() {
                     ctx.copy_text(report.text());
@@ -581,9 +584,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if ui.ctx().cumulative_frame_nr() == 0 {
             fit(ui.ctx());
-        } else if self.launch.1.is_none() {
-            // The first picture has been shown.
-            self.launch.1 = Some(self.started.elapsed().as_secs_f32() * 1000.0);
+        } else {
+            self.launch.shown();
         }
         self.receive();
         self.windows.iter_mut().for_each(Window::update);
@@ -601,8 +603,9 @@ impl eframe::App for App {
             match m.step(work.unwrap_or(0.0), &w.disk, w.view.location, w.tree.row_count()) {
                 Some(d) => drive = d,
                 None => {
-                    let launch = [self.launch.0, self.launch.1.unwrap_or_default()];
-                    let report = m.report(w.whole(), setting(&self.gpu, &w.disk, &ctx), launch);
+                    let scan = (w.complete && w.how != How::MadeUp).then_some(w.took);
+                    let setting = setting(&self.gpu, &w.disk, &ctx);
+                    let report = m.report(w.whole(), setting, self.launch.text(), scan);
                     self.measure = None;
                     if self.test {
                         let _ = std::fs::write("files-explorer-test.txt", report.text());
@@ -829,17 +832,36 @@ fn main() -> eframe::Result {
         }
     }
     let arguments = arguments(std::env::args().skip(1));
+    let launch = Launch::new(started);
+    let mut result = Ok(());
+    for backends in graphics::choices() {
+        result = run(backends, arguments.clone(), &launch);
+        if !matches!(result, Err(eframe::Error::Wgpu(_))) {
+            break;
+        }
+    }
+    result
+}
+
+fn run(backends: wgpu::Backends, arguments: Arguments, launch: &Arc<Launch>) -> eframe::Result {
+    let window = Arc::clone(launch);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
             .with_inner_size(SIZE)
             .with_min_inner_size([900.0, 520.0]),
         centered: true,
+        wgpu_options: graphics::setup(backends, launch),
+        window_builder: Some(Box::new(move |builder| {
+            window.window();
+            builder
+        })),
         ..Default::default()
     };
+    let launch = Arc::clone(launch);
     eframe::run_native(
         "files-explorer",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, arguments, started)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, arguments, launch)))),
     )
 }

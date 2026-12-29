@@ -5,7 +5,7 @@ use crate::layout::follow;
 use crate::query::Query;
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const PHASE_SECONDS: f32 = 4.0;
 const SEARCHES: [&str; 5] = ["a", "setup", "*.dll", "type:video size:>1GB", r"path:\windows\"];
@@ -39,12 +39,8 @@ pub struct Drive {
 
 pub struct Report {
     pub rows: Vec<(&'static str, usize, [f32; 4])>,
-    pub setting: String,
-    /// Milliseconds from the start until the graphics are ready, and until
-    /// there is a window with something in it.
-    pub launch: [f32; 2],
-    /// The slowest search, in milliseconds.
-    pub search: f32,
+    /// What was measured where, and the times of things that happen only once.
+    pub others: Vec<String>,
 }
 
 /// Times a few searches, among them short ones that match nearly everything.
@@ -113,7 +109,7 @@ impl Measure {
         Some(drive)
     }
 
-    pub fn report(&self, disk: &Disk, setting: String, launch: [f32; 2]) -> Report {
+    pub fn report(&self, disk: &Disk, setting: String, launch: String, scan: Option<Duration>) -> Report {
         let rows = PHASES.iter().zip(&self.frames).map(|(name, frames)| {
             let at = |of: fn(&Frame) -> f32, q: f32| {
                 let mut v: Vec<f32> = frames.iter().map(of).collect();
@@ -128,7 +124,11 @@ impl Measure {
             ];
             (*name, frames.len(), values)
         });
-        Report { rows: rows.collect(), setting, launch, search: slowest_search(disk) }
+        let mut times = format!("Slowest search: {:.0} ms.", slowest_search(disk));
+        if let Some(scan) = scan {
+            let _ = write!(times, " Last scan: {:.2} s.", scan.as_secs_f32());
+        }
+        Report { rows: rows.collect(), others: vec![setting, launch, times] }
     }
 }
 
@@ -140,19 +140,10 @@ fn largest_folder(disk: &Disk, location: u32) -> Option<u32> {
 impl Report {
     pub const COLUMNS: [&str; 6] = ["", "Frames", "Typical", "99% within", "Slowest", "Work, 99%"];
 
-    pub fn others(&self) -> String {
-        let [graphics, shown] = self.launch;
-        let search = self.search;
-        format!(
-            "Start-up: {shown:.0} ms, graphics ready after {graphics:.0}. Slowest search: {search:.0} ms."
-        )
-    }
-
     pub fn text(&self) -> String {
         let mut out = format!(
-            "Files Explorer {} smoothness test, milliseconds between frames\n{}\n",
+            "Files Explorer {} smoothness test, milliseconds between frames\n",
             env!("CARGO_PKG_VERSION"),
-            self.setting
         );
         for c in Self::COLUMNS {
             let _ = write!(out, "{c:>12}");
@@ -163,7 +154,7 @@ impl Report {
                 let _ = write!(out, "{v:>12.1}");
             }
         }
-        let _ = writeln!(out, "\n{}", self.others());
+        let _ = writeln!(out, "\n{}", self.others.join("\n"));
         out
     }
 }

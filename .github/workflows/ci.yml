@@ -67,6 +67,14 @@ jobs:
           $out = Get-Content -Raw files-explorer-test.txt
           Write-Output $out
           Write-Output ("::notice title=app::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          # There is no Vulkan here, so the app has to try the others.
+          $env:WGPU_BACKEND = 'vulkan'
+          $app = Start-Process target/release/files-explorer.exe --test,--files,100000 -PassThru
+          if (-not $app.WaitForExit(60000)) { $app.Kill(); throw 'the app did not finish without Vulkan' }
+          $out = Get-Content -Raw files-explorer-test.txt
+          Write-Output $out
+          Write-Output ("::notice title=without Vulkan::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          if ($out -notmatch 'Dx12' -or $out -notmatch ' 10\d,\d{3} files') { throw 'that was not the second attempt' }
       # In the log, to look at from anywhere: paste it after "data:image/jpeg;base64,".
       - name: Take pictures
         shell: pwsh
