@@ -42,7 +42,7 @@ Get `fxmap.exe` from the same place (artifact `fxmap-windows-x64`) and start it.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.
 - Arrow keys and Enter work in the folder tree.
-- **Test smoothness** moves things around for 16 seconds and times every frame.
+- **Test smoothness**, top right, moves things around for 16 seconds and times every frame.
 
 Search, file actions and live updates are not in it yet.
 

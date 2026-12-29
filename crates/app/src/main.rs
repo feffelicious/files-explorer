@@ -195,6 +195,14 @@ impl App {
                 if cfg!(windows) && ui.button("Scan drive C:").clicked() {
                     self.scan_drive(ui.ctx());
                 }
+                if let Some(m) = &self.measure {
+                    ui.label(format!("{}, please wait", m.progress()));
+                } else if self.window.is_some() {
+                    let hint = "Zooms, scrolls and resizes by itself for 16 seconds and times every frame.";
+                    if ui.button("Test smoothness").on_hover_text(hint).clicked() {
+                        self.start_test();
+                    }
+                }
             });
         });
     }
@@ -220,16 +228,6 @@ impl App {
                 ui.label(text(w.note.clone()));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(m) = &self.measure {
-                    ui.label(text(format!("{}, please wait", m.progress())));
-                } else if self.window.is_some() {
-                    let button =
-                        egui::Button::new(RichText::new("Test smoothness").font(theme::regular(12.0)));
-                    let hint = "Zooms, scrolls and resizes by itself for 16 seconds and times every frame.";
-                    if ui.add(button).on_hover_text(hint).clicked() {
-                        self.start_test();
-                    }
-                }
                 if let (Some(work), Some(w)) = (work, &self.window) {
                     ui.label(text(format!("Last frame took {:.1} ms", work * 1000.0))).on_hover_text(
                         format!(

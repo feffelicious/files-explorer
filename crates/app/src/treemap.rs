@@ -76,12 +76,11 @@ impl Treemap {
         let ppp = ui.pixels_per_point();
         // Match the snapping of the block picture to whole pixels.
         let origin = (area.min.to_vec2() * ppp).round() / ppp;
-        let outline = |b: &Block, grow: f32| {
+        let outline = |b: &Block| {
             egui::Rect::from_min_size(
                 (origin + vec2(b.rect.x, b.rect.y) / ppp).to_pos2(),
                 vec2(b.rect.w, b.rect.h) / ppp,
             )
-            .expand(grow)
         };
         let still = self.zoom.is_none();
         if still
@@ -89,8 +88,7 @@ impl Treemap {
             && selected != view.location
             && let Some(b) = find(disk, &scene.layout, selected)
         {
-            painter.rect_stroke(outline(b, 1.0), 3.0, Stroke::new(3.0, palette.ground), StrokeKind::Middle);
-            painter.rect_stroke(outline(b, 0.0), 3.0, Stroke::new(2.0, palette.text), StrokeKind::Middle);
+            mark(&painter, outline(b), 2.5);
         }
         let mut action = None;
         let at = pointer.or(response.hover_pos()).filter(|_| still);
@@ -99,8 +97,7 @@ impl Treemap {
             scene.layout.at(p.x, p.y)
         });
         if let Some(b) = hovered {
-            let faint = mix(palette.ground, palette.text, 0.8);
-            painter.rect_stroke(outline(b, 0.0), 2.0, Stroke::new(1.5, faint), StrokeKind::Inside);
+            mark(&painter, outline(b), 1.5);
             let target = match b.what {
                 What::Folder { inner, .. } => inner,
                 What::Smaller { .. } => b.node,
@@ -219,6 +216,15 @@ fn draw_labels(painter: &egui::Painter, scene: &Scene, place: Placement, ppp: f3
         }
         painter.galley(pos2(x, y - galley.size().y / 2.0), galley, label.color.gamma_multiply(opacity));
     }
+}
+
+/// Outlines a block in white and black, so that one of them stands out from any colour.
+fn mark(painter: &egui::Painter, block: egui::Rect, width: f32) {
+    // Around small blocks, so that their own colour stays visible.
+    let small = block.width().min(block.height()) < 8.0 * width;
+    let outer = if small { block.expand(2.0 * width) } else { block };
+    painter.rect_stroke(outer, 3.0, Stroke::new(width, Color32::WHITE), StrokeKind::Inside);
+    painter.rect_stroke(outer.shrink(width), 2.0, Stroke::new(width, Color32::BLACK), StrokeKind::Inside);
 }
 
 /// One line of text, shortened with an ellipsis when it does not fit.

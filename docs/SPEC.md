@@ -132,7 +132,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U10** Nested squarified layout with folder headers, so the hierarchy can be read without hovering. Header text is larger for larger folders, as on a map. Folders that hold nothing but one other folder share its header (`Users › Anna`).
 - **U11** Double-click zooms in with a short animation. Breadcrumbs, Backspace and the mouse back button go out again. The mouse wheel goes one level in or out.
 - **U12** Items too small to draw are merged into one marked "smaller items" block with its total. Nothing disappears silently.
-- **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. Clicking a type or age in the summary fades everything else.
+- **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. On the first real drive, half the space ended up grey, because games use their own file extensions, so M2 should also go by where a file lies (`steamapps\common`, for example). Clicking a type or age in the summary fades everything else.
 - **U14** Live updates change sizes in place but keep the arrangement. A new arrangement is computed only on navigation, on request, or when sizes have drifted enough to mislead (starting point: 10% of the visible area). Blocks must not jump around while someone is reading them.
 
 ### 5.4 Search and filters

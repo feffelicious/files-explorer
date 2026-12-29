@@ -63,7 +63,10 @@ impl Kind {
             b"exe" | b"dll" | b"sys" | b"msi" | b"msix" | b"ocx" | b"mui" | b"drv" | b"lib" | b"pdb"
             | b"node" | b"cat" | b"manifest" => Kind::Program,
             b"pak" | b"uasset" | b"ucas" | b"utoc" | b"bundle" | b"assets" | b"vpk" | b"bsa" | b"wad"
-            | b"forge" => Kind::Game,
+            | b"forge" | b"rpf" | b"client" | b"sdfdata" | b"sdftoc" | b"unity3d" | b"ress" | b"resource"
+            | b"pck" | b"psarc" | b"xpak" | b"bdt" | b"cas" | b"big" | b"arc" | b"gcf" | b"wem" | b"bnk" => {
+                Kind::Game
+            }
             _ => Kind::Other,
         }
     }
@@ -77,6 +80,8 @@ mod tests {
     fn extension_decides() {
         assert_eq!(Kind::of(b"Holiday.MP4"), Kind::Video);
         assert_eq!(Kind::of(b"archive.tar.gz"), Kind::Archive);
+        assert_eq!(Kind::of(b"Map22.wad.client"), Kind::Game);
+        assert_eq!(Kind::of(b"level.unity3d"), Kind::Game);
         assert_eq!(Kind::of(b"disk.sys"), Kind::Program);
         for other in
             [&b"pagefile.sys"[..], b"hiberfil.sys", b"no extension", b"", b".", b"x.averylongextension"]
