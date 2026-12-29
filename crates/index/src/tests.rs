@@ -270,5 +270,15 @@ fn agrees_with_the_direct_way_for_any_number_of_threads() {
             todo.extend(t.children(n).map(|c| (c, key.clone())));
         }
         assert!(found == expected, "{count} {seed}");
+
+        let order = t.folders_from_root();
+        let place: HashMap<u32, usize> = order.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+        let mut reached = vec![t.root];
+        for i in 0.. {
+            let Some(&n) = reached.get(i) else { break };
+            assert!(n == t.root || place[&n] > place[&t.parent[n as usize]]);
+            reached.extend(t.children(n).filter(|&c| t.is_dir(c)));
+        }
+        assert_eq!((reached.len(), place.len()), (order.len(), order.len()));
     }
 }

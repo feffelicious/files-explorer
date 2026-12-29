@@ -13,6 +13,18 @@ pub fn ms(d: Duration) -> f64 {
     (d.as_secs_f64() * 1e6).round() / 1e3
 }
 
+/// The most memory this process has used so far, in bytes.
+pub fn peak_memory() -> Option<u64> {
+    #[cfg(windows)]
+    return fx_volume::win::peak_memory();
+    #[cfg(not(windows))]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+        Some(line.trim().strip_suffix(" kB")?.parse::<u64>().ok()? * 1024)
+    }
+}
+
 /// Timings of one scan, from nothing to a finished tree with folder totals.
 #[derive(Debug, Clone, Serialize)]
 pub struct Run {

@@ -34,43 +34,64 @@ pub struct Disk {
 impl Disk {
     /// `now` is a Windows FILETIME.
     pub fn new(label: String, tree: Tree, now: u64) -> Self {
-        let class: Vec<u8> = (0..tree.len() as u32)
-            .map(|n| {
-                let age = now.saturating_sub(tree.modified[n as usize]) / DAY;
-                let group = AGE_DAYS.iter().take_while(|&&d| age > d).count() as u8;
-                Kind::of(tree.name(n)) as u8 | group << 4
-            })
-            .collect();
-        let folders = tree.folders_from_root();
+        let threads = std::thread::available_parallelism().map_or(4, usize::from).min(16);
+        let mut class = vec![0u8; tree.len()];
+        let chunk = tree.len().div_ceil(threads).max(1);
+        let folders = std::thread::scope(|s| {
+            for (i, class) in class.chunks_mut(chunk).enumerate() {
+                let tree = &tree;
+                s.spawn(move || {
+                    for (n, class) in (i * chunk..).zip(class) {
+                        let age = now.saturating_sub(tree.modified[n]) / DAY;
+                        let group = AGE_DAYS.iter().take_while(|&&d| age > d).count() as u8;
+                        *class = Kind::of(tree.name(n as u32)) as u8 | group << 4;
+                    }
+                });
+            }
+            tree.folders_from_root()
+        });
         let mut slot = vec![NONE; tree.len()];
         for (i, &f) in folders.iter().enumerate() {
             slot[f as usize] = i as u32;
         }
+
+        // First only what is directly inside each folder. Every thread goes
+        // through all files, but only deals with its own range of folders.
         let mut totals = vec![Totals::default(); folders.len()];
-        for (i, &f) in folders.iter().enumerate().rev() {
-            let mut sum = totals[i];
-            let mut inside = 0;
-            for c in tree.children(f) {
-                let bytes = tree.allocated[c as usize];
-                inside += bytes;
-                match totals.get(slot[c as usize] as usize) {
-                    Some(t) => {
-                        sum.kind.iter_mut().zip(t.kind).for_each(|(a, b)| *a += b);
-                        sum.age.iter_mut().zip(t.age).for_each(|(a, b)| *a += b);
-                        sum.file = sum.file.max(t.file);
+        // Of everything directly inside, so that what is left is the folder's own.
+        let mut inside = vec![0u64; folders.len()];
+        let chunk = folders.len().div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            for (i, (totals, inside)) in totals.chunks_mut(chunk).zip(inside.chunks_mut(chunk)).enumerate() {
+                let (tree, slot, class) = (&tree, &slot, &class);
+                s.spawn(move || {
+                    for (n, &parent) in tree.parent.iter().enumerate() {
+                        let Some(&folder) = slot.get(parent as usize) else { continue };
+                        let at = (folder as usize).wrapping_sub(i * chunk);
+                        let Some(t) = totals.get_mut(at) else { continue };
+                        let bytes = tree.allocated[n];
+                        inside[at] += bytes;
+                        if slot[n] == NONE {
+                            t.kind[usize::from(class[n] & 15)] += bytes;
+                            t.age[usize::from(class[n] >> 4)] += bytes;
+                            t.file = t.file.max(bytes);
+                        }
                     }
-                    None => {
-                        sum.kind[usize::from(class[c as usize] & 15)] += bytes;
-                        sum.age[usize::from(class[c as usize] >> 4)] += bytes;
-                        sum.file = sum.file.max(bytes);
-                    }
-                }
+                });
             }
-            // What the folder itself occupies.
-            let own = tree.allocated[f as usize].saturating_sub(inside);
-            sum.kind[Kind::Other as usize] += own;
-            sum.age[usize::from(class[f as usize] >> 4)] += own;
-            totals[i] = sum;
+        });
+        // Then upwards, from the last folder to the root.
+        for (i, &f) in folders.iter().enumerate().rev() {
+            let own = tree.allocated[f as usize].saturating_sub(inside[i]);
+            totals[i].kind[Kind::Other as usize] += own;
+            totals[i].age[usize::from(class[f as usize] >> 4)] += own;
+            let t = totals[i];
+            if let Some(&up) = slot.get(tree.parent[f as usize] as usize) {
+                let up = &mut totals[up as usize];
+                up.kind.iter_mut().zip(t.kind).for_each(|(a, b)| *a += b);
+                up.age.iter_mut().zip(t.age).for_each(|(a, b)| *a += b);
+                up.file = up.file.max(t.file);
+            }
         }
         Self { label, tree, capacity: None, class, slot, totals }
     }
@@ -211,6 +232,30 @@ mod tests {
         assert_eq!(date_text(133_536_384_000_000_000).unwrap(), "2024-02-29");
         assert_eq!(date_text(0), None);
         assert_eq!(date_text(u64::MAX), None);
+    }
+
+    #[test]
+    fn totals_match_adding_up_every_file() {
+        let disk = crate::synthetic::disk(20_000);
+        for folder in disk.tree.folders_from_root() {
+            let mut expected = Totals::default();
+            let mut todo = vec![folder];
+            while let Some(n) = todo.pop() {
+                let class = disk.class[n as usize];
+                let (mut kind, mut own) = (usize::from(class & 15), disk.bytes(n));
+                if disk.is_folder(n) {
+                    own -= disk.tree.children(n).map(|c| disk.bytes(c)).sum::<u64>();
+                    kind = Kind::Other as usize;
+                    todo.extend(disk.tree.children(n));
+                } else {
+                    expected.file = expected.file.max(own);
+                }
+                expected.kind[kind] += own;
+                expected.age[usize::from(class >> 4)] += own;
+            }
+            let found = disk.totals(folder);
+            assert!(found.kind == expected.kind && found.age == expected.age && found.file == expected.file);
+        }
     }
 
     #[test]

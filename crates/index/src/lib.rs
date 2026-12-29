@@ -72,17 +72,41 @@ impl Tree {
         build::build(batches, threads.max(1))
     }
 
-    /// Folders in an order where every parent comes before its children.
+    /// The folders that can be reached from the root, every parent before its children.
     pub fn folders_from_root(&self) -> Vec<u32> {
-        let mut order = Vec::new();
-        if self.root != NONE {
-            order.push(self.root);
+        const DONE: u32 = NONE;
+        const REACHED: u32 = NONE - 1;
+        let folders: Vec<u32> = (0..self.len() as u32).filter(|&n| self.is_dir(n)).collect();
+        // Following the parents is much faster than going through all children.
+        // First upwards, each folder after all folders in it.
+        let mut state = vec![0u32; self.len()];
+        for &n in &folders {
+            if let Some(waiting) = state.get_mut(self.parent[n as usize] as usize) {
+                *waiting += 1;
+            }
         }
-        let mut next = 0;
-        while let Some(&dir) = order.get(next) {
-            next += 1;
-            order.extend(self.children(dir).filter(|&c| self.is_dir(c)));
+        let mut order = Vec::with_capacity(folders.len());
+        for &folder in &folders {
+            let mut n = folder as usize;
+            while state[n] == 0 {
+                state[n] = DONE;
+                order.push(n as u32);
+                n = self.parent[n] as usize;
+                if n == NONE as usize {
+                    break;
+                }
+                state[n] -= 1;
+            }
         }
+        order.reverse();
+        order.retain(|&n| {
+            let parent = self.parent[n as usize] as usize;
+            let reached = n == self.root || state.get(parent) == Some(&REACHED);
+            if reached {
+                state[n as usize] = REACHED;
+            }
+            reached
+        });
         order
     }
 

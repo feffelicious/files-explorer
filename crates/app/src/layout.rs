@@ -365,7 +365,12 @@ mod tests {
             f();
             println!("{name:<44}{:8.2} ms", start.elapsed().as_secs_f64() * 1000.0);
         };
-        let disk = crate::synthetic::disk(3_000_000);
+        let mut tree = Some(crate::synthetic::tree(3_000_000));
+        let mut disk = None;
+        time("totals by type and age", &mut || {
+            disk = Some(Disk::new("C:".into(), tree.take().unwrap(), crate::synthetic::NOW));
+        });
+        let disk = disk.unwrap();
         let mut at = disk.tree.root;
         for _ in 0..5 {
             println!("{}, {} files", disk.path(at), disk.tree.files[at as usize]);

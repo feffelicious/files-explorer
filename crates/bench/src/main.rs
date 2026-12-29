@@ -115,6 +115,12 @@ fn run() -> Result<()> {
             match run {
                 Ok((run, tree)) => {
                     println!("{} files in {:.0} ms", tree.totals.files, run.total_ms);
+                    let nodes = tree.len().max(1) as f64;
+                    print!("Index: {:.1} bytes per name", tree.bytes() as f64 / nodes);
+                    match measure::peak_memory() {
+                        Some(peak) => println!(", at most {} MB in use during the scan", peak / 1_000_000),
+                        None => println!(),
+                    }
                 }
                 Err(e) => {
                     // Gives the friendlier message when the reason is missing rights.

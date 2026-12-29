@@ -93,7 +93,7 @@ impl Maker {
 }
 
 /// 2026-12-29 as a FILETIME: ages stay the same whenever this runs.
-const NOW: u64 = 155_590 * 864_000_000_000;
+pub const NOW: u64 = 155_590 * 864_000_000_000;
 
 pub fn disk(target: u32) -> Disk {
     let mut disk = Disk::new("C:".into(), tree(target), NOW);
@@ -103,7 +103,7 @@ pub fn disk(target: u32) -> Disk {
 }
 
 /// About `target` files and folders, roughly 800 GB.
-fn tree(target: u32) -> Tree {
+pub fn tree(target: u32) -> Tree {
     let mut d = Maker { batch: Batch::default(), next: ROOT_RECORD, rng: 0x9E37_79B9_7F4A_7C15 };
     let root = d.add(ROOT_RECORD, ".", 0, true);
     d.next = 24;

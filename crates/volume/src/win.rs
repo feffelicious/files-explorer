@@ -234,3 +234,14 @@ pub(crate) fn drive_kind(path: &Path) -> DriveKind {
     let answer = drive.and_then(|d| ioctl(&d, IOCTL_STORAGE_QUERY_PROPERTY, &[SEEK_PENALTY, 0, 0], &mut out));
     if answer.is_ok_and(|n| n > 8) && out[8] != 0 { DriveKind::HardDisk } else { DriveKind::Other }
 }
+
+/// The most memory this process has used so far, in bytes.
+pub fn peak_memory() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS::default();
+    let len = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: the pseudo handle needs no closing, and `c` is valid for `len` bytes.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, len) };
+    (ok != 0).then_some(c.PeakWorkingSetSize as u64)
+}
