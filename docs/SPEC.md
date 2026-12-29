@@ -1,0 +1,325 @@
+# Files Explorer: product and technical spec
+
+Status: draft 1, 2026-12-29. "Files Explorer" is a working name.
+
+## 1. Goal
+
+A Windows app that shows where the space on a disk (or in one folder) has gone. It should scan at least as fast as WizTree, then stay correct without rescanning, and present the result more clearly.
+
+Three things define success:
+
+1. **Scan speed.** Never slower than the current WizTree release on the same machine and volume.
+2. **No second scan.** Once a drive is indexed, the picture follows changes live. Reopening the app catches up from the change journal instead of starting over.
+3. **Overview.** Someone who opens the app on a full drive can name the main causes within about 10 seconds, without expanding a tree.
+
+### Decisions made
+
+| Topic | Decision |
+| --- | --- |
+| Platform | Windows only |
+| Stack | Rust, with a GPU-drawn UI (egui on wgpu) |
+| v1 focus | Fast scan, modern overview, live updates |
+| File actions in v1 | Open, reveal, copy path, move to Recycle Bin. No permanent delete |
+| Moved to v2 | Changes over time (snapshots, compare) and cleanup guidance |
+
+## 2. Where this sits among existing tools
+
+| Tool | Relevant facts | What it means for us |
+| --- | --- | --- |
+| WizTree 4.34 (Nov 2026) | Reads the NTFS Master File Table (MFT) directly when run as administrator. Slower path without admin, and for network and non-NTFS drives. Free for personal use, paid for commercial use. | The speed baseline. |
+| WinDirStat 2.x | Has had an MFT scan since 2.5, plus dark mode, treemap, sunburst, flame graph and a file watcher. GPLv3. | MFT scanning alone is no longer a differentiator. Do not copy its code unless we also choose GPL. |
+| eDirStat 2.2 (Sep 2026) | Rust, egui, MFT scan, treemap, snapshots, MIT. Its author claims up to 2.5x WizTree 4.31, measured with primed caches. Its README mentions no live updating or journal use. | The closest match to this project. Use it as a second benchmark baseline. |
+
+The gap is an index that is **always current**, combined with a clearer overview. If that stops being important, contributing to eDirStat would be less work than building this.
+
+## 3. Scope
+
+### v1
+
+- Scan whole NTFS drives through the MFT.
+- Scan folders, non-NTFS drives (ReFS/Dev Drive, exFAT, FAT32) and network shares through a parallel directory walk.
+- Overview screen, folder tree, treemap, largest files, file types, search and filters.
+- Live updates while open, and catch-up on reopen.
+- Open, reveal in Explorer, copy path, move to Recycle Bin.
+
+### v2
+
+- **Changes over time:** saved snapshots, compare two points, "what grew since last week".
+- **Cleanup guidance:** recognise caches, temp files, old installers, `node_modules`, build output, and say what is probably safe to remove.
+- Candidates, not committed: background service (no admin prompt per launch, index stays current while the app is closed), CSV export, command-line scans.
+
+### Not planned
+
+macOS and Linux, duplicate finding, move/rename/copy, permanent delete, file recovery, cloud storage APIs, telemetry.
+
+## 4. How fast can it be?
+
+An MFT scan reads one record per file, usually 1 KB (4 KB on some disks). The disk therefore sets a floor that no tool can beat:
+
+| Files | MFT size | NVMe, 3 GB/s | SATA SSD, 0.5 GB/s | Hard disk, 0.15 GB/s |
+| --- | --- | --- | --- | --- |
+| 1 million | 0.95 GiB | 0.34 s | 2.0 s | 6.8 s |
+| 3 million | 2.9 GiB | 1.0 s | 6.1 s | 20 s |
+| 10 million | 9.5 GiB | 3.4 s | 20 s | 68 s |
+
+Two consequences:
+
+- On SATA and hard disks every good MFT scanner ends up close to the floor. A large win over WizTree is only possible on fast NVMe drives, where parsing becomes the bottleneck.
+- The way to be dramatically faster is **not to read the MFT again**. That is why the saved index and journal catch-up (section 6.4) belong in v1.
+
+### Performance targets
+
+Provisional until milestone M0 has measured them on real hardware. Scan times run from "scan" being pressed, with the helper already running, to a complete overview.
+
+| ID | Measure | Target |
+| --- | --- | --- |
+| P1 | Any MFT scan, compared with current WizTree on the same volume | Not slower. Aim for 1.5x on NVMe |
+| P2 | 1M files, NVMe | ≤ 1.0 s |
+| P3 | 3M files, NVMe | ≤ 2.5 s |
+| P4 | 1M files, SATA SSD | ≤ 2.6 s |
+| P5 | Reopen with a saved index, 1M files | Overview ≤ 0.3 s, caught up ≤ 1 s after 50,000 changed files |
+| P6 | Directory walk, compared with WizTree without admin | Not slower |
+| P7 | Live change visible after a file is closed | ≤ 1 s |
+| P8 | Scrolling, zooming and resizing with 3M files | 99% of frames ≤ 16.7 ms |
+| P9 | Search as you type, 1M files | ≤ 50 ms per keystroke |
+| P10 | Memory | ≤ 100 bytes per file, names included, plus 150 MB |
+| P11 | Launch to visible window | ≤ 0.3 s |
+
+## 5. What the user sees
+
+### 5.1 Choosing what to scan
+
+- **U1** The start screen lists drives with name, file system, used/free bar and last scan time. A folder can be picked, dropped on the window, or passed as an argument.
+- **U2** Opening an NTFS drive asks for administrator approval, once per app session. If declined and there is a stored index, the app shows that index with its age. If there is none, the app says the scan will be slower and may miss protected folders, then uses the directory walk.
+- **U3** Scanning a folder never asks for admin. If its drive is already indexed, opening the folder is a zoom, not a scan. Otherwise the walk starts, with an offer to scan the whole drive instead.
+- **U4** Progress shows files found, bytes accounted for and elapsed time. Scans can be cancelled at any time. Walks show partial results as they arrive; MFT scans show progress and then the finished result.
+
+### 5.2 Main window
+
+```
+┌───────────────────────────────────────────────────────────────────────────┐
+│ C:  ›  (all folders)                  [ search or filter                ] │
+├──────────────────────────┬────────────────────────────────┬───────────────┤
+│ Folder tree              │ Treemap                        │ Summary       │
+│                          │                                │               │
+│ Users      312 GB ██████ │ ┌───────────────┬────────────┐ │ 812 GB used   │
+│  Anna      298 GB █████  │ │ Users         │ Games      │ │ 118 GB free   │
+│   Videos   141 GB ██     │ │ ┌──────┬────┐ │ ┌────┬───┐ │ │               │
+│   AppData   84 GB █      │ │ │Videos│App…│ │ │    │   │ │ │ Top folders   │
+│ Games      287 GB █████  │ │ └──────┴────┘ │ └────┴───┘ │ │ File types    │
+│ Program …   96 GB ██     │ ├───────────────┴──┬─────────┤ │ Largest files │
+│ Windows     41 GB █      │ │ Program Files    │ Windows │ │               │
+│                          │ └──────────────────┴─────────┘ │               │
+├──────────────────────────┴────────────────────────────────┴───────────────┤
+│ ● Live   1,204,332 files   Scanned in 0.9 s   Not accounted for: 0.4 GB   │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+- **U5** All panes share one location, one selection and one filter. Selecting in any pane highlights it in the others.
+- **U6 Summary** answers "what is using my space" for the current location: used and free, top folders, space per file type, largest files, and the Recycle Bin's size.
+- **U7 Top folders** skips folders that only pass through to one big child. `Users › Anna › Videos` is listed rather than three rows that say the same thing.
+- **U8 Folder tree** columns: name, size on disk, share of parent, file size, files, folders, modified. Sortable, and only visible rows are laid out.
+- **U9 Largest files** and **File types** are also available as full-size views.
+
+### 5.3 Treemap
+
+- **U10** Nested squarified layout with folder headers, so the hierarchy can be read without hovering.
+- **U11** Double-click zooms in with a short animation. Breadcrumbs, Backspace and the mouse back button go out again.
+- **U12** Items too small to draw are merged into one marked "smaller items" block with its total. Nothing disappears silently.
+- **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes.
+- **U14** Live updates change sizes in place but keep the arrangement. A new arrangement is computed only on navigation, on request, or when sizes have drifted enough to mislead (starting point: 10% of the visible area). Blocks must not jump around while someone is reading them.
+
+### 5.4 Search and filters
+
+- **U15** One box that takes plain text plus `ext:`, `type:`, `size:`, `modified:` and `path:`, for example `type:video size:>1GB modified:<2025-01-01`. Common filters are also clickable.
+- **U16** A filter applies to every pane, and sizes and totals are recalculated for the matches.
+
+### 5.5 File actions
+
+- **U17** Open, reveal in Explorer, copy path, Explorer's Properties dialog, move to Recycle Bin. Multi-select is supported.
+- **U18** The delete confirmation shows item count, total size and **space actually freed**. That can be less than the total size, for example when a file has other hard links.
+- **U19** If Windows cannot recycle an item (too large for the bin, network or some removable drives), the app **refuses and explains**. It never falls back to permanent deletion.
+- **U20** Afterwards the app states that space is freed only when the Recycle Bin is emptied, with a button that opens the bin.
+- **U21** Delete is disabled, with a reason, for drive roots, the Windows and Program Files folders themselves, everything under Windows, `System Volume Information`, and the page and hibernation files.
+- **U22** The app does not delete with administrator rights. Items that need them are reported and can be revealed in Explorer.
+
+### 5.6 General
+
+- **U23** Light, dark and high contrast, following Windows by default. Correct at mixed DPI across monitors.
+- **U24** Everything works from the keyboard. The tree and lists are exposed to screen readers. The treemap itself is not readable that way, so the tree must contain everything the treemap shows.
+- **U25** Units match Explorer by default (1 GB = 1024³ bytes) so numbers can be compared. Decimal SI units are a setting.
+- **U26** v1 is in English, with UI text kept in one place so translation can follow.
+
+## 6. How it works
+
+### 6.1 Processes
+
+```
+┌──────────────────────────┐  named pipe: commands    ┌──────────────────────────┐
+│ App (normal rights)      │ ───────────────────────► │ Helper (administrator)   │
+│ UI, index, search,       │                          │ reads MFT and journal    │
+│ stored index, actions    │ ◄─────────────────────── │                          │
+└──────────────────────────┘  shared memory: records  └──────────────────────────┘
+```
+
+The app itself runs **without** administrator rights. The same `.exe` starts a second copy of itself as an elevated helper when an MFT scan is needed. Reasons:
+
+- Files opened from an elevated app would themselves run as administrator.
+- Drag and drop from Explorer into an elevated window is blocked by Windows.
+- GPU drivers, fonts and UI code stay out of the privileged process.
+
+Rules for the helper:
+
+- **S1** Exactly four commands: scan volume, follow journal from position, enable journal, stop. It opens volumes for reading only and never deletes, opens or runs files. The one thing it can change is enabling a journal, and only after the user has agreed.
+- **S2** Raw MFT records never leave the helper, because small files keep their *contents* inside the record. Only names, sizes, dates, attributes and IDs are passed on.
+- **S3** The pipe has a random name, is restricted to the user who started the app, and the helper checks the connecting process. It exits when the app does.
+- **S4** It treats everything read from disk as hostile. A crafted USB stick must not be able to crash or take over an elevated process. The parser contains no `unsafe` code and is fuzzed.
+
+### 6.2 MFT scan
+
+1. Read volume geometry and the MFT's location on disk.
+2. Note the journal's current position **before** reading anything (used in step 7).
+3. Read the MFT's allocation bitmap and skip long unused stretches.
+4. Read in large chunks (start with 4 MiB), several in flight, bypassing the Windows file cache. Hard disks get a sequential pattern.
+5. Parse chunks in parallel on all cores. Verify each record's integrity markers. Records caught mid-write are fetched again through Windows.
+6. Merge files whose metadata spans several records, link children to parents, then sum sizes from the bottom up.
+7. Replay the journal from slightly before the position in step 2. This picks up changes made during the scan, and recent ones not yet written to the MFT on disk.
+
+Step 7 is what makes a scan of a drive in use consistent, and it is the same code as live updates.
+
+**Own parser.** The scan is the product, and we need parallel, streaming, column-oriented output. The existing `ntfs-reader` and `ntfs` crates serve as independent checks in tests. M0 also measures `FSCTL_QUERY_FILE_LAYOUT`, a documented Windows call that returns names and stream sizes for a whole NTFS volume. If it is close to raw reading, it is the safer choice.
+
+### 6.3 Directory walk
+
+Used without admin rights, for folders, and for every file system other than NTFS.
+
+- Worker threads list directories with large buffers, using calls that return size, allocated size and file ID together, so no file has to be opened.
+- Parallelism depends on the device: high for SSDs, one or two threads for hard disks, limited for network shares.
+- Junctions, symbolic links and mount points are listed but not followed, so nothing is counted twice and loops cannot occur.
+- Folders that cannot be read are marked, and counted in the status bar.
+- ReFS, including Dev Drive, always uses the walk. It has no MFT, `FSCTL_QUERY_FILE_LAYOUT` does not support it, and journal records carry no file sizes.
+
+### 6.4 Live updates and reopening
+
+**While open, NTFS with the helper.** The helper follows the USN change journal. A journal record says *which* file changed and how, but not its new size, so the helper re-reads that file's record. Changes are grouped per file, sent in batches a few times per second, and folder totals are adjusted up the tree.
+
+**While open, everything else.** Directory change notifications on the scanned root. If Windows reports lost notifications, the affected folder is rescanned.
+
+**On reopen.** The app stores the index together with the journal's ID and position. At launch it shows the stored index at once, marked "catching up", and applies everything that happened since. Catching up needs the helper, and therefore the approval in U2.
+
+A full rescan happens automatically, with a stated reason, when:
+
+- the journal has been recreated (different ID), or has already discarded the needed position,
+- the volume's serial number has changed,
+- the stored index is damaged or from an incompatible version.
+
+If a drive has no journal, the app offers to enable one and explains what that does. It never does so unasked.
+
+**Privacy.** The stored index lists file names from the whole drive, including other users' folders. It lives in the user's `%LOCALAPPDATA%`, readable only by that user, and can be turned off or cleared in settings.
+
+### 6.5 Counting sizes correctly
+
+The main number is **size on disk**, because that is what deleting frees. File size is shown next to it.
+
+| Case | Rule |
+| --- | --- |
+| Hard links | Counted once. Charged to a link outside `Windows\WinSxS` if there is one, otherwise to the link whose folder has the lowest record number, so the choice is stable between scans. Other links show 0 and a badge |
+| Compressed and sparse files | Space actually allocated |
+| Windows "compact" compression | Size of the compressed stream |
+| Alternate data streams | Added to their file |
+| Very small files stored in the MFT | 0 on disk. The space belongs to `$MFT` |
+| OneDrive and other online-only files | 0 on disk, with a cloud badge |
+| NTFS system files | Shown in a "File system" group |
+
+- **C1** The status bar compares the sum with what Windows reports as used, and shows the difference as "not accounted for". The gap is never hidden.
+- **C2** For an MFT scan of an idle volume, that difference must be below 0.5%.
+- **C3** Walk results can be less exact than MFT results. Windows does not always keep folder-listing sizes current for hard-linked files. The UI marks walk results as "estimated".
+
+### 6.6 Index
+
+- One array per field, with nodes addressed by 32-bit number, and names in one shared text block. That is roughly 50 bytes per file plus the name.
+- Children are linked lists, so inserting and removing are cheap during live updates. Sorting happens per folder, when it is displayed.
+- Names are stored so that invalid Unicode, which NTFS allows, survives unchanged.
+- The stored index is the same arrays in a versioned, checksummed file. v2 snapshots can build on this format.
+
+### 6.7 UI
+
+- `eframe`/`egui` with the `wgpu` renderer. It repaints only on input, animation or new data, so an idle window uses no CPU.
+- The treemap is a custom GPU-drawn widget. Layout stops at blocks smaller than a few pixels, so its cost depends on window size and not on file count.
+- Screen reader support comes through AccessKit, which egui includes.
+- Known risk: egui does not look like a native Windows app, and tidy typography takes work. M0 includes a visual prototype to settle this early.
+
+### 6.8 Code layout
+
+```
+crates/ntfs     MFT record parser. No unsafe, no Windows calls, testable on any OS
+crates/volume   Volume reading, change journal, directory walk (Windows)
+crates/index    Tree, totals, search, filters, stored index
+crates/ipc      Messages between app and helper
+crates/app      UI, file actions, and helper mode. Builds the single .exe
+crates/bench    Command-line scanner and benchmark runner
+```
+
+Recycle Bin support calls the Windows shell directly (`IFileOperation`, aborting any item that Windows flags as not recyclable). The common `trash` crate is now marked unmaintained by its author.
+
+## 7. Quality
+
+| Area | Approach |
+| --- | --- |
+| Parser | Unit tests on prepared NTFS images, runnable on Linux. Continuous fuzzing. Cross-check against `ntfs-reader` |
+| Scan correctness | Generated virtual disks with hard links, sparse, compressed, compacted, many-stream and highly fragmented files, paths over 260 characters and invalid Unicode names. MFT and walk results must agree apart from documented differences |
+| Live updates | Run thousands of random file operations, then require the live index to equal a fresh scan |
+| Delete safety | Tests that oversized, network and protected items are refused and still exist afterwards |
+| Speed | `bench` runs P1–P6 on fixed reference volumes, against WizTree, WinDirStat and eDirStat. Medians of at least 5 runs, with hardware and versions recorded |
+| Volumes to try by hand | BitLocker, 4K-sector disk, USB stick, almost-full drive, Dev Drive, network share |
+
+Supported systems: Windows 11 and Windows 10 22H2 on x64. ARM64 is built and best effort.
+
+Distribution: one portable `.exe`, plus winget. No network access and no telemetry in v1.
+
+## 8. Milestones
+
+Each milestone ends with something that can be run and judged.
+
+| | Content | Done when |
+| --- | --- | --- |
+| **M0 Prove it** | Bench tool with raw MFT reading and `FSCTL_QUERY_FILE_LAYOUT` side by side. Treemap prototype with 3M synthetic files | Section 4 targets confirmed or revised with measurements. Look and feel of egui accepted or rejected |
+| **M1 Engine** | Full MFT scan, directory walk, index, size rules | C2, P1–P4, P6 and P10 met from the command line |
+| **M2 Overview** | App and helper, all views, treemap, search and filters | Usable daily for finding space. P8, P9 and P11 met |
+| **M3 Live** | Journal following, stored index, catch-up | Random-operation test passes. P5 and P7 met |
+| **M4 Release** | Recycle Bin, settings, accessibility pass, packaging, signing | v1.0 |
+
+M0 comes first because it tests the two assumptions the rest depends on: that we can match WizTree, and that egui can look good enough.
+
+## 9. Risks
+
+| Risk | Response |
+| --- | --- |
+| Cannot beat WizTree by a visible margin on common disks | Expected on SATA and hard disks (section 4). Live index and overview carry the product there |
+| egui looks unfinished | Decide at M0. The engine does not depend on the UI toolkit, so Slint or `gpui` could replace it |
+| Antivirus flags an unsigned tool that reads raw disks | Sign releases, and submit false positives |
+| The journal discards history quickly on busy drives | Automatic rescan with an explanation. Optionally offer a larger journal |
+| Undocumented NTFS details differ between Windows versions | Skip unknown data and count it as "not accounted for", never guess |
+
+## 10. Open questions
+
+Each has a default that applies unless changed.
+
+| # | Question | Default |
+| --- | --- | --- |
+| Q1 | Personal tool, open source, or commercial? | Open source under MIT, matching the Rust ecosystem |
+| Q2 | Final name? "Files Explorer" is easily confused with Windows' File Explorer | Keep as a working name until M2 |
+| Q3 | Pay for a code signing certificate? Without one, the admin prompt says "unknown publisher" | Decide before M4 |
+| Q4 | Which computers and drives are the reference for benchmarks? | The owner's own Windows machine |
+| Q5 | Can journal following work without admin, through `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`? If so, reopening could skip the admin prompt | Test in M0. Assume no |
+
+## 11. Sources
+
+Checked 2026-12-29.
+
+- Microsoft documentation source: [FSCTL_READ_USN_JOURNAL](https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/winioctl/ni-winioctl-fsctl_read_usn_journal.md), [USN_RECORD_V3](https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/winioctl/ns-winioctl-usn_record_v3.md) (no size field), [FSCTL_GET_NTFS_FILE_RECORD](https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/winioctl/ni-winioctl-fsctl_get_ntfs_file_record.md), [FSCTL_QUERY_FILE_LAYOUT](https://github.com/MicrosoftDocs/windows-driver-docs/blob/staging/windows-driver-docs-pr/ifs/fsctl-query-file-layout.md) (not supported by ReFS), [hard links and stale directory entries](https://github.com/MicrosoftDocs/win32/blob/docs/desktop-src/FileIO/hard-links-and-junctions.md), [IFileOperation flags](https://github.com/MicrosoftDocs/sdk-api/blob/docs/sdk-api-src/content/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags.md)
+- Refusing items that cannot be recycled: [Electron's implementation](https://github.com/electron/electron/blob/main/shell/common/platform_util_win.cc)
+- Other tools: [WizTree download page](https://diskanalyzer.com/download) (version and terms seen through search results, not read directly), [WinDirStat](https://github.com/windirstat/windirstat), [eDirStat](https://github.com/xangelix/edirstat)
+- Libraries: [egui](https://github.com/emilk/egui), [ntfs-reader](https://github.com/kikijiki/ntfs-reader), [trash](https://github.com/Byron/trash-rs)
+
+The floor values in section 4 are calculated, not measured. The bytes-per-file figure in section 6.6 is an estimate. Windows behaviour not covered by a link above comes from general knowledge and should be confirmed during M0 and M1.
