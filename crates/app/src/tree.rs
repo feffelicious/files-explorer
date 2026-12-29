@@ -173,13 +173,22 @@ impl Tree {
         Some(Action::Select(row.node))
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &View, scroll: Option<f32>) -> Option<Action> {
+    /// `keys`: whether the arrow keys are for the tree.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        disk: &Disk,
+        view: &View,
+        scroll: Option<f32>,
+        keys: bool,
+    ) -> Option<Action> {
         let palette = theme::palette(ui.visuals().dark_mode);
         if self.disk != disk.id {
             self.list(disk);
         }
         // While typing, the keys belong to the text.
-        let mut action = if ui.ctx().text_edit_focused() { None } else { self.keys(ui, disk, view) };
+        let keys = keys && !ui.ctx().text_edit_focused();
+        let mut action = if keys { self.keys(ui, disk, view) } else { None };
         if self.selected != view.selected {
             self.selected = view.selected;
             if let Some(node) = view.selected {
@@ -195,13 +204,10 @@ impl Tree {
             list = list.vertical_scroll_offset(self.offset);
         } else if let Some(offset) = scroll {
             list = list.vertical_scroll_offset(offset);
-        } else if let Some(row) = self.scroll_to.take() {
-            // Only when it is not already in view.
-            let top = row as f32 * ROW;
-            let height = ui.available_height();
-            if top < self.offset || top + ROW > self.offset + height {
-                list = list.vertical_scroll_offset((top - height / 2.0).max(0.0));
-            }
+        } else if let Some(row) = self.scroll_to.take()
+            && let Some(offset) = offset_for(row, ROW, self.offset, ui.available_height())
+        {
+            list = list.vertical_scroll_offset(offset);
         }
         let mut toggle = None;
         let out = list.show_rows(ui, ROW, self.rows.len(), |ui, range| {
@@ -261,6 +267,13 @@ impl Tree {
         }
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, palette.line));
     }
+}
+
+/// Where to scroll to for a row, if it is not in view already.
+pub fn offset_for(row: usize, row_height: f32, offset: f32, height: f32) -> Option<f32> {
+    let top = row as f32 * row_height;
+    let visible = top >= offset && top + row_height <= offset + height;
+    (!visible).then(|| (top - height / 2.0).max(0.0))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

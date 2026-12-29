@@ -3,9 +3,10 @@
 use crate::disk::{Disk, count_text, date_text, size_text, threads};
 use crate::kinds::Kind;
 use crate::theme::{self, Palette};
+use crate::tree::offset_for;
 use crate::treemap::{clipped, percent, text_at};
 use crate::window::{Action, View};
-use eframe::egui::{self, Align2, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align2, Key, Modifiers, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -74,6 +75,8 @@ struct TypeRow {
 pub struct Lists {
     files: Later<Vec<u32>>,
     types: Later<Vec<TypeRow>>,
+    /// How far the list of files is scrolled.
+    offset: f32,
 }
 
 pub enum Wish {
@@ -93,7 +96,7 @@ impl Lists {
             Pane::Files => {
                 let work = move || crate::summary::largest_files(&shared, location, FILES);
                 let rows = self.files.get(ui.ctx(), key, work)?;
-                files(ui, disk, view, rows, palette)
+                files(ui, disk, view, rows, &mut self.offset, palette)
             }
             Pane::Types => {
                 let rows = self.types.get(ui.ctx(), key, move || types_in(&shared, location))?;
@@ -132,7 +135,14 @@ fn swatch(ui: &Ui, rect: Rect, kind: Kind, palette: &Palette) {
     ui.painter().rect_filled(square, 2.0, palette.kinds[kind as usize]);
 }
 
-fn files(ui: &mut Ui, disk: &Disk, view: &View, rows: &[u32], palette: &Palette) -> Option<Wish> {
+fn files(
+    ui: &mut Ui,
+    disk: &Disk,
+    view: &View,
+    rows: &[u32],
+    offset: &mut f32,
+    palette: &Palette,
+) -> Option<Wish> {
     let width = ui.available_width() - 14.0;
     let (dates, folders) = (width > 360.0, width > 480.0);
     let (changed, size) = (width, if dates { width - 92.0 } else { width });
@@ -148,7 +158,14 @@ fn files(ui: &mut Ui, disk: &Disk, view: &View, rows: &[u32], palette: &Palette)
     }
     header(ui, &columns, palette);
     let mut wish = None;
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, rows.len(), |ui, range| {
+    let mut list = egui::ScrollArea::vertical().auto_shrink(false);
+    if let Some(row) = step(ui, view, rows) {
+        wish = Some(Wish::Do(Action::Select(rows[row])));
+        if let Some(offset) = offset_for(row, ROW, *offset, ui.available_height()) {
+            list = list.vertical_scroll_offset(offset);
+        }
+    }
+    let out = list.show_rows(ui, ROW, rows.len(), |ui, range| {
         for &node in &rows[range] {
             let (name, bytes) = (disk.name(node), size_text(disk.bytes(node)));
             let parent = disk.tree.parent[node as usize];
@@ -178,7 +195,24 @@ fn files(ui: &mut Ui, disk: &Disk, view: &View, rows: &[u32], palette: &Palette)
             response.on_hover_text(disk.path(node));
         }
     });
+    *offset = out.state.clamped_offset().y;
     wish
+}
+
+/// The row that the arrow keys ask for.
+fn step(ui: &Ui, view: &View, rows: &[u32]) -> Option<usize> {
+    if ui.ctx().text_edit_focused() || rows.is_empty() {
+        return None;
+    }
+    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+    let at = view.selected.and_then(|s| rows.iter().position(|&r| r == s));
+    if pressed(Key::ArrowDown) {
+        Some(at.map_or(0, |i| (i + 1).min(rows.len() - 1)))
+    } else if pressed(Key::ArrowUp) {
+        Some(at.map_or(0, |i| i.saturating_sub(1)))
+    } else {
+        None
+    }
 }
 
 fn types(ui: &mut Ui, rows: &[TypeRow], total: u64, palette: &Palette) -> Option<Wish> {

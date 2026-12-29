@@ -662,7 +662,7 @@ fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
         .default_size((total * 0.27).clamp(300.0, 460.0))
         .size_range(240.0..=760.0)
         .frame(bare)
-        .show(ui, |ui| action = w.tree.ui(ui, &w.disk, &w.view, drive.scroll));
+        .show(ui, |ui| action = w.tree.ui(ui, &w.disk, &w.view, drive.scroll, w.pane != Pane::Files));
     Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
         action = w.summary.ui(ui, &w.disk, &mut w.view).or(action.take());
     });
