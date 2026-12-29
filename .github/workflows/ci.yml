@@ -30,6 +30,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy; rustup default stable
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  # On its own, so that the programs do not have to wait for the checks above.
+  windows-release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@v6
         with:
