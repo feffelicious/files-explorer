@@ -26,10 +26,10 @@ fxbench: how fast can this NTFS volume be scanned?
 
 Options for the full benchmark and for scan:
   --runs N         Measured runs per method (default 5)
-  --readers N      Reads in flight (default: measured, or 8 for scan)
+  --readers N      Reads in flight (default: measured, or by drive for scan)
   --parsers N      Parser threads (default: number of cores)
   --threads N      Folders listed at the same time (default: depends on the drive)
-  --chunk-kib N    Size of one read (default: measured, or 1024 for scan)
+  --chunk-kib N    Size of one read (default: measured, or by drive for scan)
   --read-all       Also read parts of the MFT that hold no files
 
 A drive letter needs an administrator terminal. The volume is only read, never
@@ -78,12 +78,13 @@ impl Args {
         Ok(a)
     }
 
-    pub fn options(&self, readers: usize, chunk_kib: usize) -> Options {
+    /// What the command line says, and `other` for what it does not.
+    pub fn options(&self, other: Options) -> Options {
         Options {
-            readers: self.readers.unwrap_or(readers),
-            parsers: self.parsers.unwrap_or_else(cores),
-            chunk: self.chunk_kib.unwrap_or(chunk_kib) * 1024,
-            skip_unused: !self.read_all,
+            readers: self.readers.unwrap_or(other.readers),
+            parsers: self.parsers.unwrap_or(other.parsers),
+            chunk: self.chunk_kib.map_or(other.chunk, |k| k * 1024),
+            skip_unused: other.skip_unused && !self.read_all,
         }
     }
 }
@@ -111,7 +112,7 @@ fn run() -> Result<()> {
     match words[..] {
         [] | ["help"] => println!("{HELP}"),
         ["scan", target] => {
-            let run = measure::raw(&Source::new(target), args.options(8, 1024));
+            let run = measure::raw(&Source::new(target), |mft| args.options(Options::suggested(mft)));
             match run {
                 Ok((run, tree)) => {
                     println!("{} files in {:.0} ms", tree.totals.files, run.total_ms);

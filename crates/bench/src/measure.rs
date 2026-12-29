@@ -64,11 +64,11 @@ fn finish(start: Instant, open: Duration, mut scan: Scan) -> (Run, Tree) {
 }
 
 /// Scan by reading the MFT directly.
-pub fn raw(source: &Source, options: Options) -> io::Result<(Run, Tree)> {
+pub fn raw(source: &Source, options: impl Fn(&Mft) -> Options) -> io::Result<(Run, Tree)> {
     let start = Instant::now();
     let mft = Mft::open(source)?;
     let open = start.elapsed();
-    let scan = mft.scan(options)?;
+    let scan = mft.scan(options(&mft))?;
     Ok(finish(start, open, scan))
 }
 
@@ -231,7 +231,7 @@ pub fn compare(a: &[Batch], b: &[Batch]) -> Comparison {
 
 /// Prints everything on a volume, for checking results against another tool.
 pub fn list(mft: &Mft) -> io::Result<()> {
-    let scan = mft.scan(Options { readers: 4, parsers: 4, chunk: 1 << 20, skip_unused: true })?;
+    let scan = mft.scan(Options::suggested(mft))?;
     let tree = Tree::build(scan.batches);
     print(&tree)?;
     let t = &tree.totals;

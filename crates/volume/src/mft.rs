@@ -46,6 +46,15 @@ pub struct Options {
     pub skip_unused: bool,
 }
 
+impl Options {
+    /// Suits the drive: many reads at a time for SSDs, large ones in order for hard disks.
+    pub fn suggested(mft: &Mft) -> Self {
+        let parsers = std::thread::available_parallelism().map_or(4, usize::from);
+        let (readers, chunk) = if mft.on_hard_disk() { (1, 4 << 20) } else { (8, 1 << 20) };
+        Self { readers, parsers, chunk, skip_unused: true }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Scan {
     pub batches: Vec<Batch>,
@@ -71,6 +80,16 @@ fn damaged(what: &str) -> io::Error {
 }
 
 impl Mft {
+    #[cfg(windows)]
+    fn on_hard_disk(&self) -> bool {
+        self.source.is_live() && crate::win::has_seek_penalty(self.reader.file())
+    }
+
+    #[cfg(not(windows))]
+    fn on_hard_disk(&self) -> bool {
+        false
+    }
+
     pub fn open(source: &Source) -> io::Result<Self> {
         let reader = source.open()?;
         let boot = reader.read_range(0, 512)?;

@@ -105,10 +105,7 @@ fn load(source: &Source) -> Result<Loaded, String> {
             };
             let source = fx_volume::Source::new(name);
             let mft = fx_volume::mft::Mft::open(&source).map_err(failed)?;
-            let cores = std::thread::available_parallelism().map_or(4, usize::from);
-            let options =
-                fx_volume::mft::Options { readers: 4, parsers: cores, chunk: 1 << 20, skip_unused: true };
-            let scan = mft.scan(options).map_err(failed)?;
+            let scan = mft.scan(fx_volume::mft::Options::suggested(&mft)).map_err(failed)?;
             let tree = fx_index::Tree::build(scan.batches);
             // FILETIME counts from 1601 in steps of 100 ns.
             let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();

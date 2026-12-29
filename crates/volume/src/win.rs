@@ -220,7 +220,6 @@ pub(crate) enum DriveKind {
 
 pub(crate) fn drive_kind(path: &Path) -> DriveKind {
     const DRIVE_REMOTE: u32 = 4;
-    const SEEK_PENALTY: u32 = 7;
     let Ok(root) = std::fs::canonicalize(path).and_then(|p| volume_root(&p)) else { return DriveKind::Other };
     // SAFETY: `root` ends in a zero.
     if unsafe { fs::GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE {
@@ -230,9 +229,15 @@ pub(crate) fn drive_kind(path: &Path) -> DriveKind {
     let letter = text.trim_end_matches('\0').trim_end_matches('\\').trim_start_matches(r"\\?\").to_owned();
     // Asking about the drive, without access to its contents, needs no special rights.
     let drive = OpenOptions::new().access_mode(0).share_mode(3).open(PathBuf::from(format!(r"\\.\{letter}")));
+    if drive.is_ok_and(|d| has_seek_penalty(&d)) { DriveKind::HardDisk } else { DriveKind::Other }
+}
+
+/// Whether the volume lies on a disk with moving parts. If Windows does not know, it is taken not to.
+pub(crate) fn has_seek_penalty(volume: &File) -> bool {
+    const SEEK_PENALTY: u32 = 7;
     let mut out = [0u8; 16];
-    let answer = drive.and_then(|d| ioctl(&d, IOCTL_STORAGE_QUERY_PROPERTY, &[SEEK_PENALTY, 0, 0], &mut out));
-    if answer.is_ok_and(|n| n > 8) && out[8] != 0 { DriveKind::HardDisk } else { DriveKind::Other }
+    let answer = ioctl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &[SEEK_PENALTY, 0, 0], &mut out);
+    answer.is_ok_and(|n| n > 8) && out[8] != 0
 }
 
 /// The most memory this process has used so far, in bytes.

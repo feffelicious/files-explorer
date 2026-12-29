@@ -227,7 +227,8 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         }
     }
     let best = floor.iter().min_by(|a, b| a.ms.total_cmp(&b.ms)).expect("at least one floor run");
-    let (floor_ms, options) = (best.ms, args.options(best.readers, best.chunk_kib));
+    let measured = Options { readers: best.readers, chunk: best.chunk_kib * 1024, ..Options::suggested(mft) };
+    let (floor_ms, options) = (best.ms, args.options(measured));
 
     println!("\nFull scans, including the folder tree");
     let mut raw_runs = Vec::new();
@@ -237,7 +238,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
     let mut layout_works = cfg!(windows) && source.is_live();
     // Methods take turns, so that background load hits them alike. Round 0 is reported apart.
     for _ in 0..=runs {
-        let (run, t) = measure::raw(source, options)?;
+        let (run, t) = measure::raw(source, |_| options)?;
         tree = t;
         raw_runs.push(run);
         for (threads, list) in [(1, &mut one), (layout_threads, &mut many)] {
