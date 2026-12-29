@@ -117,6 +117,38 @@ jobs:
           }
           if ($failed) { throw 'it did not end up the same as a new scan' }
 
+  # Moves files to a real Recycle Bin, also where it has no room for them or is off.
+  shell:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - run: cargo test --locked -p fx-shell --no-run
+      - name: Make a drive
+        shell: pwsh
+        run: |
+          @(
+            "create vdisk file=$env:RUNNER_TEMP\bin.vhdx maximum=8192 type=expandable"
+            'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=bin', 'assign letter=V'
+          ) | Set-Content script.txt
+          diskpart /s script.txt
+      - name: Move files to the Recycle Bin
+        shell: pwsh
+        env:
+          FX_DRIVE: 'V:\'
+        run: |
+          $failed = $false
+          # Windows reads the settings of the Recycle Bin once, so each of these is on its own.
+          $all = @('--'), @('--', '--ignored', 'too_large'), @('--', '--ignored', 'is_off'), @('--', '--ignored', 'windows_open')
+          foreach ($which in $all) {
+            $out = & cargo test --locked -q -p fx-shell --test windows @which --nocapture 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            Write-Output $out
+            Write-Output ("::notice title=shell $which::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          }
+          if ($failed) { throw 'not everything went as it should' }
+
   # On its own, as it takes longer than everything else together.
   benchmark:
     needs: windows-release

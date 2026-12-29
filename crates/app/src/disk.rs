@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 mod live;
+#[allow(unused_imports)]
 pub use live::{News, apply, recycle};
 
 /// Age groups by last change, newest first.

@@ -10,6 +10,7 @@ repository.workspace = true
 fx-index = { workspace = true, features = ["model"] }
 fx-ipc.workspace = true
 fx-ntfs.workspace = true
+fx-shell.workspace = true
 fx-volume.workspace = true
 bytemuck.workspace = true
 eframe.workspace = true

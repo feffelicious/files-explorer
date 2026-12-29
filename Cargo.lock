@@ -1015,6 +1015,7 @@ dependencies = [
  "fx-index",
  "fx-ipc",
  "fx-ntfs",
+ "fx-shell",
  "fx-volume",
  "memchr",
  "rfd",
@@ -1191,6 +1192,14 @@ dependencies = [
 [[package]]
 name = "fx-ntfs"
 version = "0.0.1"
+
+[[package]]
+name = "fx-shell"
+version = "0.0.1"
+dependencies = [
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "fx-volume"
