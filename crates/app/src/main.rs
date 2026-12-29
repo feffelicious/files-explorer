@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 #[cfg(windows)]
 mod check;
 mod disk;
@@ -25,6 +26,7 @@ mod treemap;
 mod views;
 mod window;
 
+use actions::Actions;
 use disk::{Disk, count_text, size_text};
 use eframe::egui::{self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, Ui, pos2, vec2};
 use eframe::wgpu;
@@ -38,7 +40,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 use stored::Store;
 use views::Pane;
-use window::{Action, ColorBy, View, Window, outwards};
+use window::{Action, ColorBy, View, Window, has_keys, outwards};
 
 const NAME: &str = "Files Explorer";
 /// Of the window, when the screen is large enough.
@@ -60,6 +62,7 @@ struct Arguments {
 
 struct App {
     access: Arc<Access>,
+    actions: Actions,
     drives: start::Drives,
     store: Option<Store>,
     windows: Vec<Window>,
@@ -105,6 +108,7 @@ impl App {
         launch.ready();
         let mut app = App {
             access: Access::new(window_handle(cc)),
+            actions: Actions::default(),
             drives: start::Drives::new(arguments.made_up),
             store: Store::new(),
             windows: Vec::new(),
@@ -718,6 +722,7 @@ impl eframe::App for App {
         self.receive();
         let work = frame.info().cpu_usage;
         let ctx = ui.ctx().clone();
+        self.actions.update(&ctx, &mut self.windows);
         self.windows.iter_mut().for_each(|w| w.update(&ctx));
         self.catch_up(&ctx);
         self.arrivals(&ctx);
@@ -772,33 +777,38 @@ impl eframe::App for App {
                 self.grant(&ctx, wish);
             }
         }
+
         Panel::bottom("status")
             .exact_size(30.0)
             .frame(bare.inner_margin(Margin::symmetric(16, 0)))
             .show(ui, |ui| self.status(ui, work));
-        if ctx.input(|i| i.key_pressed(Key::F5)) && self.job.is_none() {
+        let free = ctx.memory(|m| m.top_modal_layer().is_none());
+        if free && ctx.input(|i| i.key_pressed(Key::F5)) && self.job.is_none() {
             if self.window().is_some() {
                 self.scan_again(&ctx);
             } else {
                 self.drives.refresh();
             }
         }
+        self.actions.notice(&ctx);
         if self.window().is_none() {
             CentralPanel::default().frame(bare).show(ui, |ui| self.pages(ui, frame));
+            self.actions.dialogs(&ctx, None);
             return;
         }
-        if let Some(w) = self.window_mut() {
-            panes(ui, w, &drive);
+        if let Some(w) = self.windows.iter_mut().find(|w| Some(&w.target) == self.showing.as_ref()) {
+            panes(ui, w, &mut self.actions, &drive);
+            self.actions.dialogs(&ctx, Some(w));
         }
         self.results(&ctx);
     }
 }
 
 /// The folder tree, the treemap and the summary.
-fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
+fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Drive) {
     let palette = theme::palette(ui.visuals().dark_mode);
     let bare = Frame::new().fill(palette.window);
-    let mut action = None;
+    let (mut action, mut command) = (None, None);
     let total = ui.available_width();
     Panel::left("folders")
         .default_size((total * 0.27).clamp(300.0, 460.0))
@@ -806,6 +816,10 @@ fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
         .frame(bare)
         .show(ui, |ui| action = w.tree.ui(ui, &w.disk, &w.view, drive.scroll, w.pane != Pane::Files));
     Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
+        if w.view.selected().is_some() {
+            let frame = bare.inner_margin(Margin::symmetric(16, 12));
+            Panel::bottom("selection").frame(frame).show(ui, |ui| command = actions.selection(ui, w));
+        }
         action = w.summary.ui(ui, &w.disk, &mut w.view).or(action.take());
     });
     Panel::top("panes").exact_size(36.0).frame(bare.inner_margin(Margin::symmetric(8, 0))).show(ui, |ui| {
@@ -847,17 +861,25 @@ fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
             }
         }
     });
-    let typing = ui.ctx().text_edit_focused();
+    let keys = has_keys(ui.ctx());
     let out = ui.input(|i| {
-        i.key_pressed(Key::Backspace) && !typing || i.pointer.button_pressed(egui::PointerButton::Extra1)
+        i.key_pressed(Key::Backspace) && keys || i.pointer.button_pressed(egui::PointerButton::Extra1)
     });
     if out {
         action = Some(Action::Out);
     }
+    let menu = matches!(action, Some(Action::Menu(_)));
     if let Some(action) = action {
         w.act(action);
         // The panes drew the old state.
         ui.ctx().request_repaint();
+    }
+    if keys {
+        command = command.or_else(|| actions.keys(ui, w));
+    }
+    command = command.or(actions.menu(ui, w, menu));
+    if let Some(command) = command {
+        actions.begin(ui.ctx(), w, command);
     }
 }
 

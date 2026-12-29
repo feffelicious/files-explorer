@@ -1,9 +1,10 @@
 //! The folder tree: only the rows on screen are laid out.
 
-use crate::disk::{Disk, News, count_text, date_text, fate_in_full, size_text};
+use crate::disk::{Disk, News, count_text, date_text, fate_in_full, fate_in_short, size_text};
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, clipped_as, text_at};
+use crate::window::has_keys;
 use crate::{Action, View};
 use eframe::egui::{self, Align2, Key, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashSet;
@@ -199,7 +200,7 @@ impl Tree {
 
     fn keys(&mut self, ui: &Ui, disk: &Disk, view: &View) -> Option<Action> {
         let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        let at = view.selected.and_then(|s| self.rows.iter().position(|r| r.node == s));
+        let at = view.selected().and_then(|s| self.rows.iter().position(|r| r.node == s));
         let step = if pressed(Key::ArrowDown) {
             at.map_or(0, |i| i + 1)
         } else if pressed(Key::ArrowUp) {
@@ -207,9 +208,7 @@ impl Tree {
         } else {
             let node = at.map(|i| self.rows[i].node)?;
             let open = self.expanded.contains(&node);
-            if pressed(Key::Enter) && disk.is_folder(node) {
-                return Some(Action::Go(node));
-            } else if pressed(Key::ArrowRight) && disk.is_folder(node) && !open {
+            if pressed(Key::ArrowRight) && disk.is_folder(node) && !open {
                 self.toggle(disk, node);
             } else if pressed(Key::ArrowLeft) {
                 if open {
@@ -220,8 +219,9 @@ impl Tree {
             }
             return None;
         };
-        let row = self.rows.get(step)?;
-        Some(Action::Select(row.node))
+        let node = self.rows.get(step)?.node;
+        let held = egui::Modifiers { command: false, ..ui.input(|i| i.modifiers) };
+        Some(view.pick(self.rows.iter().map(|r| r.node), node, held))
     }
 
     /// `keys`: whether the arrow keys are for the tree.
@@ -239,12 +239,11 @@ impl Tree {
         } else if self.outdated && self.pace.is_due(ui.ctx()) {
             self.list_in_place(disk);
         }
-        // While typing, the keys belong to the text.
-        let keys = keys && !ui.ctx().text_edit_focused();
+        let keys = keys && has_keys(ui.ctx());
         let mut action = if keys { self.keys(ui, disk, view) } else { None };
-        if self.selected != view.selected {
-            self.selected = view.selected;
-            if let Some(node) = view.selected {
+        if self.selected != view.selected() {
+            self.selected = view.selected();
+            if let Some(node) = self.selected {
                 self.reveal(disk, node);
             }
         }
@@ -262,7 +261,7 @@ impl Tree {
         {
             list = list.vertical_scroll_offset(offset);
         }
-        let mut toggle = None;
+        let (mut toggle, mut clicked) = (None, None);
         self.hovered = None;
         let hovered = &mut self.hovered;
         let out = list.show_rows(ui, ROW, self.rows.len(), |ui, range| {
@@ -271,12 +270,20 @@ impl Tree {
                 if ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(width, ROW))) {
                     *hovered = Some(row.node);
                 }
-                let (hit, wants_toggle) = draw_row(ui, disk, view, row, open, &columns, palette);
-                action = hit.or(action);
-                toggle = wants_toggle.then_some(row.node).or(toggle);
+                match draw_row(ui, disk, view, row, open, &columns, palette) {
+                    Some(Hit::Chevron) => toggle = Some(row.node),
+                    Some(Hit::Menu) => action = Some(Action::Menu(row.node)),
+                    Some(Hit::Open) => action = Some(Action::Go(row.node)),
+                    Some(Hit::Row) => clicked = Some(row.node),
+                    None => {}
+                }
             }
         });
         self.offset = out.state.clamped_offset().y;
+        if let Some(node) = clicked {
+            let held = ui.input(|i| i.modifiers);
+            action = Some(view.pick(self.rows.iter().map(|r| r.node), node, held));
+        }
         if let Some(node) = toggle {
             self.toggle(disk, node);
         }
@@ -413,6 +420,15 @@ impl Columns {
     }
 }
 
+/// What a click in a row means.
+enum Hit {
+    Row,
+    Chevron,
+    /// Look inside the folder.
+    Open,
+    Menu,
+}
+
 fn draw_row(
     ui: &mut Ui,
     disk: &Disk,
@@ -421,10 +437,10 @@ fn draw_row(
     open: bool,
     columns: &Columns,
     palette: &Palette,
-) -> (Option<Action>, bool) {
+) -> Option<Hit> {
     let node = row.node;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-    let selected = view.selected == Some(node);
+    let selected = view.is_selected(node);
     let folder = disk.is_folder(node);
     let was = disk.was(node);
     let ink = if was.is_some() { palette.quiet } else { palette.text };
@@ -480,8 +496,7 @@ fn draw_row(
         }
     }
     if let Some(was) = was {
-        let text = if was.recycled { "In bin" } else { "Deleted" };
-        let g = clipped(&painter, text, theme::regular(12.0), ink, BAR);
+        let g = clipped(&painter, fate_in_short(was), theme::regular(12.0), ink, BAR);
         text_at(&painter, pos2(rect.left() + columns.bar, y), Align2::LEFT_CENTER, g, ink);
     } else if node != disk.tree.root {
         // What is deleted has its share, as in the map.
@@ -505,13 +520,16 @@ fn draw_row(
         None => response,
     };
     let on_chevron = response.interact_pointer_pos().is_some_and(|p| p.x < text_x && p.x > x - 6.0);
-    if response.double_clicked() && folder && !on_chevron {
-        return (Some(Action::Go(node)), false);
+    let on_chevron = folder && on_chevron;
+    if response.secondary_clicked() {
+        Some(Hit::Menu)
+    } else if response.double_clicked() && folder && !on_chevron {
+        Some(Hit::Open)
+    } else if response.clicked() {
+        Some(if on_chevron { Hit::Chevron } else { Hit::Row })
+    } else {
+        None
     }
-    if response.clicked() {
-        return if folder && on_chevron { (None, true) } else { (Some(Action::Select(node)), false) };
-    }
-    (None, false)
 }
 
 #[cfg(test)]

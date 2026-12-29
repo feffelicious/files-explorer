@@ -137,6 +137,27 @@ impl Live {
         self.nodes.get(record as usize).copied().filter(|&n| n != NONE)
     }
 
+    /// How much would be free without these files and folders, and how many of
+    /// the files stay, as they have another name elsewhere. None of them may be
+    /// inside another one.
+    pub fn freed(&self, tree: &Tree, nodes: &[u32]) -> (u64, u32) {
+        let mut bytes: u64 = nodes.iter().map(|&n| tree.allocated[n as usize]).sum();
+        let mut stay = 0;
+        let inside = |n: &u32| above(tree, *n).any(|f| nodes.contains(&f));
+        for (&record, names) in &self.several {
+            let count = names.iter().filter(|n| inside(n)).count();
+            if count == 0 || count == names.len() {
+                continue;
+            }
+            stay += 1;
+            let carrier = self.nodes[record as usize];
+            if inside(&carrier) {
+                bytes -= tree.allocated[carrier as usize];
+            }
+        }
+        (bytes, stay)
+    }
+
     /// Brings the tree up to date. `now` has everything about each of the
     /// `records` that is in use, and nothing about the others.
     pub fn apply(&mut self, tree: &mut Tree, records: &[u32], now: &Batch) -> Applied {

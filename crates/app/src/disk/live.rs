@@ -48,7 +48,6 @@ pub fn apply(
     change(whole, shown, capacity, |tree| live.apply(tree, &changes.records, &changes.now))
 }
 
-#[allow(dead_code)]
 /// The same for what the user has moved to the Recycle Bin, on a drive that nobody follows.
 pub fn recycle(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, live: &mut Live, nodes: &[u32]) -> Option<News> {
     change(whole, shown, None, |tree| live.recycle(tree, nodes))

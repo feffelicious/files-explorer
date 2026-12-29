@@ -203,44 +203,25 @@ fn a_link_goes_without_what_it_leads_to() {
 }
 
 #[test]
-fn long_paths_go_or_stay_but_do_not_vanish() {
+fn long_paths_go_only_with_the_folder_above() {
     let dir = Dir::new();
-    let mut deep = PathBuf::from(format!(r"\\?\{}", dir.0.display()));
+    let top = dir.0.join("top");
+    let mut deep = PathBuf::from(format!(r"\\?\{}", top.display()));
     (0..3).for_each(|_| deep.push("a long name ".repeat(9) + "x"));
     fs::create_dir_all(&deep).unwrap();
     let file = deep.join("a.txt");
     fs::write(&file, "text").unwrap();
     let plain = PathBuf::from(file.to_str().unwrap().trim_start_matches(r"\\?\"));
     assert!(plain.as_os_str().len() > 300);
-    let result = recycle(&[Item { path: wide(&plain), is_dir: false, record: None }]);
-    println!("a long path: {result:?}");
-    if result[0].is_err() {
-        assert!(file.exists());
-        return;
-    }
-    assert!(!file.exists());
-    // The Recycle Bin has the path in the long form.
-    let found = in_bin(&file);
-    assert_eq!(found.len(), 1);
-    assert_eq!(fs::read(&found[0].0).unwrap(), b"text");
-    // This is what Explorer does to restore it.
-    let script = format!(
-        "$i = (New-Object -ComObject Shell.Application).Namespace(10).Items() | ? Path -eq '{}'; \
-         \"found $($i.Name)\"; $i.InvokeVerb('undelete')",
-        found[0].0.display()
-    );
-    let mut restore = Command::new("powershell").args(["-NoProfile", "-Command", &script]).spawn().unwrap();
-    for _ in 0..40 {
-        if file.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    let _ = restore.kill();
-    println!("it can be restored: {}", file.exists());
-    if !file.exists() {
-        take_out(&file);
-    }
+    // Windows would take it, but could not put it back.
+    assert_eq!(recycle(&[Item { path: wide(&plain), is_dir: false, record: None }]), [Err(Refusal::TooLong)]);
+    assert!(file.exists());
+    assert_eq!(move_all(&[&top]), [Ok(())]);
+    let (contents, _) = &in_bin(&top)[0];
+    let inside = file.strip_prefix(format!(r"\\?\{}", top.display())).unwrap();
+    let moved = PathBuf::from(format!(r"\\?\{}", contents.display())).join(inside);
+    assert_eq!(fs::read(moved).unwrap(), b"text");
+    take_out(&top);
 }
 
 #[test]

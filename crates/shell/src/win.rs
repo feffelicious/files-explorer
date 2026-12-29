@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
-use windows::Win32::Foundation::{CloseHandle, E_ABORT, E_ACCESSDENIED, E_FAIL, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, E_ABORT, E_ACCESSDENIED, E_FAIL, HANDLE, MAX_PATH};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -416,6 +416,10 @@ fn check(item: &Item) -> Result<(), Refusal> {
     let (root, names) = split(&item.path);
     if root.is_empty() || names.is_empty() || !names.iter().all(|name| is_plain(name)) {
         return Err(Refusal::BadName);
+    }
+    // Windows would take it, but Explorer could not put it back.
+    if item.path.len() >= MAX_PATH as usize {
+        return Err(Refusal::TooLong);
     }
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0)

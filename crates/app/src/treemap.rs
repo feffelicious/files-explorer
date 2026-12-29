@@ -9,6 +9,7 @@ use crate::theme::{self, Palette, mix};
 use crate::{Action, ColorBy, View};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use fx_index::NONE;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,10 @@ struct Scene {
     look: Look,
     mesh: Arc<Mesh>,
     labels: Vec<Label>,
+    places: Option<Places>,
+    /// The blocks of what is selected, and which selection that was.
+    marks: Vec<usize>,
+    marked: Option<u32>,
 }
 
 /// Everything besides the layout that changes how blocks are drawn.
@@ -81,6 +86,7 @@ impl Treemap {
         let Some(scene) = &mut self.current else { return };
         self.outdated |= news.is_about(scene.layout.location);
         let mut lost = false;
+        scene.marked = None;
         for b in &mut scene.layout.blocks {
             if let Some(&mark) = news.replaced.get(&b.node) {
                 // It stays where it is, only marked.
@@ -90,6 +96,7 @@ impl Treemap {
             lost |= news.gone.contains(&b.node);
         }
         if lost {
+            scene.places = None;
             // Nobody should click on something that is not there.
             self.pace = Pace::default();
         }
@@ -105,7 +112,10 @@ impl Treemap {
         let look = Look { dark, by: view.color_by, highlight: view.highlight, branches };
         self.arrange(ui, disk, view.location, area, look);
         self.draw(ui, &painter, area);
-        let scene = self.current.as_ref()?;
+        let scene = self.current.as_mut()?;
+        if self.zoom.is_none() {
+            scene.find_marks(disk, view);
+        }
 
         let ppp = ui.pixels_per_point();
         // Match the snapping of the block picture to whole pixels.
@@ -117,12 +127,8 @@ impl Treemap {
             )
         };
         let still = self.zoom.is_none();
-        if still
-            && let Some(selected) = view.selected
-            && selected != view.location
-            && let Some(b) = find(disk, &scene.layout, selected)
-        {
-            mark(&painter, outline(b), 2.5);
+        for &b in scene.marks.iter().filter(|_| still) {
+            mark(&painter, outline(&scene.layout.blocks[b]), 2.5);
         }
         let mut action = None;
         let at = pointer.or(response.hover_pos()).filter(|_| still);
@@ -138,7 +144,12 @@ impl Treemap {
                 What::Item if disk.is_folder(b.node) => b.node,
                 What::Item => disk.tree.parent[b.node as usize],
             };
-            if response.double_clicked() {
+            let several = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            if response.secondary_clicked() {
+                action = Some(Action::Menu(b.node));
+            } else if several && response.clicked() {
+                action = Some(Action::Toggle(b.node));
+            } else if response.double_clicked() {
                 action = Some(Action::Go(target));
             } else if response.clicked() {
                 action = Some(Action::Select(b.node));
@@ -211,7 +222,8 @@ impl Treemap {
             let inwards = disk.ancestors(location).contains(&other.layout.location);
             let (outer, inner) = if inwards { (&other, new) } else { (new, &other) };
             let related = disk.ancestors(inner.layout.location).contains(&outer.layout.location);
-            let place = find(disk, &outer.layout, inner.layout.location).filter(|_| related).map(|b| b.rect);
+            let place = Places::new(&outer.layout).find(disk, &outer.layout, inner.layout.location);
+            let place = place.filter(|_| related).map(|b| outer.layout.blocks[b].rect);
             Zoom { inwards: inwards || !related, place, started: Instant::now(), other }
         });
     }
@@ -259,7 +271,21 @@ impl Scene {
     fn new(disk: &Disk, layout: Layout, scale: f32, look: Look, palette: &Palette) -> Self {
         let mesh = mesh(disk, &layout, scale, look, palette);
         let labels = labels(disk, &layout, scale, look, palette);
-        Self { layout, scale, look, mesh, labels }
+        Self { layout, scale, look, mesh, labels, places: None, marks: Vec::new(), marked: None }
+    }
+
+    /// Finds the blocks of what is selected, if that is not done yet.
+    fn find_marks(&mut self, disk: &Disk, view: &View) {
+        if self.marked == Some(view.changes()) {
+            return;
+        }
+        self.marked = Some(view.changes());
+        let layout = &self.layout;
+        let places = self.places.get_or_insert_with(|| Places::new(layout));
+        let chosen = view.chosen().filter(|&n| n != layout.location);
+        self.marks = chosen.filter_map(|n| places.find(disk, layout, n)).collect();
+        self.marks.sort_unstable();
+        self.marks.dedup();
     }
 }
 
@@ -325,33 +351,44 @@ pub fn clipped_as(
     painter.layout_job(job)
 }
 
-/// The block that shows a node, or the closest one that contains it.
-fn find<'a>(disk: &Disk, layout: &'a Layout, node: u32) -> Option<&'a Block> {
-    let path = disk.ancestors(node);
-    let at = path.iter().position(|&n| n == layout.location)?;
-    let mut best = None;
-    for b in &layout.blocks {
-        let (from, to) = match b.what {
-            What::Folder { inner, .. } => (b.node, inner),
-            What::Item => (b.node, b.node),
-            What::Smaller { .. } => continue,
-        };
-        let on_path = |n: u32| path[at..].contains(&n);
-        if (on_path(from) || on_path(to)) && best.is_none_or(|o: &Block| o.depth < b.depth) {
-            best = Some(b);
+/// Where files and folders are among the blocks.
+struct Places {
+    blocks: HashMap<u32, usize>,
+    /// The blocks for the smaller items of folders.
+    rest: HashMap<u32, usize>,
+}
+
+impl Places {
+    fn new(layout: &Layout) -> Self {
+        let mut places = Self { blocks: HashMap::new(), rest: HashMap::new() };
+        for (i, b) in layout.blocks.iter().enumerate() {
+            match b.what {
+                What::Folder { inner, .. } => {
+                    places.blocks.insert(b.node, i);
+                    places.blocks.insert(inner, i);
+                }
+                What::Item => _ = places.blocks.insert(b.node, i),
+                What::Smaller { .. } => _ = places.rest.insert(b.node, i),
+            }
         }
+        places
     }
-    let shown = best.map_or(layout.location, |b| match b.what {
-        What::Folder { inner, .. } => inner,
-        _ => b.node,
-    });
-    if path.contains(&shown) && shown != node && disk.is_folder(shown) {
-        // Drawn as part of the folder's block of smaller items.
-        let folder = follow(disk, shown);
-        let rest = layout.blocks.iter().find(|b| b.node == folder && matches!(b.what, What::Smaller { .. }));
-        return rest.or(best);
+
+    /// The block that shows a node, or the closest one that contains it.
+    fn find(&self, disk: &Disk, layout: &Layout, node: u32) -> Option<usize> {
+        let path = disk.ancestors(node);
+        let at = path.iter().position(|&n| n == layout.location)?;
+        let best = path[at..].iter().rev().find_map(|n| self.blocks.get(n).copied());
+        let shown = best.map_or(layout.location, |b| match layout.blocks[b].what {
+            What::Folder { inner, .. } => inner,
+            _ => layout.blocks[b].node,
+        });
+        if path.contains(&shown) && shown != node && disk.is_folder(shown) {
+            // Drawn as part of the folder's block of smaller items.
+            return self.rest.get(&follow(disk, shown)).copied().or(best);
+        }
+        best
     }
-    best
 }
 
 fn category(disk: &Disk, layout: &Layout, b: &Block, look: Look) -> usize {
@@ -499,8 +536,8 @@ fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palett
         if h >= pad + 2.0 * line && (bytes > 0 || was.is_some()) {
             let below = if large { 13.0 } else { 11.0 };
             let size = size_text(bytes);
-            let fate = was.map(disk::fate);
-            let fits = |t: &str| t.len() as f32 * below * 0.6 <= w - 2.0 * pad;
+            let fits = |t: &str| t.len() as f32 * below * 0.55 <= w - 2.0 * pad;
+            let fate = was.map(|w| Some(disk::fate(w)).filter(|f| fits(f)).unwrap_or(disk::fate_in_short(w)));
             let texts = match fate {
                 None => vec![size],
                 Some(fate) if fits(&format!("{fate}, {size}")) => vec![format!("{fate}, {size}")],

@@ -9,10 +9,10 @@ use crate::stored::{About, Store};
 use crate::treemap::BRANCHES;
 use crate::views::{Lists, Pane};
 use crate::{layout, summary, theme, tree, treemap};
-use eframe::egui::{self, RichText, Ui};
-use fx_index::NONE;
+use eframe::egui::{self, Modifiers, RichText, Ui};
+use fx_index::{Live, NONE};
 use fx_volume::journal::Position;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -40,7 +40,14 @@ pub enum ColorBy {
 /// What all panes share.
 pub struct View {
     pub location: u32,
-    pub selected: Option<u32>,
+    /// The last one selected, which is what everything about a single file means.
+    selected: Option<u32>,
+    /// Selected as well.
+    also: BTreeSet<u32>,
+    /// Where a range of selected rows begins.
+    anchor: Option<u32>,
+    /// Counts the changes of what is selected.
+    changes: u32,
     pub color_by: ColorBy,
     pub highlight: Option<usize>,
     /// The folders that have a colour of their own, when colouring by folder.
@@ -50,13 +57,113 @@ pub struct View {
 impl View {
     pub fn new(location: u32) -> Self {
         let branches = [NONE; BRANCHES];
-        Self { location, selected: None, color_by: ColorBy::Type, highlight: None, branches }
+        Self {
+            location,
+            selected: None,
+            also: BTreeSet::new(),
+            anchor: None,
+            changes: 0,
+            color_by: ColorBy::Type,
+            highlight: None,
+            branches,
+        }
+    }
+
+    pub fn selected(&self) -> Option<u32> {
+        self.selected
+    }
+
+    pub fn is_selected(&self, node: u32) -> bool {
+        self.selected == Some(node) || self.also.contains(&node)
+    }
+
+    /// Everything that is selected, the last one first.
+    pub fn chosen(&self) -> impl Iterator<Item = u32> {
+        self.selected.into_iter().chain(self.also.iter().copied())
+    }
+
+    /// How many are selected.
+    pub fn count(&self) -> usize {
+        self.also.len() + usize::from(self.selected.is_some())
+    }
+
+    /// Not the same as before if something else is selected.
+    pub fn changes(&self) -> u32 {
+        self.changes
+    }
+
+    pub fn select(&mut self, node: Option<u32>) {
+        self.select_all(node, BTreeSet::new());
+        self.anchor = node;
+    }
+
+    fn select_all(&mut self, last: Option<u32>, mut also: BTreeSet<u32>) {
+        last.map(|n| also.remove(&n));
+        if self.selected != last || self.also != also {
+            self.changes += 1;
+            (self.selected, self.also) = (last, also);
+        }
+    }
+
+    fn toggle(&mut self, node: u32) {
+        let mut also = std::mem::take(&mut self.also);
+        let mut last = self.selected;
+        if last == Some(node) {
+            last = also.pop_last();
+        } else if !also.remove(&node) {
+            also.extend(last.replace(node));
+        }
+        self.changes += 1;
+        (self.selected, self.also, self.anchor) = (last, also, Some(node));
+    }
+
+    /// What a click on one of the rows of a list asks for, or a step to it.
+    pub fn pick(&self, rows: impl Iterator<Item = u32>, node: u32, held: Modifiers) -> Action {
+        if held.command {
+            return Action::Toggle(node);
+        }
+        let Some(anchor) = self.anchor.filter(|_| held.shift) else { return Action::Select(node) };
+        let mut ends = if anchor == node { 1 } else { 2 };
+        let mut range = Vec::new();
+        for n in rows {
+            let is_end = n == anchor || n == node;
+            if is_end || !range.is_empty() {
+                range.push(n);
+            }
+            ends -= usize::from(is_end);
+            if ends == 0 {
+                return Action::Range(range, node);
+            }
+        }
+        // The other end is not in this list.
+        Action::Select(node)
     }
 }
 
-#[derive(Clone, Copy)]
+/// Those that are not inside another one of them.
+pub fn tops(disk: &Disk, nodes: impl Iterator<Item = u32>) -> Vec<u32> {
+    let all: HashSet<u32> = nodes.collect();
+    let up = |&n: &u32| Some(disk.tree.parent[n as usize]).filter(|&f| f != NONE);
+    let is_top = |n: &u32| !std::iter::successors(up(n), up).any(|f| all.contains(&f));
+    all.iter().copied().filter(is_top).collect()
+}
+
+/// Whether keys are for the panes, and not for a text, a menu or a dialog.
+pub fn has_keys(ctx: &egui::Context) -> bool {
+    !ctx.text_edit_focused()
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| m.top_modal_layer().is_none())
+}
+
+#[derive(Clone)]
 pub enum Action {
     Select(u32),
+    /// Select it too, or not any more.
+    Toggle(u32),
+    /// Select all of these. The last one clicked is the second value.
+    Range(Vec<u32>, u32),
+    /// Show what can be done with it.
+    Menu(u32),
     Go(u32),
     Out,
 }
@@ -84,6 +191,10 @@ pub struct Window {
     pace: Pace,
     /// Tells what changes on the drive.
     follow: Option<Follow>,
+    /// The same without the news, for what the user moves to the Recycle Bin.
+    own: Option<Live>,
+    /// Moved to the Recycle Bin, but still to be marked.
+    moved: Vec<u32>,
     /// Why it has to be read again, if so.
     pub again: Option<&'static str>,
     /// If it was opened from what was kept from an earlier time.
@@ -122,6 +233,8 @@ impl Window {
             outdated: false,
             pace: Pace::default(),
             follow,
+            own: None,
+            moved: Vec::new(),
             again: None,
             as_of: stored.as_ref().map_or_else(SystemTime::now, |s| s.as_of),
             scanned: stored.as_ref().map_or_else(SystemTime::now, |s| s.scanned),
@@ -150,15 +263,38 @@ impl Window {
         }
         self.pane = old.pane;
         let location = old.disk.ancestors(old.view.location);
-        let wanted = old.tree.expanded().chain(old.view.selected).chain(location.iter().copied());
+        let wanted = old.tree.expanded().chain(old.view.chosen()).chain(location.iter().copied());
         let same = find_again(&old.disk, &self.disk, wanted);
         let here = location.iter().rev().find_map(|n| same.get(n).copied());
         self.view.location = here.filter(|&n| self.disk.is_folder(n)).unwrap_or(self.disk.tree.root);
-        self.view.selected = old.view.selected.and_then(|n| same.get(&n).copied());
+        let mut chosen = old.view.chosen().filter_map(|n| same.get(&n).copied());
+        let last = chosen.next();
+        self.view.select(last);
+        self.view.select_all(last, chosen.collect());
         self.view.color_by = old.view.color_by;
         self.view.highlight = old.view.highlight;
         let open = old.tree.expanded().filter_map(|n| same.get(&n).copied());
         self.tree.continue_from(&old.tree, &self.disk, open, self.view.selected);
+    }
+
+    /// How much would be free without these files and folders, and how many of
+    /// their files stay, as they have another name elsewhere.
+    pub fn freed(&mut self, nodes: &[u32]) -> (u64, u32) {
+        let whole = &self.whole.tree;
+        let own = &mut self.own;
+        let live = match &self.follow {
+            Some(follow) => &follow.live,
+            None => own.get_or_insert_with(|| Live::new(whole)),
+        };
+        live.freed(whole, nodes)
+    }
+
+    /// These are in the Recycle Bin now. If the drive is followed, that shows up by itself.
+    pub fn recycled(&mut self, nodes: &[u32]) {
+        let made_up = self.how == How::MadeUp;
+        if made_up || !matches!(self.state(), Some(State::Live | State::CatchingUp)) {
+            self.moved = nodes.to_vec();
+        }
     }
 
     /// Everything there is, without the search.
@@ -246,11 +382,37 @@ impl Window {
                 self.disk = Arc::new(found);
             }
         }
-        self.apply(ctx);
+        if self.mark_moved() {
+            self.apply(ctx);
+        } else {
+            // Something in the background still uses the old state.
+            ctx.request_repaint_after(Duration::from_millis(5));
+        }
         if self.outdated && self.disk.is_filtered() && self.pace.is_due(ctx) {
             self.outdated = false;
             self.search.again(&self.whole, ctx);
         }
+    }
+
+    /// Marks what the user has moved to the Recycle Bin. Tells whether that is done.
+    fn mark_moved(&mut self) -> bool {
+        if self.moved.is_empty() {
+            return true;
+        }
+        let whole = &self.whole.tree;
+        let live = match &mut self.follow {
+            Some(follow) => &mut follow.live,
+            None => self.own.get_or_insert_with(|| Live::new(whole)),
+        };
+        let ways = Ways::new(&self.disk, &self.view);
+        let Some(news) = disk::recycle(&mut self.whole, &mut self.disk, live, &self.moved) else {
+            return false;
+        };
+        self.moved.clear();
+        self.outdated = true;
+        self.keep_place(&news, &ways);
+        self.tell(&news);
+        true
     }
 
     /// Applies what has changed on the drive, as much as there is time for in one frame.
@@ -260,8 +422,7 @@ impl Window {
         let mut any = false;
         while start.elapsed() < AT_ONCE {
             let Some(fresh) = follow.next() else { break };
-            let way = self.disk.ancestors(self.view.location);
-            let chosen = self.view.selected.map(|n| self.disk.ancestors(n));
+            let ways = Ways::new(&self.disk, &self.view);
             let changes = &fresh.changes;
             let (up_to_date, position) = (changes.up_to_date, changes.position);
             let news = if changes.records.is_empty() && fresh.capacity.is_none() {
@@ -284,7 +445,7 @@ impl Window {
                 self.as_of = SystemTime::now();
             }
             self.outdated |= any;
-            self.keep_place(&news, &way, chosen.as_deref());
+            self.keep_place(&news, &ways);
             self.tell(&news);
         }
         if any {
@@ -302,9 +463,8 @@ impl Window {
     }
 
     /// Leaves a folder that is gone, and nothing selected that is, but rather
-    /// what marks its place. `way` leads to the folder that was shown before, and
-    /// `chosen` to what was selected.
-    fn keep_place(&mut self, news: &News, way: &[u32], chosen: Option<&[u32]>) {
+    /// what marks its place.
+    fn keep_place(&mut self, news: &News, ways: &Ways) {
         let there = |n: &u32| {
             let there = !news.gone.contains(n) && self.disk.is_there(*n);
             // In the Recycle Bin is not there.
@@ -312,16 +472,18 @@ impl Window {
                 && (news.replaced.is_empty()
                     || !self.disk.ancestors(*n).iter().any(|a| news.replaced.contains_key(a)))
         };
-        let mark = |way: &[u32]| way.iter().rev().find_map(|n| news.replaced.get(n).copied());
-        let selected = match chosen {
-            Some(way) if !way.last().is_some_and(there) => mark(way),
-            _ => self.view.selected,
+        let mark = |way: &Vec<u32>| match way.last() {
+            Some(n) if there(n) => Some(*n),
+            _ => way.iter().rev().find_map(|n| news.replaced.get(n).copied()),
         };
+        let mut chosen = ways.chosen.iter().filter_map(mark);
+        let last = chosen.next();
+        let also = chosen.collect();
         if !there(&self.view.location) {
-            let last = way.iter().rev().copied().find(|n| there(n) && self.disk.is_folder(*n));
+            let last = ways.location.iter().rev().copied().find(|n| there(n) && self.disk.is_folder(*n));
             self.view.location = last.unwrap_or(self.disk.tree.root);
         }
-        self.view.selected = selected;
+        self.view.select_all(last, also);
     }
 
     /// The folder with this path below the root. Upper and lower case do not matter.
@@ -336,14 +498,22 @@ impl Window {
 
     pub fn act(&mut self, action: Action) {
         match action {
-            Action::Select(node) => self.view.selected = Some(node),
+            Action::Select(node) => self.view.select(Some(node)),
+            Action::Toggle(node) => self.view.toggle(node),
+            Action::Range(nodes, last) => self.view.select_all(Some(last), nodes.into_iter().collect()),
+            Action::Menu(node) if self.view.is_selected(node) => {
+                // What is about a single file is about this one.
+                let all = self.view.chosen().collect();
+                self.view.select_all(Some(node), all);
+            }
+            Action::Menu(node) => self.view.select(Some(node)),
             Action::Go(node) if self.disk.is_folder(node) => {
                 if node != self.view.location {
                     self.view.location = node;
                     if self.view.color_by == ColorBy::Folder {
                         self.view.highlight = None;
                     }
-                    self.view.selected = (node != self.disk.tree.root).then_some(node);
+                    self.view.select((node != self.disk.tree.root).then_some(node));
                     self.tree.expand(&self.disk, self.disk.ancestors(node));
                 }
             }
@@ -352,7 +522,7 @@ impl Window {
                 if let Some(node) = outwards(&self.disk, self.view.location) {
                     let from = self.view.location;
                     self.act(Action::Go(node));
-                    self.view.selected = Some(from);
+                    self.view.select(Some(from));
                 }
             }
         }
@@ -409,6 +579,21 @@ impl Window {
     }
 }
 
+/// The ways to what the user looks at, from before a change.
+struct Ways {
+    location: Vec<u32>,
+    chosen: Vec<Vec<u32>>,
+}
+
+impl Ways {
+    fn new(disk: &Disk, view: &View) -> Self {
+        Self {
+            location: disk.ancestors(view.location),
+            chosen: view.chosen().map(|n| disk.ancestors(n)).collect(),
+        }
+    }
+}
+
 /// Finds files and folders of one tree in another by their paths.
 fn find_again(old: &Disk, new: &Disk, wanted: impl Iterator<Item = u32>) -> HashMap<u32, u32> {
     // Everything on the way there has to be found too.
@@ -441,40 +626,32 @@ fn find_again(old: &Disk, new: &Disk, wanted: impl Iterator<Item = u32>) -> Hash
 }
 
 #[cfg(test)]
+pub fn made_up(files: u32) -> Window {
+    let disk = crate::synthetic::disk(files);
+    let how = How::FolderByFolder(crate::scan::Why::NoOtherWay);
+    Window::new(
+        Target::MadeUp(files),
+        Found { disk, how, took: Duration::ZERO, complete: true, follow: None, serial: None, stored: None },
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::Why;
-
-    fn window(files: u32) -> Window {
-        let disk = crate::synthetic::disk(files);
-        let how = How::FolderByFolder(Why::NoOtherWay);
-        Window::new(
-            Target::MadeUp(files),
-            Found {
-                disk,
-                how,
-                took: Duration::ZERO,
-                complete: true,
-                follow: None,
-                serial: None,
-                stored: None,
-            },
-        )
-    }
 
     #[test]
     fn a_new_scan_keeps_the_place() {
-        let mut old = window(20_000);
+        let mut old = made_up(20_000);
         let place = old.find(&["Users", "Anna", "AppData", "Local", "Packages"].map(String::from)).unwrap();
         old.act(Action::Go(place));
         old.view.color_by = ColorBy::Age;
         old.pane = Pane::Types;
         old.search.take_over("ext:dll", &old.whole);
         // The bulk differs in number, the folders are the same.
-        let mut new = window(30_000);
+        let mut new = made_up(30_000);
         new.continue_from(&old);
         assert_eq!(new.disk.path(new.view.location), old.disk.path(place));
-        assert_eq!(new.view.selected, Some(new.view.location));
+        assert_eq!(new.view.selected(), Some(new.view.location));
         assert!(new.view.color_by == ColorBy::Age && new.pane == Pane::Types);
         // The search goes on, and does not touch the numbers of the whole drive.
         assert!(new.disk.is_filtered() && new.search.text() == "ext:dll");
@@ -491,7 +668,7 @@ mod tests {
     fn what_was_kept_is_not_trusted_forever() {
         const CAPACITY: u64 = 1 << 40;
         let again = |state: State, days: u64, drift: i64| {
-            let mut w = window(2_000);
+            let mut w = made_up(2_000);
             let bytes = w.whole.bytes(w.whole.tree.root);
             w.disk = Arc::default();
             Arc::get_mut(&mut w.whole).unwrap().capacity = Some((CAPACITY, bytes + 5_000_000));
@@ -529,7 +706,7 @@ mod tests {
         // Lets the drive go on for one step at a time.
         let (step, wait) = std::sync::mpsc::channel::<()>();
         let mut busy = crate::synthetic::Busy::new(20_000);
-        let mut w = window(20_000);
+        let mut w = made_up(20_000);
         let next = move || match wait.recv() {
             Ok(()) => Ok(busy.next()),
             Err(_) => Err(std::io::ErrorKind::Interrupted.into()),
@@ -560,7 +737,7 @@ mod tests {
         run(&mut w, &|w| w.view.location != folder);
         assert_eq!(w.whole().path(w.view.location), "C:\\Users\\Anna");
         // What marks its place is selected instead.
-        let mark = w.view.selected.unwrap();
+        let mark = w.view.selected().unwrap();
         let was = *w.whole().was(mark).unwrap();
         assert!(w.whole().name(mark).starts_with("Export") && was.folder && was.files == 8);
         assert!(!w.whole().is_folder(mark) && w.whole().bytes(mark) == 0);
@@ -579,7 +756,7 @@ mod tests {
 
     #[test]
     fn what_is_gone_leads_to_the_folder_above() {
-        let mut old = window(20_000);
+        let mut old = made_up(20_000);
         let users = old.find(&["users".into()]).unwrap();
         let anna = old.find(&["Users".into(), "ANNA".into()]).unwrap();
         assert_eq!(old.disk.tree.parent[anna as usize], users);
@@ -602,6 +779,44 @@ mod tests {
         let mut new = Window::new(Target::MadeUp(20_000), found);
         new.continue_from(&old);
         assert_eq!(new.view.location, users);
-        assert_eq!(new.view.selected, None);
+        assert_eq!(new.view.selected(), None);
+    }
+
+    #[test]
+    fn several_can_be_selected() {
+        let mut w = made_up(20_000);
+        let rows: Vec<u32> = w.disk.children(w.disk.tree.root).collect();
+        let (shift, ctrl) = (Modifiers::SHIFT, Modifiers::COMMAND);
+        let click = |w: &mut Window, row: usize, held| {
+            let action = w.view.pick(rows.iter().copied(), rows[row], held);
+            w.act(action);
+            let mut chosen: Vec<usize> =
+                w.view.chosen().map(|n| rows.iter().position(|&r| r == n).unwrap()).collect();
+            assert_eq!((chosen[0], chosen.len()), (chosen[0], w.view.count()));
+            let last = chosen[0];
+            chosen.sort_unstable();
+            (last, chosen)
+        };
+        // Without anything selected there is no range.
+        assert_eq!(click(&mut w, 2, shift), (2, vec![2]));
+        assert_eq!(click(&mut w, 4, shift), (4, vec![2, 3, 4]));
+        assert_eq!(click(&mut w, 1, shift), (1, vec![1, 2]));
+        assert_eq!(click(&mut w, 2, shift), (2, vec![2]));
+        assert_eq!(click(&mut w, 5, ctrl), (5, vec![2, 5]));
+        assert_eq!(click(&mut w, 3, shift), (3, vec![3, 4, 5]));
+        assert_eq!(click(&mut w, 4, ctrl), (3, vec![3, 5]));
+        w.act(Action::Menu(rows[5]));
+        assert_eq!((w.view.selected(), w.view.count()), (Some(rows[5]), 2));
+        assert_eq!(click(&mut w, 5, ctrl), (3, vec![3]));
+        w.act(Action::Menu(rows[1]));
+        assert_eq!(click(&mut w, 1, Modifiers::NONE), (1, vec![1]));
+        w.act(Action::Toggle(rows[1]));
+        assert_eq!((w.view.selected(), w.view.count()), (None, 0));
+
+        let folder = *rows.iter().find(|&&n| w.disk.is_folder(n)).unwrap();
+        let inside = w.disk.children(folder).next().unwrap();
+        let mut all = tops(&w.disk, [inside, rows[1], folder].into_iter());
+        all.retain(|&n| n != rows[1]);
+        assert_eq!(all, if folder == rows[1] { vec![] } else { vec![folder] });
     }
 }

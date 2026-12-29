@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 mod live;
-#[allow(unused_imports)]
 pub use live::{News, apply, recycle};
 
 /// Age groups by last change, newest first.
@@ -96,6 +95,11 @@ fn next_id() -> u64 {
 /// What has become of something that is gone.
 pub fn fate(was: &Gone) -> &'static str {
     if was.recycled { "In the Recycle Bin" } else { "Deleted" }
+}
+
+/// For where there is little room.
+pub fn fate_in_short(was: &Gone) -> &'static str {
+    if was.recycled { "In bin" } else { "Deleted" }
 }
 
 pub fn fate_in_full(was: &Gone) -> String {
@@ -377,10 +381,61 @@ impl Disk {
         path
     }
 
+    /// Its path as Windows has it, which need not be valid text. Nothing for
+    /// what belongs to the file system itself.
+    pub fn wide_path(&self, node: u32) -> Option<Vec<u16>> {
+        let way = self.ancestors(node);
+        if way[0] != self.tree.root || way.iter().any(|&n| self.tree.is_group(n)) {
+            return None;
+        }
+        let mut path: Vec<u16> = self.label.encode_utf16().collect();
+        for &n in &way[1..] {
+            path.push(u16::from(b'\\'));
+            path.extend(wide(self.tree.name(n)));
+        }
+        Some(path)
+    }
+
+    /// Files in a folder whose contents are in the cloud only.
+    pub fn online_only(&self, node: u32) -> u64 {
+        let mut count = 0;
+        let mut todo = vec![node];
+        while let Some(n) = todo.pop() {
+            count += u64::from(!self.tree.is_dir(n) && self.tree.is_online_only(n));
+            todo.extend(self.tree.children(n));
+        }
+        count
+    }
+
     pub fn path(&self, node: u32) -> String {
         let shown = self.ancestors(node).into_iter().filter(|&n| n == node || !self.tree.is_group(n));
         shown.map(|n| self.name(n)).collect::<Vec<_>>().join("\\")
     }
+}
+
+/// From the form in which the tree has names: UTF-8, but with halves of
+/// characters where NTFS has them.
+fn wide(name: &[u8]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(name.len());
+    for part in name.utf8_chunks() {
+        out.extend(part.valid().encode_utf16());
+        // One of three bytes comes in up to three pieces.
+        for &b in part.invalid() {
+            match b {
+                0xED => out.push(0xD000),
+                _ => {
+                    if let Some(last) = out.last_mut() {
+                        *last = if *last == 0xD000 {
+                            0xD000 | u16::from(b & 0x3F) << 6 | 1
+                        } else {
+                            *last & 0xFFC0 | u16::from(b & 0x3F)
+                        };
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Sums for every folder of what matches, and whether there is anything of it inside.

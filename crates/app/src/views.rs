@@ -1,12 +1,12 @@
 //! The largest files, and the types of files, as lists in place of the treemap.
 
-use crate::disk::{Disk, News, count_text, date_text, fate_in_full, size_text, threads};
+use crate::disk::{Disk, News, count_text, date_text, fate_in_full, fate_in_short, size_text, threads};
 use crate::kinds::Kind;
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::tree::offset_for;
 use crate::treemap::{clipped, clipped_as, percent, text_at};
-use crate::window::{Action, View};
+use crate::window::{Action, View, has_keys};
 use eframe::egui::{self, Align2, Key, Modifiers, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -194,7 +194,8 @@ fn files(
     let mut wish = None;
     let mut list = egui::ScrollArea::vertical().auto_shrink(false);
     if let Some(row) = step(ui, view, rows) {
-        wish = Some(Wish::Do(Action::Select(rows[row])));
+        let held = Modifiers { command: false, ..ui.input(|i| i.modifiers) };
+        wish = Some(Wish::Do(view.pick(rows.iter().copied(), rows[row], held)));
         if let Some(offset) = offset_for(row, ROW, *offset, ui.available_height()) {
             list = list.vertical_scroll_offset(offset);
         }
@@ -205,7 +206,7 @@ fn files(
             let ink = if was.is_some() { palette.quiet } else { palette.text };
             let (name, bytes) = (disk.name(node), size_text(disk.bytes_then(node)));
             let parent = disk.tree.parent[node as usize];
-            let selected = view.selected == Some(node);
+            let selected = view.is_selected(node);
             let (rect, response) = row(ui, selected, format!("{name}, {bytes}"), palette);
             if was.is_none() {
                 swatch(ui, rect, disk.kind(node), palette);
@@ -224,13 +225,16 @@ fn files(
             put(size, Align2::RIGHT_CENTER, &bytes, ink, 90.0);
             if dates {
                 let date = date_text(disk.tree.modified[node as usize]).unwrap_or_default();
-                let state = was.map(|w| if w.recycled { "In bin" } else { "Deleted" });
+                let state = was.map(fate_in_short);
                 put(changed, Align2::RIGHT_CENTER, state.unwrap_or(&date), ink, 90.0);
             }
-            if response.double_clicked() {
+            if response.secondary_clicked() {
+                wish = Some(Wish::Do(Action::Menu(node)));
+            } else if response.double_clicked() {
                 wish = Some(Wish::Do(Action::Go(parent)));
             } else if response.clicked() {
-                wish = Some(Wish::Do(Action::Select(node)));
+                let held = ui.input(|i| i.modifiers);
+                wish = Some(Wish::Do(view.pick(rows.iter().copied(), node, held)));
             }
             response.on_hover_ui(|ui| {
                 if let Some(was) = was {
@@ -264,11 +268,11 @@ fn with_gone(disk: &Disk, location: u32, count: usize) -> Vec<u32> {
 
 /// The row that the arrow keys ask for.
 fn step(ui: &Ui, view: &View, rows: &[u32]) -> Option<usize> {
-    if ui.ctx().text_edit_focused() || rows.is_empty() {
+    if !has_keys(ui.ctx()) || rows.is_empty() {
         return None;
     }
     let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-    let at = view.selected.and_then(|s| rows.iter().position(|&r| r == s));
+    let at = view.selected().and_then(|s| rows.iter().position(|&r| r == s));
     if pressed(Key::ArrowDown) {
         Some(at.map_or(0, |i| (i + 1).min(rows.len() - 1)))
     } else if pressed(Key::ArrowUp) {

@@ -382,6 +382,11 @@ fn recycling_works_without_news() {
     let before = d.total();
     let nodes = [d.at("Anna/film.mp4").unwrap(), d.at("Anna/trip").unwrap()];
     let size = 10 * BIG;
+    let bytes = |n: u32| d.tree.allocated[n as usize];
+    assert_eq!(d.live.freed(&d.tree, &nodes), (bytes(nodes[1]), 1));
+    let both = [nodes[0], d.at("same film.mp4").unwrap()];
+    assert_eq!(d.live.freed(&d.tree, &both), (both.map(bytes).iter().sum(), 0));
+    assert!(d.live.freed(&d.tree, &both).0 >= BIG);
     let applied = d.live.recycle(&mut d.tree, &nodes);
     check(&d.tree);
     check_gone(&d.tree, &d.live);

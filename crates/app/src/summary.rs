@@ -245,14 +245,16 @@ impl Summary {
                 Some(&top) if Some(top) == disk.recycle_bin() => "Recycle Bin".to_owned(),
                 _ => disk.name(parent),
             };
-            let selected = view.selected == Some(n);
+            let selected = view.is_selected(n);
             let response =
                 entry(ui, palette, &disk.name(n), &place, &size_text(disk.bytes(n)), None, selected, false);
             let response = response.on_hover_text(disk.path(n));
-            if response.double_clicked() {
+            if response.secondary_clicked() {
+                action = Some(Action::Menu(n));
+            } else if response.double_clicked() {
                 action = Some(Action::Go(if disk.is_folder(n) { n } else { parent }));
             } else if response.clicked() {
-                action = Some(Action::Select(n));
+                action = Some(view.pick(nodes.iter().copied(), n, ui.input(|i| i.modifiers)));
             }
         }
         action
