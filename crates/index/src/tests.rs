@@ -72,7 +72,7 @@ fn empty_input() {
     let t = Tree::build(vec![]);
     assert!(t.is_empty());
     assert_eq!(t.root, NONE);
-    let t = Tree::build_with(vec![Batch::default(); 3], 8);
+    let t = Tree::build_timed(vec![Batch::default(); 3], 8).0;
     assert!(t.is_empty());
 }
 
@@ -245,9 +245,9 @@ fn reference(batches: &[Batch]) -> (BTreeMap<String, (u64, u64, u32)>, u64, u64)
 fn agrees_with_the_direct_way_for_any_number_of_threads() {
     for (count, seed) in [(300, 1), (2000, 2), (2000, 3), (30_000, 4)] {
         let batches = messy(count, seed);
-        let t = Tree::build_with(batches.clone(), 1);
+        let t = Tree::build_timed(batches.clone(), 1).0;
         for threads in [2, 7, 64] {
-            assert!(t == Tree::build_with(batches.clone(), threads), "{count} {seed} {threads}");
+            assert!(t == Tree::build_timed(batches.clone(), threads).0, "{count} {seed} {threads}");
         }
         let (expected, placed, allocated) = reference(&batches);
         assert!(expected.len() > count as usize / 4, "{} of {count} have a place", expected.len());

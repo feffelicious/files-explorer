@@ -51,6 +51,9 @@ pub struct Totals {
     pub stats: Stats,
 }
 
+/// Names of the steps in building a tree, and how long they took.
+pub type Steps = Vec<(&'static str, std::time::Duration)>;
+
 impl Totals {
     fn add(&mut self, o: &Totals) {
         self.files += o.files;
@@ -64,11 +67,11 @@ impl Tree {
     /// Uses all cores, up to a point.
     pub fn build(batches: Vec<Batch>) -> Self {
         let cores = std::thread::available_parallelism().map_or(4, usize::from);
-        Self::build_with(batches, cores.min(16))
+        Self::build_timed(batches, cores.min(16)).0
     }
 
-    /// The result does not depend on the number of threads.
-    pub fn build_with(batches: Vec<Batch>, threads: usize) -> Self {
+    /// Also tells how long each step took. The tree does not depend on the number of threads.
+    pub fn build_timed(batches: Vec<Batch>, threads: usize) -> (Self, Steps) {
         build::build(batches, threads.max(1))
     }
 

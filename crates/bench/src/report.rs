@@ -10,6 +10,7 @@ use fx_volume::walk;
 use serde::Serialize;
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 
 #[derive(Serialize)]
 struct Report {
@@ -22,6 +23,7 @@ struct Report {
     layout_parallel: Option<Method>,
     /// Raw scan (a) against the Windows call (b).
     raw_vs_layout: Option<Comparison>,
+    tree: Vec<TreeBuild>,
     walk: Option<Walks>,
     external: Vec<External>,
     problems: Vec<String>,
@@ -75,6 +77,37 @@ struct Method {
     first_ms: f64,
     median_ms: f64,
     runs: Vec<Run>,
+}
+
+/// Building the folder tree from the same records, on one core and on all.
+#[derive(Serialize)]
+struct TreeBuild {
+    threads: usize,
+    ms: f64,
+    steps_ms: Vec<(&'static str, f64)>,
+}
+
+fn tree_builds(mft: &Mft, options: Options) -> Result<Vec<TreeBuild>> {
+    println!("\nBuilding the folder tree");
+    let batches = mft.scan(options)?.batches;
+    let mut all = Vec::new();
+    for threads in [1, cores().min(16)] {
+        // The best of three.
+        let runs = (0..3).map(|_| {
+            let copy = batches.clone();
+            let start = Instant::now();
+            let (tree, steps) = Tree::build_timed(copy, threads);
+            let ms = measure::ms(start.elapsed());
+            drop(tree);
+            let steps_ms = steps.into_iter().map(|(name, d)| (name, measure::ms(d))).collect();
+            TreeBuild { threads, ms, steps_ms }
+        });
+        let best = runs.min_by(|a, b| a.ms.total_cmp(&b.ms)).expect("three runs");
+        let steps: Vec<_> = best.steps_ms.iter().map(|(name, ms)| format!("{name} {ms:.0}")).collect();
+        println!("  {threads:>2} threads {:>21.0} ms   ({})", best.ms, steps.join(", "));
+        all.push(best);
+    }
+    Ok(all)
 }
 
 /// Listing every folder, which is what is left without administrator rights.
@@ -230,6 +263,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         }
     }
 
+    let tree_builds = tree_builds(mft, options)?;
     let raw_vs_layout =
         if layout_works { cross_check(mft, source, options, layout_threads, &mut problems) } else { None };
 
@@ -319,6 +353,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         layout_one_thread: one,
         layout_parallel: many,
         raw_vs_layout,
+        tree: tree_builds,
         walk,
         external,
         problems,

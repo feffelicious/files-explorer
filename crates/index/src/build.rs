@@ -4,12 +4,13 @@
 //! every name gets a node and every file is noted under its number. Then the
 //! nodes can be filled in, linked to their folders, and summed.
 
-use crate::{NONE, SYSTEM_GROUP, Totals, Tree};
+use crate::{NONE, SYSTEM_GROUP, Steps, Totals, Tree};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FIRST_USER_RECORD, FileEntry, ROOT_RECORD};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::thread::scope;
+use std::time::Instant;
 
 /// Fewer names than this are not worth starting threads for.
 const WORTH_THREADS: usize = 20_000;
@@ -78,7 +79,18 @@ struct Part<'a> {
     names: &'a mut [u8],
 }
 
-pub fn build(mut batches: Vec<Batch>, threads: usize) -> Tree {
+/// Notes how long each step takes.
+struct Clock(Instant, Steps);
+
+impl Clock {
+    fn lap(&mut self, step: &'static str) {
+        self.1.push((step, self.0.elapsed()));
+        self.0 = Instant::now();
+    }
+}
+
+pub fn build(mut batches: Vec<Batch>, threads: usize) -> (Tree, Steps) {
+    let mut clock = Clock(Instant::now(), Vec::new());
     let links: usize = batches.iter().map(|b| b.links.len()).sum();
     let name_bytes: usize = batches.iter().map(|b| b.names.len()).sum();
     // The group of system files is one more.
@@ -149,6 +161,8 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> Tree {
         t.totals.add(&part);
     }
 
+    clock.lap("copy");
+
     let nodes = Lookup::new(records);
     let mut linked = scope(|s| {
         let (files, nodes) = (&files, &nodes);
@@ -156,6 +170,7 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> Tree {
         running.into_iter().flat_map(join).collect::<Vec<_>>()
     });
     drop(parts);
+    clock.lap("fill");
     linked.sort_unstable();
     linked.dedup();
     charge_links(&mut t, &linked, &nodes);
@@ -176,6 +191,7 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> Tree {
     }
     t.unreadable = unreadable.iter().filter_map(|&r| nodes.get(r)).collect();
     t.unreadable.sort_unstable();
+    clock.lap("hard links");
     // Giving back this much memory takes a while, and nothing depends on it.
     std::thread::spawn(move || drop(files));
 
@@ -185,11 +201,14 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> Tree {
     resolve_parents(&mut t, &parent_sequence, &sequence, &nodes, group, threads);
     drop((parent_sequence, sequence, nodes));
 
+    clock.lap("folders");
+
     let placed = link_and_sum(&mut t, group, threads);
     t.totals.unplaced = (t.totals.files + t.totals.folders).saturating_sub(placed);
     let in_tree = t.allocated.get(t.root as usize).copied().unwrap_or(0);
     t.totals.unplaced_allocated = t.totals.allocated.saturating_sub(in_tree);
-    t
+    clock.lap("sum");
+    (t, clock.1)
 }
 
 fn join<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
