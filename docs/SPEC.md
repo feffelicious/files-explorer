@@ -1,6 +1,6 @@
 # Files Explorer: product and technical spec
 
-Status: draft 1, 2026-12-29. "Files Explorer" is a working name.
+Status: draft 2, 2026-12-29. "Files Explorer" is a working name.
 
 ## 1. Goal
 
@@ -21,13 +21,16 @@ Three things define success:
 | v1 focus | Fast scan, modern overview, live updates |
 | File actions in v1 | Open, reveal, copy path, move to Recycle Bin. No permanent delete |
 | Moved to v2 | Changes over time (snapshots, compare) and cleanup guidance |
+| Licence | Open source, MIT |
+| Reference machine | The owner's Windows 11 PC with NVMe SSDs |
+| Admin prompt | One per app session is acceptable. No background service in v1 |
 
 ## 2. Where this sits among existing tools
 
 | Tool | Relevant facts | What it means for us |
 | --- | --- | --- |
 | WizTree 4.34 (Nov 2026) | Reads the NTFS Master File Table (MFT) directly when run as administrator. Slower path without admin, and for network and non-NTFS drives. Free for personal use, paid for commercial use. | The speed baseline. |
-| WinDirStat 2.x | Has had an MFT scan since 2.5, plus dark mode, treemap, sunburst, flame graph and a file watcher. GPLv3. | MFT scanning alone is no longer a differentiator. Do not copy its code unless we also choose GPL. |
+| WinDirStat 2.x | Has had an MFT scan since 2.5, plus dark mode, treemap, sunburst, flame graph and a file watcher. GPLv3. | MFT scanning alone is no longer a differentiator. Its code cannot be copied into an MIT project. |
 | eDirStat 2.2 (Sep 2026) | Rust, egui, MFT scan, treemap, snapshots, MIT. Its author claims up to 2.5x WizTree 4.31, measured with primed caches. Its README mentions no live updating or journal use. | The closest match to this project. Use it as a second benchmark baseline. |
 
 The gap is an index that is **always current**, combined with a clearer overview. If that stops being important, contributing to eDirStat would be less work than building this.
@@ -65,6 +68,7 @@ An MFT scan reads one record per file, usually 1 KB (4 KB on some disks). The di
 Two consequences:
 
 - On SATA and hard disks every good MFT scanner ends up close to the floor. A large win over WizTree is only possible on fast NVMe drives, where parsing becomes the bottleneck.
+- The reference machine has NVMe drives, so parsing speed is where the engineering effort goes. SATA and hard disks must work well but are not tuned for in v1.
 - The way to be dramatically faster is **not to read the MFT again**. That is why the saved index and journal catch-up (section 6.4) belong in v1.
 
 ### Performance targets
@@ -76,7 +80,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 | P1 | Any MFT scan, compared with current WizTree on the same volume | Not slower. Aim for 1.5x on NVMe |
 | P2 | 1M files, NVMe | ≤ 1.0 s |
 | P3 | 3M files, NVMe | ≤ 2.5 s |
-| P4 | 1M files, SATA SSD | ≤ 2.6 s |
+| P4 | 1M files, SATA SSD | ≤ 2.6 s. Goal only, no reference hardware |
 | P5 | Reopen with a saved index, 1M files | Overview ≤ 0.3 s, caught up ≤ 1 s after 50,000 changed files |
 | P6 | Directory walk, compared with WizTree without admin | Not slower |
 | P7 | Live change visible after a file is closed | ≤ 1 s |
@@ -270,10 +274,10 @@ Recycle Bin support calls the Windows shell directly (`IFileOperation`, aborting
 | Scan correctness | Generated virtual disks with hard links, sparse, compressed, compacted, many-stream and highly fragmented files, paths over 260 characters and invalid Unicode names. MFT and walk results must agree apart from documented differences |
 | Live updates | Run thousands of random file operations, then require the live index to equal a fresh scan |
 | Delete safety | Tests that oversized, network and protected items are refused and still exist afterwards |
-| Speed | `bench` runs P1–P6 on fixed reference volumes, against WizTree, WinDirStat and eDirStat. Medians of at least 5 runs, with hardware and versions recorded |
+| Speed | `bench` runs P1–P3, P5 and P6 on fixed volumes on the reference machine, against WizTree, WinDirStat and eDirStat. Medians of at least 5 runs, with hardware and versions recorded |
 | Volumes to try by hand | BitLocker, 4K-sector disk, USB stick, almost-full drive, Dev Drive, network share |
 
-Supported systems: Windows 11 and Windows 10 22H2 on x64. ARM64 is built and best effort.
+Supported system: Windows 11 on x64. Windows 10 22H2 and ARM64 are expected to work but are not tested before release.
 
 Distribution: one portable `.exe`, plus winget. No network access and no telemetry in v1.
 
@@ -284,7 +288,7 @@ Each milestone ends with something that can be run and judged.
 | | Content | Done when |
 | --- | --- | --- |
 | **M0 Prove it** | Bench tool with raw MFT reading and `FSCTL_QUERY_FILE_LAYOUT` side by side. Treemap prototype with 3M synthetic files | Section 4 targets confirmed or revised with measurements. Look and feel of egui accepted or rejected |
-| **M1 Engine** | Full MFT scan, directory walk, index, size rules | C2, P1–P4, P6 and P10 met from the command line |
+| **M1 Engine** | Full MFT scan, directory walk, index, size rules | C2, P1–P3, P6 and P10 met from the command line |
 | **M2 Overview** | App and helper, all views, treemap, search and filters | Usable daily for finding space. P8, P9 and P11 met |
 | **M3 Live** | Journal following, stored index, catch-up | Random-operation test passes. P5 and P7 met |
 | **M4 Release** | Recycle Bin, settings, accessibility pass, packaging, signing | v1.0 |
@@ -295,7 +299,7 @@ M0 comes first because it tests the two assumptions the rest depends on: that we
 
 | Risk | Response |
 | --- | --- |
-| Cannot beat WizTree by a visible margin on common disks | Expected on SATA and hard disks (section 4). Live index and overview carry the product there |
+| Cannot beat WizTree by a visible margin on NVMe | Measured in M0. If so, live index and overview carry the product, as they already must on SATA and hard disks (section 4) |
 | egui looks unfinished | Decide at M0. The engine does not depend on the UI toolkit, so Slint or `gpui` could replace it |
 | Antivirus flags an unsigned tool that reads raw disks | Sign releases, and submit false positives |
 | The journal discards history quickly on busy drives | Automatic rescan with an explanation. Optionally offer a larger journal |
@@ -307,11 +311,10 @@ Each has a default that applies unless changed.
 
 | # | Question | Default |
 | --- | --- | --- |
-| Q1 | Personal tool, open source, or commercial? | Open source under MIT, matching the Rust ecosystem |
-| Q2 | Final name? "Files Explorer" is easily confused with Windows' File Explorer | Keep as a working name until M2 |
-| Q3 | Pay for a code signing certificate? Without one, the admin prompt says "unknown publisher" | Decide before M4 |
-| Q4 | Which computers and drives are the reference for benchmarks? | The owner's own Windows machine |
-| Q5 | Can journal following work without admin, through `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`? If so, reopening could skip the admin prompt | Test in M0. Assume no |
+| Q1 | Final name? "Files Explorer" is easily confused with Windows' File Explorer | Keep as a working name until M2 |
+| Q2 | How to sign releases? Without a certificate, the admin prompt says "unknown publisher" | Look for a signing programme for open source projects first. Decide before M4 |
+
+Parked, since the admin prompt is acceptable: whether journal following can work without admin through `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`. Worth testing if the v2 background service comes up.
 
 ## 11. Sources
 
