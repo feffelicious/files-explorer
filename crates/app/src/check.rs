@@ -3,6 +3,7 @@
 
 use fx_index::Tree;
 use fx_ipc::{Done, Session};
+use fx_volume::mft::Mft;
 use fx_volume::{Piece, Sink, Source, in_order};
 use std::fmt::Write as _;
 use std::io;
@@ -40,6 +41,18 @@ pub fn scan(drive: char) -> (String, bool) {
 }
 
 fn compare(drive: char, out: &mut String) -> io::Result<()> {
+    // The first scan waits longer for its first data than later ones. For what?
+    let source = Source::new(&format!("{drive}:"));
+    for _ in 0..2 {
+        let start = Instant::now();
+        let reader = source.open()?;
+        let open = start.elapsed().as_millis();
+        reader.read_range(0, 512)?;
+        let read = start.elapsed().as_millis();
+        Mft::open(&source)?;
+        let mft = start.elapsed().as_millis();
+        let _ = writeln!(out, "Opened after {open} ms, first sector after {read}, MFT found after {mft}");
+    }
     let start = Instant::now();
     let session = fx_ipc::start_helper(0)?;
     let _ = writeln!(out, "Helper ready after {} ms", start.elapsed().as_millis());
@@ -47,7 +60,6 @@ fn compare(drive: char, out: &mut String) -> io::Result<()> {
         stop(&session, drive, out)?;
     }
     // The first run finds nothing in memory, so take turns.
-    let source = Source::new(&format!("{drive}:"));
     let mut last = Vec::new();
     for _ in 0..2 {
         last.clear();

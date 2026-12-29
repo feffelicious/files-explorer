@@ -93,7 +93,8 @@ impl Summary {
         );
         let bin = |&n: &u32| disk.tree.name(n).eq_ignore_ascii_case(b"$Recycle.Bin");
         let bin = disk.children(disk.tree.root).find(bin).map_or(0, |n| disk.bytes(n));
-        if whole_drive && bin > 0 {
+        // An empty one still has folders.
+        if whole_drive && bin >= 1 << 20 {
             quiet(ui, format!("{} in the Recycle Bin", size_text(bin)));
         }
     }
