@@ -4,7 +4,7 @@
 //! every name gets a node and every file is noted under its number. Then the
 //! nodes can be filled in, linked to their folders, and summed.
 
-use crate::{NONE, SYSTEM_GROUP, Steps, Totals, Tree};
+use crate::{Lost, NONE, SYSTEM_GROUP, Steps, Totals, Tree};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FIRST_USER_RECORD, FileEntry, ROOT_RECORD};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -104,6 +104,7 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> (Tree, Steps) {
         name_offset: vec![0; links],
         name_len: vec![0; links],
         record: vec![0; links],
+        sequence: vec![0; links],
         attributes: vec![0; links],
         modified: vec![0; links],
         size: vec![0; links],
@@ -114,14 +115,13 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> (Tree, Steps) {
         ..Tree::default()
     };
     let mut parent_sequence = vec![0u16; links];
-    let mut sequence = vec![0u16; links];
     let mut parts = Vec::with_capacity(threads);
     let mut rest = Part {
         first_node: 0,
         first_name: 0,
         parent: &mut t.parent,
         parent_sequence: &mut parent_sequence,
-        sequence: &mut sequence,
+        sequence: &mut t.sequence,
         name_offset: &mut t.name_offset,
         name_len: &mut t.name_len,
         record: &mut t.record,
@@ -198,8 +198,8 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> (Tree, Steps) {
     t.root = nodes.get(ROOT_RECORD).unwrap_or(NONE);
     let group = add_system_group(&mut t);
     parent_sequence.resize(t.len(), 0);
-    resolve_parents(&mut t, &parent_sequence, &sequence, &nodes, group, threads);
-    drop((parent_sequence, sequence, nodes));
+    resolve_parents(&mut t, &parent_sequence, &nodes, group, threads);
+    drop((parent_sequence, nodes));
 
     clock.lap("folders");
 
@@ -346,7 +346,7 @@ fn charge_links(t: &mut Tree, linked: &[(u32, u32)], nodes: &Lookup) {
         let best = names.iter().min_by_key(|&&(_, node)| {
             let folder = t.parent[node as usize];
             let in_store = store.is_some() && in_store(t, nodes, folder, &mut known, &mut path);
-            (in_store, folder, node)
+            (in_store, folder, t.name(node), node)
         });
         let Some(&(record, best)) = best else { continue };
         for &(_, node) in names.iter().filter(|&&(_, node)| node != best) {
@@ -409,6 +409,7 @@ fn add_system_group(t: &mut Tree) -> Option<u32> {
     t.name_len.push(SYSTEM_GROUP.len() as u16);
     t.names.extend_from_slice(SYSTEM_GROUP.as_bytes());
     t.record.push(NONE);
+    t.sequence.push(0);
     t.attributes.push(GROUP_ATTRIBUTES);
     t.parent.push(NONE);
     t.modified.push(0);
@@ -418,7 +419,7 @@ fn add_system_group(t: &mut Tree) -> Option<u32> {
     Some(node)
 }
 
-fn belongs_to_system(record: u32, parent_record: u32) -> bool {
+pub fn belongs_to_system(record: u32, parent_record: u32) -> bool {
     record < FIRST_USER_RECORD && record != ROOT_RECORD && parent_record == ROOT_RECORD
 }
 
@@ -426,13 +427,13 @@ fn belongs_to_system(record: u32, parent_record: u32) -> bool {
 fn resolve_parents(
     t: &mut Tree,
     parent_sequence: &[u16],
-    sequence: &[u16],
     nodes: &Lookup,
     group: Option<u32>,
     threads: usize,
 ) {
-    let (record, attributes, root) = (&t.record, &t.attributes, t.root);
+    let (record, sequence, attributes, root) = (&t.record, &t.sequence, &t.attributes, t.root);
     let resolve = |first: usize, parents: &mut [u32]| {
+        let mut lost = Vec::new();
         for (node, parent) in (first..).zip(parents) {
             let folder = match record[node] {
                 NONE => Some(root),
@@ -443,17 +444,23 @@ fn resolve_parents(
                     attributes[p] & FILE_ATTRIBUTE_DIRECTORY != 0 && sequence[p] == parent_sequence[node]
                 }),
             };
+            if folder.is_none() && record[node] != ROOT_RECORD {
+                lost.push(Lost { node: node as u32, folder: *parent, sequence: parent_sequence[node] });
+            }
             *parent = folder.unwrap_or(NONE);
         }
+        lost
     };
     let chunk = t.parent.len().div_ceil(threads).max(1);
     if threads == 1 {
-        return resolve(0, &mut t.parent);
+        t.lost = resolve(0, &mut t.parent);
+        return;
     }
-    scope(|s| {
-        for (i, parents) in t.parent.chunks_mut(chunk).enumerate() {
-            s.spawn(move || resolve(i * chunk, parents));
-        }
+    t.lost = scope(|s| {
+        let parts = t.parent.chunks_mut(chunk).enumerate();
+        let running: Vec<_> =
+            parts.map(|(i, parents)| s.spawn(move || resolve(i * chunk, parents))).collect();
+        running.into_iter().flat_map(join).collect()
     });
 }
 

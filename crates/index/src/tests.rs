@@ -215,11 +215,11 @@ fn reference(batches: &[Batch]) -> (BTreeMap<String, (u64, u64, u32)>, u64, u64)
             .iter()
             .position(|n| n.1 == names[w].0 && files[&n.0].is_dir && n.3.eq_ignore_ascii_case("winsxs"))
     });
-    let mut best: HashMap<u32, (bool, u32, usize)> = HashMap::new();
+    let mut best: HashMap<u32, (bool, u32, &str, usize)> = HashMap::new();
     for (i, n) in names.iter().enumerate() {
         let folder_path = folder.get(&n.1).and_then(|&f| path(f, false));
         let in_store = store.is_some_and(|s| folder_path.is_some_and(|p| p.contains(&s)));
-        let rank = (in_store, n.1, i);
+        let rank = (in_store, n.1, n.3.as_str(), i);
         best.entry(n.0).and_modify(|b| *b = (*b).min(rank)).or_insert(rank);
     }
     let mut out = BTreeMap::new();
@@ -227,7 +227,7 @@ fn reference(batches: &[Batch]) -> (BTreeMap<String, (u64, u64, u32)>, u64, u64)
     for (i, n) in names.iter().enumerate() {
         let Some(path) = path(i, true) else { continue };
         let f = files[&n.0];
-        if best[&n.0].2 != i {
+        if best[&n.0].3 != i {
             continue;
         }
         placed += 1;

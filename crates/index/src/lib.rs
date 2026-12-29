@@ -2,8 +2,11 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod live;
 
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, Stats};
+
+pub use live::{Applied, DEAD, Live};
 
 /// "No node", "no parent", "no child" and so on.
 pub const NONE: u32 = u32::MAX;
@@ -22,6 +25,8 @@ pub struct Tree {
     pub name_len: Vec<u16>,
     /// [`NONE`] for the made-up "File system" folder.
     pub record: Vec<u32>,
+    /// Goes up when the record is used for another file.
+    pub sequence: Vec<u16>,
     pub attributes: Vec<u32>,
     pub modified: Vec<u64>,
     /// File size. For folders, the sum of everything inside.
@@ -34,7 +39,20 @@ pub struct Tree {
     pub root: u32,
     /// Folders whose contents could not be read, in ascending order.
     pub unreadable: Vec<u32>,
+    /// Nodes whose folder is not there, in ascending order.
+    pub lost: Vec<Lost>,
+    /// How many nodes stand for nothing, because what they were is gone.
+    pub dead: u32,
     pub totals: Totals,
+}
+
+/// A file or folder without a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lost {
+    pub node: u32,
+    /// Record and sequence number of the folder it should be in.
+    pub folder: u32,
+    pub sequence: u16,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -113,6 +131,7 @@ impl Tree {
         order
     }
 
+    /// Number of nodes. Some of them can be [`DEAD`].
     pub fn len(&self) -> usize {
         self.parent.len()
     }
@@ -157,7 +176,7 @@ impl Tree {
 
     /// Memory held by the arrays and names.
     pub fn bytes(&self) -> usize {
-        self.len() * (4 * 7 + 2 + 8 * 3) + self.names.len()
+        self.len() * (4 * 7 + 2 * 2 + 8 * 3) + self.names.len()
     }
 }
 

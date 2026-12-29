@@ -236,7 +236,7 @@ The main number is **size on disk**, because that is what deleting frees. File s
 
 | Case | Rule |
 | --- | --- |
-| Hard links | Counted once. Charged to a link outside `Windows\WinSxS` if there is one, otherwise to the link whose folder has the lowest record number, so the choice is stable between scans. Other links show 0 and a badge |
+| Hard links | Counted once. Charged to a link outside `Windows\WinSxS` if there is one, otherwise to the link whose folder has the lowest record number, and within one folder to the first by name, so the choice is stable between scans and during live updates. Other links show 0 and a badge |
 | Compressed and sparse files | Space actually allocated |
 | Windows "compact" compression | Size of the compressed stream |
 | Alternate data streams | Added to their file |
@@ -252,6 +252,8 @@ The main number is **size on disk**, because that is what deleting frees. File s
 
 - One array per field, with nodes addressed by 32-bit number, and names in one shared text block. That is roughly 50 bytes per file plus the name.
 - Children are linked lists, so inserting and removing are cheap during live updates. Sorting happens per folder, when it is displayed.
+- A live update says which records may have changed and what is in them now, not what happened to them. That makes it harmless to hear of something twice, or to read a file in a folder that is only heard of later. Such a file waits without a place until its folder arrives.
+- A node keeps its number for as long as it stands for the same file, also when that is renamed or moved. Numbers of deleted files are used again, but only after everything on screen has been told.
 - Names are stored so that invalid Unicode, which NTFS allows, survives unchanged.
 - The stored index is the same arrays in a versioned, checksummed file. v2 snapshots can build on this format.
 
@@ -283,7 +285,7 @@ Recycle Bin support calls the Windows shell directly (`IFileOperation`, aborting
 | --- | --- |
 | Parser | Unit tests on prepared NTFS images, runnable on Linux. Continuous fuzzing. Cross-check against `ntfs-reader` |
 | Scan correctness | Generated virtual disks with hard links, sparse, compressed, compacted, many-stream and highly fragmented files, paths over 260 characters and invalid Unicode names. MFT and walk results must agree apart from documented differences |
-| Live updates | Run thousands of random file operations, then require the live index to equal a fresh scan |
+| Live updates | Run thousands of random file operations, with the news arriving late and in pieces, then require the live index to equal a fresh scan. In memory on every build, and with a real journal on Windows |
 | Delete safety | Tests that oversized, network and protected items are refused and still exist afterwards |
 | Speed | `bench` runs P1–P3, P5 and P6 on fixed volumes on the reference machine, against WizTree, WinDirStat and eDirStat. Medians of at least 5 runs, with hardware and versions recorded |
 | Volumes to try by hand | BitLocker, 4K-sector disk, USB stick, almost-full drive, Dev Drive, network share |
