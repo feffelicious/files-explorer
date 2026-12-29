@@ -98,7 +98,7 @@ struct Moving {
     results: Receiver<Vec<Result<(), Refusal>>>,
 }
 
-/// What to say above the panes.
+/// What to say in the notice.
 struct Outcome {
     text: String,
     /// What was not moved, with the reasons.
@@ -107,7 +107,7 @@ struct Outcome {
     since: Instant,
 }
 
-/// What a button in the line above the panes asks for.
+/// What a button in the notice asks for.
 #[derive(Clone, Copy)]
 enum Press {
     Hide,
@@ -516,9 +516,11 @@ impl Actions {
             });
             if !plan.stays.is_empty() && !plan.items.is_empty() {
                 ui.add_space(4.0);
-                let count = count_text(plan.stays.len() as u64);
-                let items = if plan.stays.len() == 1 { "item stays" } else { "items stay" };
-                ui.label(RichText::new(format!("{count} {items} where they are")).font(theme::strong(13.0)));
+                let text = match plan.stays.len() {
+                    1 => "1 item stays where it is".to_owned(),
+                    n => format!("{} items stay where they are", count_text(n as u64)),
+                };
+                ui.label(RichText::new(text).font(theme::strong(13.0)));
             }
             for (name, why) in plan.stays.iter().take(LISTED) {
                 ui.add(egui::Label::new(RichText::new(format!("{name}: {why}")).color(palette.quiet)).wrap());
@@ -594,24 +596,27 @@ impl Actions {
                 Err(why) => failed.push((chosen, why)),
             }
         }
+        let mut freed = failed.is_empty().then_some(plan.freed);
         // Another scan has numbers of its own, and has seen it already.
         if let Some(w) = windows.iter_mut().find(|w| w.target == plan.target && w.whole().id == plan.disk) {
+            freed = freed.or_else(|| Some(w.freed(&moved).0));
             w.recycled(&moved);
         }
+        let frees = match freed {
+            None | Some(0) => String::new(),
+            Some(bytes) => format!(" Emptying it frees {}.", size_text(bytes)),
+        };
         let any = !moved.is_empty();
         let text = match (moved.len(), &failed[..]) {
             (0, [(_, why)]) => format!("{only} was not moved. {why}"),
             (0, _) => format!("None of the {only} were moved."),
             (n, []) => {
                 let are = if n == 1 { "is" } else { "are" };
-                let frees = match plan.freed {
-                    0 => String::new(),
-                    bytes => format!(" Emptying it frees {}.", size_text(bytes)),
-                };
+
                 format!("{only} {are} in the Recycle Bin.{frees}")
             }
             (n, _) => format!(
-                "{} of {} items are in the Recycle Bin, and take up space until you empty it. The rest was not moved.",
+                "{} of {} items went to the Recycle Bin.{frees}",
                 count_text(n as u64),
                 count_text(all as u64)
             ),
@@ -690,7 +695,8 @@ impl Actions {
             return;
         };
         let modal = dialog(ctx, "not moved", |ui, palette| {
-            ui.label(RichText::new("These were not moved").font(theme::strong(18.0)));
+            let title = if outcome.failed.len() == 1 { "This was not moved" } else { "These were not moved" };
+            ui.label(RichText::new(title).font(theme::strong(18.0)));
             ui.add_space(8.0);
             let mut pressed = None;
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {

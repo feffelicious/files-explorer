@@ -134,6 +134,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U12** Items too small to draw are merged into one marked "smaller items" block with its total. Nothing disappears silently.
 - **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. On the first real drive, half the space ended up grey, because games use their own file extensions, so for file types that are not known, the folder decides: `steamapps` and other game libraries, `Program Files` and `Windows`, and folders such as `node_modules`. Clicking a type or age in the summary fades everything else.
 - **U14** Live updates change sizes in place but keep the arrangement. Every folder is judged by itself: its contents are arranged anew only when blocks worth more than a quarter of its area have changed places in size, or when it has grown or shrunk by half. What is new joins the last row. The picture then fades over instead of jumping. Blocks follow about twice a second, the folder tree and the summary once, the lists every two seconds, and each of them at once if something it shows is gone, so that nobody clicks on it. The row under the pointer stays under the pointer. With colours by folder, each folder keeps its colour for as long as it is there.
+- **U27** What is deleted while it is on the screen stays in its place in every pane, crossed out and without colour, and says whether it was deleted or is in the Recycle Bin. It counts for nothing. A folder takes its contents along and leaves one block. A new scan and a reopened drive start without them. Programs create and delete small files all the time, so files below 10 MB that came after the scan leave nothing behind, and of the rest the 5,000 largest are kept.
 
 ### 5.4 Search and filters
 
@@ -143,11 +144,12 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 
 ### 5.5 File actions
 
-- **U17** Open, reveal in Explorer, copy path, Explorer's Properties dialog, move to Recycle Bin. Multi-select is supported.
+- **U17** Open, reveal in Explorer, copy path, Explorer's Properties dialog, move to Recycle Bin. They are in a menu on right-click and have the same keys as in Explorer where there are any. Multi-select works in the tree, the lists and the treemap.
 - **U18** The delete confirmation shows item count, total size and **space actually freed**. That can be less than the total size, for example when a file has other hard links.
-- **U19** If Windows cannot recycle an item (too large for the bin, network or some removable drives), the app **refuses and explains**. It never falls back to permanent deletion.
+- **U19** If Windows cannot recycle an item (too large for the bin, network or some removable drives), the app **refuses and explains**. It never falls back to permanent deletion. Windows itself does fall back: it deletes for good, without a word, what is larger than the Recycle Bin may get, even when told to use it. So the app reads the limit and the policies for the drive from the registry first, and stays 2% below. Files whose path has 260 characters or more are refused as well, since they arrive in the Recycle Bin but cannot be restored from there. A folder with such files inside is no problem.
+- **U28** Before anything is moved, the app checks that the path still leads to the same file record as in the index. If something else is there by now, it is left alone.
 - **U20** Afterwards the app states that space is freed only when the Recycle Bin is emptied, with a button that opens the bin.
-- **U21** Delete is disabled, with a reason, for drive roots, the Windows and Program Files folders themselves, everything under Windows, `System Volume Information`, and the page and hibernation files.
+- **U21** Delete is disabled, with a reason, for drive roots, the Windows and Program Files folders themselves, everything under Windows, `System Volume Information`, and the page and hibernation files. Also for the folders of the user and of programs that everything else is in, such as `Users`, `ProgramData` and `AppData\Local`. What is inside those can be deleted.
 - **U22** The app does not delete with administrator rights. Items that need them are reported and can be revealed in Explorer.
 
 ### 5.6 General
@@ -279,11 +281,12 @@ crates/ntfs     MFT record parser. No unsafe, no Windows calls, testable on any 
 crates/volume   Volume reading, change journal, directory walk (Windows)
 crates/index    Tree, totals, stored index
 crates/ipc      Messages between app and helper
+crates/shell    Opening, showing in Explorer, Recycle Bin (Windows)
 crates/app      UI, search, filters, file actions, and helper mode. Builds the single .exe
 crates/bench    Command-line scanner and benchmark runner
 ```
 
-Recycle Bin support calls the Windows shell directly (`IFileOperation`, aborting any item that Windows flags as not recyclable). The common `trash` crate is now marked unmaintained by its author.
+Recycle Bin support calls the Windows shell directly (`IFileOperation`, aborting any item that Windows flags as not recyclable, after checking the limits in U19). The common `trash` crate is now marked unmaintained by its author.
 
 ## 7. Quality
 
@@ -292,7 +295,7 @@ Recycle Bin support calls the Windows shell directly (`IFileOperation`, aborting
 | Parser | Unit tests on prepared NTFS images, runnable on Linux. Continuous fuzzing. Cross-check against `ntfs-reader` |
 | Scan correctness | Generated virtual disks with hard links, sparse, compressed, compacted, many-stream and highly fragmented files, paths over 260 characters and invalid Unicode names. MFT and walk results must agree apart from documented differences |
 | Live updates | Run thousands of random file operations, with the news arriving late and in pieces, then require the live index to equal a fresh scan. In memory on every build, and with a real journal on Windows |
-| Delete safety | Tests that oversized, network and protected items are refused and still exist afterwards |
+| Delete safety | Tests that oversized, network, open, replaced and protected items are refused and still exist afterwards, and that what was moved can be restored. On Windows on every build, with real files and with the Recycle Bin turned off or nearly full. The app itself is also driven with keys there, until files are in the Recycle Bin |
 | Speed | `bench` runs P1–P3, P5 and P6 on fixed volumes on the reference machine, against WizTree, WinDirStat and eDirStat. Medians of at least 5 runs, with hardware and versions recorded |
 | Volumes to try by hand | BitLocker, 4K-sector disk, USB stick, almost-full drive, Dev Drive, network share |
 
