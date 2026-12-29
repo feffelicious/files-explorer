@@ -36,6 +36,10 @@ impl Probes {
         });
     }
 
+    pub fn missing(&self) -> usize {
+        self.0.lock().unwrap().waiting.len()
+    }
+
     pub fn summary(&self) -> String {
         let known = self.0.lock().unwrap();
         let mut times: Vec<f64> = known.times.iter().map(|t| t.as_secs_f64() * 1e3).collect();
@@ -132,10 +136,9 @@ impl Stir {
             self.steps += 1;
             if self.steps.is_multiple_of(200) {
                 let name = format!("probe-{}-", self.steps);
-                let path = self.folder().join(&name);
-                if fs::write(&path, b"now").is_ok() {
+                // Nothing else happens to these, so there must be news of all of them.
+                if fs::write(self.base.join(&name), b"now").is_ok() {
                     probes.sent(name);
-                    self.files.push(path);
                 }
             }
             let kind = self.below(16);

@@ -92,11 +92,12 @@ jobs:
       - run: rustup toolchain install stable --profile minimal; rustup default stable
       - run: cargo build --release --locked -p fxbench
       # A drive that nothing else uses, so that every difference is a mistake.
+      # Windows keeps a longer journal for a larger one, and takes only the space that is used.
       - name: Make a drive
         shell: pwsh
         run: |
           @(
-            "create vdisk file=$env:RUNNER_TEMP\test.vhdx maximum=8192 type=expandable"
+            "create vdisk file=$env:RUNNER_TEMP\test.vhdx maximum=131072 type=expandable"
             'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=test', 'assign letter=V'
           ) | Set-Content script.txt
           diskpart /s script.txt

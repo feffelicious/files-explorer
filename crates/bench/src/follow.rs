@@ -130,6 +130,7 @@ fn check(drive: &str, source: &Source, stir: &mut Stir, files: u32, seconds: u64
     std::thread::sleep(POLL * 2);
     followed.catch_up(&mut follower, &probes)?;
     println!("{}", probes.summary());
+    wrong += probes.missing();
     println!("Applied {} changes in {:.1} ms", followed.changes, followed.applying.as_secs_f64() * 1e3);
     wrong += compare("While in use", drive, source, stir, &mut followed, &mut follower)?;
 
@@ -213,6 +214,8 @@ fn compare(
     let (a, b) = (facts(&followed.tree), facts(&new));
     let mut here = Vec::new();
     let mut elsewhere = Vec::new();
+    // Windows writes these down later, and does not tell when.
+    let mut dates = 0;
     let mut say = |tree: &Tree, node: u32, text: String| {
         let path = path(tree, node);
         let own = path.to_ascii_lowercase().contains(&stir.name().to_ascii_lowercase());
@@ -221,6 +224,9 @@ fn compare(
     for (key, (node, x)) in &a {
         match b.get(key) {
             None => say(&followed.tree, *node, format!("only followed, {x:?}")),
+            Some((_, y)) if followed.tree.is_dir(*node) && *x == (Facts { modified: x.modified, ..*y }) => {
+                dates += usize::from(x.modified != y.modified);
+            }
             Some((_, y)) if x != y => say(&followed.tree, *node, format!("followed {x:?}, scanned {y:?}")),
             _ => {}
         }
@@ -229,7 +235,7 @@ fn compare(
         say(&new, *node, format!("only scanned, record {}, {y:?}", key.1));
     }
     println!(
-        "{what}: {} names, {} differences in the folder itself, {} elsewhere",
+        "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates of folders",
         b.len(),
         here.len(),
         elsewhere.len()
