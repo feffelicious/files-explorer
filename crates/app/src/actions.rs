@@ -628,21 +628,26 @@ impl Actions {
         self.outcome = Some(Outcome { text, failed, any_moved, since: Instant::now() });
     }
 
-    /// What goes on or has happened, in front of the panes so that nothing in them has to move.
-    pub fn notice(&mut self, ctx: &egui::Context) {
+    /// What goes on or has happened, in front of the panes so that nothing in
+    /// them has to move. `middle` is the one in the middle.
+    pub fn notice(&mut self, ctx: &egui::Context, middle: egui::Rect) {
         if self.moving.is_none() && self.outcome.is_none() {
             return;
         }
-        let area = egui::Area::new(egui::Id::unique("notice")).order(egui::Order::Middle);
-        area.anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -46.0)).show(ctx, |ui| {
+        let id = egui::Id::unique("notice");
+        let width = egui::AreaState::load(ctx, id).and_then(|s| s.size).map_or(0.0, |s| s.x);
+        // If it is too wide, the folders make room and not the buttons on the right.
+        let left = (middle.center().x - width / 2.0).min(middle.right() - width - 8.0).max(8.0);
+        let area = egui::Area::new(id).order(egui::Order::Middle).pivot(egui::Align2::LEFT_BOTTOM);
+        area.fixed_pos(egui::pos2(left, middle.bottom() - 14.0)).show(ctx, |ui| {
             let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(14, 9));
-            frame.show(ui, |ui| ui.horizontal(|ui| self.say_it(ui)));
+            frame.show(ui, |ui| ui.horizontal(|ui| self.say_it(ui, middle.right() - 290.0)));
         });
     }
 
-    fn say_it(&mut self, ui: &mut Ui) {
+    fn say_it(&mut self, ui: &mut Ui, most: f32) {
         let ctx = ui.ctx().clone();
-        let most = ctx.content_rect().width() - 480.0;
+
         let palette = theme::palette(ui.visuals().dark_mode);
         let line = |ui: &mut Ui, text: &str, width: f32| {
             let g = clipped(ui.painter(), text, theme::regular(13.0), palette.text, width);

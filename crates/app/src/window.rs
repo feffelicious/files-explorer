@@ -155,6 +155,24 @@ pub fn has_keys(ctx: &egui::Context) -> bool {
         && ctx.memory(|m| m.top_modal_layer().is_none())
 }
 
+/// Which of these keys were pressed since the last frame, in that order. After
+/// a slow frame that can be several.
+pub fn presses(ui: &egui::Ui, keys: &[egui::Key]) -> Vec<egui::Key> {
+    let mut all = Vec::new();
+    ui.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key { key, pressed: true, modifiers, .. }
+                if keys.contains(key) && modifiers.matches_logically(Modifiers::NONE) =>
+            {
+                all.push(*key);
+                false
+            }
+            _ => true,
+        });
+    });
+    all
+}
+
 #[derive(Clone)]
 pub enum Action {
     Select(u32),

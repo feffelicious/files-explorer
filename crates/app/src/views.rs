@@ -6,7 +6,7 @@ use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::tree::offset_for;
 use crate::treemap::{clipped, clipped_as, percent, text_at};
-use crate::window::{Action, View, has_keys};
+use crate::window::{Action, View, has_keys, presses};
 use eframe::egui::{self, Align2, Key, Modifiers, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -271,15 +271,14 @@ fn step(ui: &Ui, view: &View, rows: &[u32]) -> Option<usize> {
     if !has_keys(ui.ctx()) || rows.is_empty() {
         return None;
     }
-    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
     let at = view.selected().and_then(|s| rows.iter().position(|&r| r == s));
-    if pressed(Key::ArrowDown) {
-        Some(at.map_or(0, |i| (i + 1).min(rows.len() - 1)))
-    } else if pressed(Key::ArrowUp) {
-        Some(at.map_or(0, |i| i.saturating_sub(1)))
-    } else {
-        None
-    }
+    presses(ui, &[Key::ArrowDown, Key::ArrowUp]).into_iter().fold(None, |to, key| {
+        Some(match (to.or(at), key) {
+            (None, _) => 0,
+            (Some(i), Key::ArrowDown) => (i + 1).min(rows.len() - 1),
+            (Some(i), _) => i.saturating_sub(1),
+        })
+    })
 }
 
 fn types(ui: &mut Ui, rows: &[TypeRow], total: u64, palette: &Palette) -> Option<Wish> {

@@ -4,7 +4,7 @@ use crate::disk::{Disk, News, count_text, date_text, fate_in_full, fate_in_short
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, clipped_as, text_at};
-use crate::window::has_keys;
+use crate::window::{has_keys, presses};
 use crate::{Action, View};
 use eframe::egui::{self, Align2, Key, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashSet;
@@ -199,29 +199,33 @@ impl Tree {
     }
 
     fn keys(&mut self, ui: &Ui, disk: &Disk, view: &View) -> Option<Action> {
-        let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        let at = view.selected().and_then(|s| self.rows.iter().position(|r| r.node == s));
-        let step = if pressed(Key::ArrowDown) {
-            at.map_or(0, |i| i + 1)
-        } else if pressed(Key::ArrowUp) {
-            at.map_or(0, |i| i.saturating_sub(1))
-        } else {
-            let node = at.map(|i| self.rows[i].node)?;
-            let open = self.expanded.contains(&node);
-            if pressed(Key::ArrowRight) && disk.is_folder(node) && !open {
-                self.toggle(disk, node);
-            } else if pressed(Key::ArrowLeft) {
-                if open {
-                    self.toggle(disk, node);
-                } else if node != disk.tree.root {
-                    return Some(Action::Select(disk.tree.parent[node as usize]));
-                }
-            }
-            return None;
-        };
-        let node = self.rows.get(step)?.node;
         let held = egui::Modifiers { command: false, ..ui.input(|i| i.modifiers) };
-        Some(view.pick(self.rows.iter().map(|r| r.node), node, held))
+        let mut at = view.selected();
+        let mut action = None;
+        for key in presses(ui, &[Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight]) {
+            let row = at.and_then(|s| self.rows.iter().position(|r| r.node == s));
+            let to = match (key, row) {
+                (Key::ArrowDown, Some(i)) => (i + 1).min(self.rows.len() - 1),
+                (Key::ArrowUp, Some(i)) => i.saturating_sub(1),
+                (Key::ArrowDown | Key::ArrowUp, None) => 0,
+                (_, None) => continue,
+                (_, Some(i)) => {
+                    let node = self.rows[i].node;
+                    let is_open = self.expanded.contains(&node);
+                    if is_open == (key == Key::ArrowLeft) && disk.is_folder(node) {
+                        self.toggle(disk, node);
+                    } else if key == Key::ArrowLeft && node != disk.tree.root {
+                        at = Some(disk.tree.parent[node as usize]);
+                        action = at.map(Action::Select);
+                    }
+                    continue;
+                }
+            };
+            let Some(node) = self.rows.get(to).map(|r| r.node) else { continue };
+            at = Some(node);
+            action = Some(view.pick(self.rows.iter().map(|r| r.node), node, held));
+        }
+        action
     }
 
     /// `keys`: whether the arrow keys are for the tree.
@@ -561,6 +565,38 @@ mod tests {
         }
         let files = rows(Column::Files, true);
         assert!(files.iter().map(|&n| disk.files(n)).collect::<Vec<_>>().is_sorted_by(|a, b| a >= b));
+    }
+
+    #[test]
+    fn several_keys_in_one_frame_all_count() {
+        let mut w = crate::window::made_up(20_000);
+        let press = |w: &mut crate::window::Window, keys: &[Key]| {
+            let event = |&key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput { events: keys.iter().map(event).collect(), ..Default::default() };
+            let mut action = None;
+            let mut out = egui::Context::default().run_ui(input, |ui| {
+                action = action.take().or(w.tree.keys(ui, &w.disk, &w.view));
+            });
+            out.textures_delta.clear();
+            action.into_iter().for_each(|a| w.act(a));
+            w.view.selected()
+        };
+        let [down, up, left, right] = [Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight];
+        let root = w.disk.tree.root;
+        let first = w.tree.rows[1].node;
+        assert_eq!(press(&mut w, &[down, down]), Some(first));
+        assert_eq!(press(&mut w, &[up]), Some(root));
+        let inside = press(&mut w, &[down, right, down]).unwrap();
+        assert_eq!(w.disk.tree.parent[inside as usize], first);
+        assert_eq!(press(&mut w, &[up, left, down, up]), Some(first));
+        assert!(!w.tree.expanded.contains(&first));
+        assert_eq!(press(&mut w, &[left]), Some(root));
     }
 
     #[test]

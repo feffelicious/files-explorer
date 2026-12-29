@@ -790,14 +790,15 @@ impl eframe::App for App {
                 self.drives.refresh();
             }
         }
-        self.actions.notice(&ctx);
         if self.window().is_none() {
             CentralPanel::default().frame(bare).show(ui, |ui| self.pages(ui, frame));
+            self.actions.notice(&ctx, ctx.content_rect());
             self.actions.dialogs(&ctx, None);
             return;
         }
         if let Some(w) = self.windows.iter_mut().find(|w| Some(&w.target) == self.showing.as_ref()) {
-            panes(ui, w, &mut self.actions, &drive);
+            let middle = panes(ui, w, &mut self.actions, &drive);
+            self.actions.notice(&ctx, middle);
             self.actions.dialogs(&ctx, Some(w));
         }
         self.results(&ctx);
@@ -805,7 +806,8 @@ impl eframe::App for App {
 }
 
 /// The folder tree, the treemap and the summary.
-fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Drive) {
+/// Gives the place of the pane in the middle.
+fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Drive) -> egui::Rect {
     let palette = theme::palette(ui.visuals().dark_mode);
     let bare = Frame::new().fill(palette.window);
     let (mut action, mut command) = (None, None);
@@ -837,6 +839,7 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
             }
         });
     });
+    let middle = ui.available_rect_before_wrap();
     CentralPanel::default().frame(Frame::new().fill(palette.ground)).show(ui, |ui| {
         let mut area = ui.available_rect_before_wrap();
         if let Some(width) = drive.width {
@@ -881,6 +884,7 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
     if let Some(command) = command {
         actions.begin(ui.ctx(), w, command);
     }
+    middle
 }
 
 /// Fills the screen if the window would not fit next to the taskbar.
