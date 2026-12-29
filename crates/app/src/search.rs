@@ -4,6 +4,8 @@ use crate::disk::{self, Disk, date_text};
 use crate::kinds;
 use crate::query::{self, Query, word_for};
 use crate::theme;
+use eframe::egui::text::CCursorRange;
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Key, Modifiers, PopupCloseBehavior, RichText, Ui, containers::menu, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -89,10 +91,14 @@ impl Search {
             .hint_text("Search names, or ext: type: size: modified: path:")
             .margin(vec2(10.0, 5.0))
             .desired_width(width - 20.0);
-        let response = ui.add(edit);
+        // Before the box is added, as it may have to take text from this same frame.
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            response.request_focus();
+            let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::select_all_str(&self.text)));
+            state.store(ui.ctx(), id);
+            ui.memory_mut(|m| m.request_focus(id));
         }
+        let response = ui.add(edit);
         // The box gives up the keyboard by itself on Escape, which also clears it.
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             text.clear();
@@ -158,5 +164,41 @@ impl Search {
             }
         }
         change
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Types into the box, with everything arriving in the same frame.
+    fn type_at_once(before: &str, text: &str) -> Option<String> {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let search = Search { text: before.to_owned(), ..Search::default() };
+        let mut result = None;
+        let find = egui::Event::Key {
+            key: Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let letters = text.chars().map(|c| egui::Event::Text(c.to_string()));
+        for events in [Vec::new(), std::iter::once(find).chain(letters).collect()] {
+            let input = egui::RawInput { events, ..Default::default() };
+            ctx.run_ui(input, |ui| result = search.ui(ui, 300.0)).textures_delta.clear();
+        }
+        result
+    }
+
+    #[test]
+    fn nothing_typed_after_ctrl_f_is_lost() {
+        assert_eq!(type_at_once("", "git size:>1MB").as_deref(), Some("git size:>1MB"));
+    }
+
+    #[test]
+    fn ctrl_f_replaces_the_last_search() {
+        assert_eq!(type_at_once("ext:mp4", "holiday").as_deref(), Some("holiday"));
     }
 }
