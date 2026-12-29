@@ -4,7 +4,7 @@
 //! the tree follow in blocks. Each is compressed and has a checksum of its own,
 //! so that all cores can work on them.
 
-use crate::{Lost, NONE, Totals, Tree};
+use crate::{Lost, NONE, Totals, Tree, zeros};
 use bytemuck::{Pod, cast_slice, cast_slice_mut};
 use fx_ntfs::Stats;
 use std::fs::File;
@@ -252,19 +252,19 @@ pub fn load(path: &Path) -> io::Result<(Tree, Vec<u8>)> {
     let [nodes, names, unreadable, lost] = counts;
     let mut lost = vec![0u32; lost * 3];
     let mut tree = Tree {
-        parent: vec![0; nodes],
-        first_child: vec![0; nodes],
-        next_sibling: vec![0; nodes],
-        name_offset: vec![0; nodes],
-        name_len: vec![0; nodes],
-        record: vec![0; nodes],
-        sequence: vec![0; nodes],
-        attributes: vec![0; nodes],
-        modified: vec![0; nodes],
-        size: vec![0; nodes],
-        allocated: vec![0; nodes],
-        files: vec![0; nodes],
-        names: vec![0; names],
+        parent: zeros(nodes),
+        first_child: zeros(nodes),
+        next_sibling: zeros(nodes),
+        name_offset: zeros(nodes),
+        name_len: zeros(nodes),
+        record: zeros(nodes),
+        sequence: zeros(nodes),
+        attributes: zeros(nodes),
+        modified: zeros(nodes),
+        size: zeros(nodes),
+        allocated: zeros(nodes),
+        files: zeros(nodes),
+        names: zeros(names),
         root: u32::try_from(c[4]).unwrap_or(NONE),
         unreadable: vec![0; unreadable],
         lost: Vec::new(),

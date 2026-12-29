@@ -466,6 +466,43 @@ mod tests {
     }
 
     #[test]
+    fn what_was_kept_is_not_trusted_forever() {
+        const CAPACITY: u64 = 1 << 40;
+        let again = |state: State, days: u64, drift: i64| {
+            let mut w = window(2_000);
+            let bytes = w.whole.bytes(w.whole.tree.root);
+            w.disk = Arc::default();
+            Arc::get_mut(&mut w.whole).unwrap().capacity = Some((CAPACITY, bytes + 5_000_000));
+            w.disk = w.whole.clone();
+            let mut follow = Follow::failed(&w.disk, &std::io::ErrorKind::Other.into());
+            follow.state = state;
+            w.follow = Some(follow);
+            let scanned = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+            w.stored = Some(About {
+                serial: 1,
+                capacity: CAPACITY,
+                position: Position::default(),
+                as_of: scanned,
+                scanned,
+                unaccounted: 5_000_000 + drift,
+                by_kind: Default::default(),
+            });
+            let first = w.has_to_be_read_again().then(|| w.again.unwrap());
+            assert!(!w.has_to_be_read_again(), "says so only once");
+            first
+        };
+        let part = (CAPACITY / APART) as i64;
+        assert_eq!(again(State::Live, 1, part / 2), None);
+        assert!(again(State::Live, 1, part * 2).unwrap().contains("does not know"));
+        assert!(again(State::Live, 1, -part * 2).unwrap().contains("does not know"));
+        assert!(again(State::Live, 8, 0).unwrap().contains("a week"));
+        assert!(again(State::Behind, 1, 0).unwrap().contains("kept track"));
+        // First what is still to come, and only if it can come.
+        assert_eq!(again(State::CatchingUp, 8, part * 2), None);
+        assert_eq!(again(State::Declined, 8, part * 2), None);
+    }
+
+    #[test]
     fn a_drive_in_use_shows_up_everywhere() {
         // Lets the drive go on for one step at a time.
         let (step, wait) = std::sync::mpsc::channel::<()>();

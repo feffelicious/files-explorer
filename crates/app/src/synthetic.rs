@@ -99,6 +99,9 @@ impl Maker {
 /// and deletes small files, and now and then a folder of videos that comes and goes.
 pub struct Busy {
     model: Model,
+    user: u32,
+    downloads: u32,
+    temp: u32,
     /// How far the changes were passed on.
     seen: usize,
     steps: usize,
@@ -110,15 +113,28 @@ pub struct Busy {
 impl Busy {
     pub fn new(target: u32) -> Self {
         let model = Model::of(&batch(target), NOW, 1);
-        Self { model, seen: 0, steps: 0, download: None, small: VecDeque::new(), videos: None }
+        let find = |path: &[&str]| {
+            path.iter().try_fold(ROOT_RECORD, |at, name| model.find(at, name)).expect("is there")
+        };
+        let user = find(&["Users", "Anna"]);
+        let downloads = find(&["Users", "Anna", "Downloads"]);
+        let temp = find(&["Users", "Anna", "AppData", "Local", "Temp"]);
+        Self {
+            model,
+            user,
+            downloads,
+            temp,
+            seen: 0,
+            steps: 0,
+            download: None,
+            small: VecDeque::new(),
+            videos: None,
+        }
     }
 
     /// What has changed after a quarter of a second.
     pub fn next(&mut self) -> Changes {
-        let find = |m: &Model, path: &[&str]| path.iter().try_fold(ROOT_RECORD, |at, name| m.find(at, name));
-        let model = &mut self.model;
-        let user = find(model, &["Users", "Anna"]).expect("is there");
-        let downloads = model.find(user, "Downloads").expect("is there");
+        let (model, user, downloads, temp) = (&mut self.model, self.user, self.downloads, self.temp);
         self.steps += 1;
         let (file, size) = *self.download.get_or_insert_with(|| {
             (model.create(downloads, &format!("backup {}.zip.part", self.steps), false, 0), 0)
@@ -130,7 +146,6 @@ impl Busy {
             model.rename(file, downloads, &format!("backup {}.zip", self.steps));
             self.download = None;
         }
-        let temp = find(model, &["Users", "Anna", "AppData", "Local", "Temp"]).expect("is there");
         for i in 0..model.below(20) {
             let size = 1 << model.below(24);
             self.small.push_back(model.create(temp, &format!("{}-{i}.tmp", self.steps), false, size));

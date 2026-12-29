@@ -4,7 +4,7 @@
 //! every name gets a node and every file is noted under its number. Then the
 //! nodes can be filled in, linked to their folders, and summed.
 
-use crate::{Lost, NONE, SYSTEM_GROUP, Steps, Totals, Tree};
+use crate::{Lost, NONE, SYSTEM_GROUP, Steps, Totals, Tree, zeros};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FIRST_USER_RECORD, FileEntry, ROOT_RECORD};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -100,17 +100,17 @@ pub fn build(mut batches: Vec<Batch>, threads: usize) -> (Tree, Steps) {
     let groups = split_evenly(&batches, links, threads);
 
     let mut t = Tree {
-        parent: vec![0; links],
-        name_offset: vec![0; links],
-        name_len: vec![0; links],
-        record: vec![0; links],
-        sequence: vec![0; links],
-        attributes: vec![0; links],
-        modified: vec![0; links],
-        size: vec![0; links],
-        allocated: vec![0; links],
-        files: vec![0; links],
-        names: vec![0; name_bytes],
+        parent: zeros(links),
+        name_offset: zeros(links),
+        name_len: zeros(links),
+        record: zeros(links),
+        sequence: zeros(links),
+        attributes: zeros(links),
+        modified: zeros(links),
+        size: zeros(links),
+        allocated: zeros(links),
+        files: zeros(links),
+        names: zeros(name_bytes),
         root: NONE,
         ..Tree::default()
     };
@@ -475,10 +475,10 @@ fn link_and_sum(t: &mut Tree, group: Option<u32>, threads: usize) -> u64 {
     let size: Vec<_> = std::mem::take(&mut t.size).into_iter().map(AtomicU64::new).collect();
     let allocated: Vec<_> = std::mem::take(&mut t.allocated).into_iter().map(AtomicU64::new).collect();
     let files = shared(std::mem::take(&mut t.files));
-    let next_sibling = shared(vec![0; len]);
+    let next_sibling = shared(zeros(len));
     // For folders: how many of the folders inside are not summed yet.
     let waiting = shared(vec![0; len]);
-    let mut first_child = vec![0; len];
+    let mut first_child = zeros(len);
 
     let add = |to: usize, from: usize| {
         let sum = |all: &[AtomicU64]| {

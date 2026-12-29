@@ -214,7 +214,8 @@ impl Model {
 
     /// With everything inside, one after the other, the way Explorer does it.
     pub fn delete(&mut self, record: u32) {
-        let inside: Vec<u32> = (0..self.records.len() as u32)
+        let all = if self.records[record as usize].dir { self.records.len() as u32 } else { 0 };
+        let inside: Vec<u32> = (0..all)
             .filter(|&r| self.records[r as usize].names.iter().any(|(p, _)| *p == record) && r != record)
             .collect();
         for r in inside {

@@ -72,6 +72,15 @@ pub struct Totals {
     pub stats: Stats,
 }
 
+/// Zeros, with room for some more after them. Without that, everything would
+/// have to be copied for the first new file, which takes longer than a frame.
+pub fn zeros<T: bytemuck::Zeroable + Clone>(len: usize) -> Vec<T> {
+    // The system gives memory that is cleared already, so this is quick.
+    let mut all = vec![T::zeroed(); len + len / 16 + 1000];
+    all.truncate(len);
+    all
+}
+
 /// Names of the steps in building a tree, and how long they took.
 pub type Steps = Vec<(&'static str, std::time::Duration)>;
 

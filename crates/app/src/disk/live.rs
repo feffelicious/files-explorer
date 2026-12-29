@@ -357,6 +357,32 @@ mod tests {
         assert!(whole.fixed.free.len() < 2000);
     }
 
+    /// `cargo test --release -p files-explorer -- --ignored --nocapture steps_of_a_busy_drive`
+    #[test]
+    #[ignore = "prints how long each step of the busy drive takes among three million files"]
+    fn steps_of_a_busy_drive() {
+        let mut whole = Arc::new(synthetic::disk(3_000_000));
+        let mut busy = synthetic::Busy::new(3_000_000);
+        let mut live = Live::new(&whole.tree);
+        let mut shown = whole.clone();
+        let mut times = Vec::new();
+        for _ in 0..200 {
+            let changes = busy.next();
+            let start = std::time::Instant::now();
+            let news = apply(&mut whole, &mut shown, &mut live, &changes, None).unwrap();
+            let time = start.elapsed().as_secs_f64() * 1e3;
+            let inside: usize = news.folders.iter().map(|&f| whole.children(f).count()).sum();
+            times.push((time, changes.records.len(), news.folders.len(), inside));
+        }
+        times.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for i in [0, 100, 180, 198, 199] {
+            let (time, records, folders, inside) = times[i];
+            println!(
+                "{time:.2} ms for {records} records, {folders} folders with {inside} things directly inside"
+            );
+        }
+    }
+
     /// `cargo test --release -p files-explorer -- --ignored --nocapture opening`
     #[test]
     #[ignore = "prints how long it takes to store three million files and to open them again"]

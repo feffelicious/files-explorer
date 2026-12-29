@@ -2,7 +2,7 @@
 
 A fast disk space overview for Windows. Working name, early days: see the [spec](docs/SPEC.md).
 
-It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree, as lists of the largest files and of file types, and as a summary. File actions and live updates are not in it yet.
+It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree, as lists of the largest files and of file types, and as a summary. NTFS drives stay up to date while they are on the screen, and open at once the next time. File actions are not in it yet.
 
 ## Using it
 
@@ -11,14 +11,16 @@ Get `files-explorer.exe` from the newest [CI run](https://github.com/feffeliciou
 Choose a drive, choose a folder, or drop a folder on the window.
 
 - **For NTFS drives, Windows asks for administrator rights**, once each time you start the program. With them the whole drive is read in seconds. If you say no, it is read folder by folder: slower, and without protected folders.
-- Only a small helper gets those rights. It can do nothing but read which files there are, and it ends with the program. Nothing on the drive is changed.
+- Only a small helper gets those rights. It can do nothing but read which files there are and which of them change, and it ends with the program. Nothing on the drive is changed.
+- **What changes on such a drive shows up by itself**, usually within a second. The status bar says "Live". Folders, network drives and other file systems need F5 for that.
+- **The next time, the drive opens as it was**, and catches up with what has changed. For that the program keeps a list of all files in `%LOCALAPPDATA%\Files Explorer`, about 20 bytes for each. **Remember drives** under **More** turns that off and deletes it.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.
 - Click a column's name in the folder tree to sort by it. More columns appear when you make that part wider.
 - Arrow keys and Enter work in the folder tree. F5 scans again and keeps your place.
 - **More** has light and dark colours, and a smoothness test that moves things around for 16 seconds and times every frame.
 
-`files-explorer.exe --made-up` shows drives that do not exist, for trying it out.
+`files-explorer.exe --made-up` shows drives that do not exist, for trying it out. `files-explorer.exe --busy` shows one where files come and go all the time.
 
 ### Searching
 

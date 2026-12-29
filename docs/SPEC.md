@@ -95,8 +95,8 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 
 ### 5.1 Choosing what to scan
 
-- **U1** The start screen lists drives with name, file system, used/free bar and last scan time. A folder can be picked, dropped on the window, or passed as an argument.
-- **U2** Opening an NTFS drive asks for administrator approval, once per app session. If declined and there is a stored index, the app shows that index with its age. If there is none, the app says the scan will be slower and may miss protected folders, then uses the directory walk.
+- **U1** The start screen lists drives with name, file system, used/free bar, what they hold by type, and when they were last looked at. A folder can be picked, dropped on the window, or passed as an argument.
+- **U2** Opening an NTFS drive asks for administrator approval, once per app session. If there is a stored index, the app shows it at once and does not wait for the answer. If the user declines, it stays on the screen with its age, and an offer to ask again. If there is none, the app says the scan will be slower and may miss protected folders, then uses the directory walk.
 - **U3** Scanning a folder never asks for admin. If its drive is already indexed, opening the folder is a zoom, not a scan. Otherwise the walk starts, with an offer to scan the whole drive instead.
 - **U4** Progress shows files found, bytes accounted for and elapsed time. Scans can be cancelled at any time. Walks show partial results as they arrive; MFT scans show progress and then the finished result.
 
@@ -133,7 +133,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U11** Double-click zooms in with a short animation. Breadcrumbs, Backspace and the mouse back button go out again. The mouse wheel goes one level in or out.
 - **U12** Items too small to draw are merged into one marked "smaller items" block with its total. Nothing disappears silently.
 - **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. On the first real drive, half the space ended up grey, because games use their own file extensions, so for file types that are not known, the folder decides: `steamapps` and other game libraries, `Program Files` and `Windows`, and folders such as `node_modules`. Clicking a type or age in the summary fades everything else.
-- **U14** Live updates change sizes in place but keep the arrangement. A new arrangement is computed only on navigation, on request, or when sizes have drifted enough to mislead (starting point: 10% of the visible area). Blocks must not jump around while someone is reading them.
+- **U14** Live updates change sizes in place but keep the arrangement. Every folder is judged by itself: its contents are arranged anew only when blocks worth more than a quarter of its area have changed places in size, or when it has grown or shrunk by half. What is new joins the last row. The picture then fades over instead of jumping. Blocks follow about twice a second, the folder tree and the summary once, the lists every two seconds, and each of them at once if something it shows is gone, so that nobody clicks on it. The row under the pointer stays under the pointer. With colours by folder, each folder keeps its colour for as long as it is there.
 
 ### 5.4 Search and filters
 
@@ -177,7 +177,7 @@ The app itself runs **without** administrator rights. The same `.exe` starts a s
 
 Rules for the helper:
 
-- **S1** Exactly four commands: scan volume, follow journal from position, enable journal, stop. It opens volumes for reading only and never deletes, opens or runs files. The one thing it can change is enabling a journal, and only after the user has agreed.
+- **S1** Exactly four commands: scan volume, follow journal from position, next changes, stop. Asking for the next changes is what keeps the helper from running ahead of the app. It opens volumes for reading only and never changes, deletes, opens or runs files. A fifth one, to enable a journal, may follow, and would only be used after the user has agreed.
 - **S2** Raw MFT records never leave the helper, because small files keep their *contents* inside the record. Only names, sizes, dates, attributes and IDs are passed on.
 - **S3** The pipes have random names and are restricted to the user who started the app. Each side checks that the other is the process it expects, and that both run the same program file. The helper exits when the app does.
 - **S4** It treats everything read from disk as hostile. A crafted USB stick must not be able to crash or take over an elevated process. The parser contains no `unsafe` code and is fuzzed.
@@ -214,21 +214,25 @@ Used without admin rights, for folders, and for every file system other than NTF
 
 ### 6.4 Live updates and reopening
 
-**While open, NTFS with the helper.** The helper follows the USN change journal. A journal record says *which* file changed and how, but not its new size, so the helper re-reads that file's record. Changes are grouped per file, sent in batches a few times per second, and folder totals are adjusted up the tree.
+**While open, NTFS with the helper.** The helper follows the USN change journal. A journal record says *which* file changed and how, but not its new size, so the helper asks Windows for that file's record as it is now. Changes are grouped per file, sent in batches a few times per second, and folder totals are adjusted up the tree. The app applies them between two frames, for at most 4 ms each time.
 
-**While open, everything else.** Directory change notifications on the scanned root. If Windows reports lost notifications, the affected folder is rescanned.
+Windows writes some things to the journal only when a file is closed. A log that a program keeps open shows its new size after that, or after the next scan. NTFS's own files are not in the journal at all.
 
-**On reopen.** The app stores the index together with the journal's ID and position. At launch it shows the stored index at once, marked "catching up", and applies everything that happened since. Catching up needs the helper, and therefore the approval in U2.
+**While open, everything else.** Not live yet, and the status bar does not claim it. Planned: directory change notifications on the scanned root. If Windows reports lost notifications, the affected folder is rescanned.
 
-A full rescan happens automatically, with a stated reason, when:
+**On reopen.** The app stores the index together with the journal's ID and position. The next time it shows the stored index at once, marked "catching up", and applies everything that happened since. Catching up needs the helper, and therefore the approval in U2. The index is stored after a scan, and again whenever the journal has grown by 8 MB. So closing the app takes no time, and there is little to catch up with. A new file replaces the old one only when it is complete.
 
-- the journal has been recreated (different ID), or has already discarded the needed position,
-- the volume's serial number has changed,
-- the stored index is damaged or from an incompatible version.
+A full rescan happens automatically, with a stated reason, while the stored index is on the screen, when:
 
-If a drive has no journal, the app offers to enable one and explains what that does. It never does so unasked.
+- the journal has been recreated (different ID), or has already discarded the needed position. Windows usually keeps 32 MB of it, which was enough for several times the 50,000 files of P5,
+- the space in use has drifted away from what the files add up to, by more than 1% of the drive. That happens when another operating system has written to it, which leaves nothing in the journal,
+- the last full scan was over a week ago, to be safe.
 
-**Privacy.** The stored index lists file names from the whole drive, including other users' folders. It lives in the user's `%LOCALAPPDATA%`, readable only by that user, and can be turned off or cleared in settings.
+If the volume's serial number or size is another one, or the stored index is damaged or from an incompatible version, it is not used at all.
+
+If a drive has no journal, the status bar says that changes cannot be followed. Offering to enable one is left for later, as Windows 11 keeps one on its own drive by itself.
+
+**Privacy.** The stored index lists file names from the whole drive, including other users' folders. It lives in the user's `%LOCALAPPDATA%`, readable only by that user, and administrators. "Remember drives" in the menu turns it off, which also deletes what is there. Drives that were not opened for half a year are forgotten.
 
 ### 6.5 Counting sizes correctly
 
@@ -255,7 +259,7 @@ The main number is **size on disk**, because that is what deleting frees. File s
 - A live update says which records may have changed and what is in them now, not what happened to them. That makes it harmless to hear of something twice, or to read a file in a folder that is only heard of later. Such a file waits without a place until its folder arrives.
 - A node keeps its number for as long as it stands for the same file, also when that is renamed or moved. Numbers of deleted files are used again, but only after everything on screen has been told.
 - Names are stored so that invalid Unicode, which NTFS allows, survives unchanged.
-- The stored index is the same arrays in a versioned, checksummed file. v2 snapshots can build on this format.
+- The stored index is the same arrays in a versioned, checksummed file, in blocks of 1 MB that are compressed and checked on their own, so that all cores work on them. It takes about 20 bytes per file. v2 snapshots can build on this format.
 
 ### 6.7 UI
 
@@ -314,6 +318,8 @@ M1 is under way. Working: MFT scan, directory walk, index, and all size rules of
 
 M2 is built, and waits for measurements on the reference machine. Working: start page, helper, scans in the background with partial results for walks, treemap, tree with sortable columns, largest files, file types, search and filters. On the 4-core cloud machine P9 is met (at most 31 ms for 1 million files), and the window has its first content after about 90 ms (P11). On the reference machine the slowest search took 26 ms, so P9 is met there. P11 is not: the window came after 839 ms, 795 of them until the graphics were ready. The app now starts DirectX 12 only, instead of Vulkan, DirectX 12 and OpenGL, and lists the graphics cards once instead of twice. If that fails it tries all of them. With that the window came after 628 ms: 322 until the graphics cards were found, and 251 more until the graphics were ready. P8 is met at 4K: 99% of the frames came within 6.8 ms on a 240 Hz screen, with 2.4 million files, which took 3.57 s to scan. With 3 million files the app uses 398 MB, and 452 MB during a search that matches nearly all of them, where P10 allows 455.
 
+M3 is built, and waits for a longer trial on the reference machine. Live updates are checked in three ways. Random changes to a made-up drive, with the news arriving late and in pieces, must give the same as a new scan, in the index and in everything the app adds up. On GitHub's Windows machines thousands of changes to a real drive are followed and compared with a new scan. There, on a drive with 1.45 million files and folders, news of a closed file came after 0.12 to 0.15 s, and after 0.25 at most (P7), and catching up with 50,000 new files took 0.22 to 0.24 s (P5). The index of such a drive takes 25 MB, is stored in 0.23 s and open again after 0.1 s. Following it from there took another 0.07 s after 1,000 new files. On a 4-core cloud machine, 3 million files open in 0.25 s from a file of 73 MB, and are stored in 0.2 s. A few dozen changes take 0.01 ms there, and 50,000 of them 0.33 s in all, spread over several frames. Known differences to a new scan: logs that are open all the time, the journal's own size, and dates of folders, which Windows writes late.
+
 On GitHub's Windows machines a scan can wait before its first data arrives. Finding the MFT, which takes a few small reads, took 1.4 and 4.6 s at first and 0.06 and 1.8 s right after. Opening the drive takes no time, and the pauses in our own code add up to at most 17 ms per record. In the slowest run a single sector already took 145 ms, so the likely cause is a disk still busy writing the build that has just finished. Not proven, and to be checked on the reference machine.
 
 ## 9. Risks
@@ -332,7 +338,7 @@ Each has a default that applies unless changed.
 
 | # | Question | Default |
 | --- | --- | --- |
-| Q1 | Final name? "Files Explorer" is easily confused with Windows' File Explorer | Keep as a working name until M2 |
+| Q1 | Final name? "Files Explorer" is easily confused with Windows' File Explorer | Keep as a working name until M4 |
 | Q2 | How to sign releases? Without a certificate, the admin prompt says "unknown publisher" | Look for a signing programme for open source projects first. Decide before M4 |
 
 Parked, since the admin prompt is acceptable: whether journal following can work without admin through `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`. Worth testing if the v2 background service comes up.

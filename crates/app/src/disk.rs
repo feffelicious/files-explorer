@@ -97,7 +97,7 @@ pub fn threads() -> usize {
 impl Disk {
     /// `now` is a Windows FILETIME.
     pub fn new(label: String, tree: Tree, now: u64) -> Self {
-        let mut class = vec![0u8; tree.len()];
+        let mut class: Vec<u8> = fx_index::zeros(tree.len());
         let chunk = tree.len().div_ceil(threads()).max(1);
         let folders = std::thread::scope(|s| {
             for (i, class) in class.chunks_mut(chunk).enumerate() {
@@ -110,7 +110,8 @@ impl Disk {
             }
             tree.folders_from_root()
         });
-        let mut slot = vec![NONE; tree.len()];
+        let mut slot = fx_index::zeros(tree.len());
+        slot.fill(NONE);
         for (i, &f) in folders.iter().enumerate() {
             slot[f as usize] = i as u32;
         }
@@ -312,7 +313,7 @@ impl Disk {
 fn add_up(tree: &Tree, fixed: &Fixed, shown: Option<&[u8]>) -> (Vec<Sums>, Vec<bool>) {
     let Fixed { class, slot, folders, above, own, .. } = fixed;
     let matches = |n: usize| shown.is_none_or(|s| s[n] & MATCHES != 0);
-    let mut sums = vec![[0; WIDTH]; folders.len()];
+    let mut sums: Vec<Sums> = fx_index::zeros(folders.len());
     let mut leads = vec![false; folders.len()];
     // First only what is directly inside each folder. Every thread goes
     // through all files, but only deals with its own range of folders.
