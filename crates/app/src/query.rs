@@ -142,7 +142,7 @@ impl Query {
         if stop.load(Relaxed) {
             return None;
         }
-        for &f in disk.folders() {
+        for (_, f) in disk.folders() {
             if let Some(&above) = words.get(tree.parent[f as usize] as usize) {
                 words[f as usize] |= above;
             }
@@ -305,14 +305,14 @@ struct Trail {
 
 impl Trail {
     fn new(disk: &Disk, text: &[u8]) -> Self {
-        let count = disk.folders().len();
+        let count = disk.slots();
         // Longer ones cannot be told apart by a number of this size, but no path part is that long.
         let width = text.len().min(255);
         let finder = Finder::new(text).into_owned();
         let (found, ends, lengths) = (vec![false; count], vec![0; count * width], vec![0; count]);
         let mut trail = Self { finder, found, ends, lengths, width };
         let mut path = Vec::new();
-        for (i, &f) in disk.folders().iter().enumerate() {
+        for (i, f) in disk.folders() {
             path.clear();
             if f == disk.tree.root {
                 path.extend_from_slice(disk.label.to_lowercase().as_bytes());

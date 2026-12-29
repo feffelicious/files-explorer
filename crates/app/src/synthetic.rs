@@ -102,8 +102,12 @@ pub fn disk(target: u32) -> Disk {
     disk
 }
 
-/// About `target` files and folders, roughly 800 GB.
 pub fn tree(target: u32) -> Tree {
+    Tree::build(vec![batch(target)])
+}
+
+/// About `target` files and folders, roughly 800 GB.
+pub fn batch(target: u32) -> Batch {
     let mut d = Maker { batch: Batch::default(), next: ROOT_RECORD, rng: 0x9E37_79B9_7F4A_7C15 };
     let root = d.add(ROOT_RECORD, ".", 0, true);
     d.next = 24;
@@ -257,5 +261,5 @@ pub fn tree(target: u32) -> Tree {
     d.scatter(bin, 30, &["$R"], &["zip", "mp4", "docx"], MB, 2 * GB);
     d.file(root, "pagefile.sys", 24 * GB);
     d.file(root, "hiberfil.sys", 13 * GB);
-    Tree::build(vec![d.batch])
+    d.batch
 }

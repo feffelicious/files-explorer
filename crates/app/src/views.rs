@@ -292,8 +292,8 @@ fn types_in(disk: &Disk, location: u32) -> Vec<TypeRow> {
         kinds: [u64; crate::kinds::COUNT],
     }
     let tree = &disk.tree;
-    let mut inside = vec![false; disk.folders().len()];
-    for (i, &f) in disk.folders().iter().enumerate() {
+    let mut inside = vec![false; disk.slots()];
+    for (i, f) in disk.folders() {
         inside[i] = f == location || disk.slot(tree.parent[f as usize]).is_some_and(|up| inside[up]);
     }
     let chunk = tree.len().div_ceil(threads()).max(1);
@@ -373,7 +373,7 @@ mod tests {
         let disk = crate::synthetic::disk(20_000);
         let filtered = disk.filter(&Query::parse("a -type:video").unwrap(), &AtomicBool::new(false)).unwrap();
         for disk in [&disk, &filtered] {
-            for &folder in disk.folders().iter().take(40) {
+            for (_, folder) in disk.folders().take(40) {
                 let rows = types_in(disk, folder);
                 assert_eq!(rows.iter().map(|r| r.files).sum::<u64>(), u64::from(disk.files(folder)));
                 assert!(rows.is_sorted_by(|a, b| a.bytes >= b.bytes));

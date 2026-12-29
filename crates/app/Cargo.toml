@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-fx-index.workspace = true
+fx-index = { workspace = true, features = ["model"] }
 fx-ipc.workspace = true
 fx-ntfs.workspace = true
 fx-volume.workspace = true

@@ -183,7 +183,8 @@ pub fn parse_fixed(rec: &[u8], record: u32, geo: &Geometry, out: &mut Batch) {
             AttrBody::Resident(value) => match attr.kind {
                 ATTR_STANDARD_INFORMATION => {
                     modified = u64_at(value, 8).unwrap_or(0);
-                    attributes = u32_at(value, 32).unwrap_or(0);
+                    // The highest ones are notes that NTFS makes for itself.
+                    attributes = u32_at(value, 32).unwrap_or(0) & 0x0FFF_FFFF;
                 }
                 ATTR_FILE_NAME => damaged |= !push_file_name(value, owner, out),
                 ATTR_DATA if !attr.named => size = Some(value.len() as u64),

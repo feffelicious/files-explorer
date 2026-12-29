@@ -36,6 +36,11 @@ impl Probes {
         });
     }
 
+    /// Leaves out what came in so far.
+    pub fn start_timing(&self) {
+        self.0.lock().unwrap().times.clear();
+    }
+
     pub fn missing(&self) -> usize {
         self.0.lock().unwrap().waiting.len()
     }

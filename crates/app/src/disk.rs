@@ -3,8 +3,12 @@
 use crate::kinds::{self, Kind};
 use crate::query::Query;
 use fx_index::{NONE, Tree};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+mod live;
+pub use live::{News, apply};
 
 /// Age groups by last change, newest first.
 pub const AGES: usize = 6;
@@ -40,26 +44,36 @@ const LEADS: u8 = 2;
 /// Marks files in `Fixed::slot`. The rest is large enough to be out of range if there is no folder.
 const FILE: u32 = 1 << 31;
 
-/// What stays the same whatever the filter.
+/// What does not depend on the filter.
+#[derive(Default)]
 struct Fixed {
+    /// When the ages are from, as a Windows FILETIME.
+    now: u64,
     /// Type in the low four bits, age group in the high four.
     class: Vec<u8>,
     /// For a folder its place in `folders`. For a file that of the folder it
     /// is in, plus [`FILE`]: looking it up each time would be slow.
     slot: Vec<u32>,
-    /// Every folder after the one it is in.
+    /// Every folder after the one it is in, and [`NONE`] in places that are not in use.
     folders: Vec<u32>,
+    /// Places that are not in use.
+    free: BTreeSet<u32>,
     /// For each folder, the place of the one it is in. [`NONE`] for the root.
     above: Vec<u32>,
     /// What each folder takes up itself, without what is inside.
     own: Vec<u64>,
+    /// What files in each folder are if their name does not tell.
+    place: Vec<Kind>,
 }
 
 /// A drive or folder, or the part of it that a filter lets through. Both share
 /// the same tree, so a file has the same number in both.
+#[derive(Default)]
 pub struct Disk {
     /// No other disk has the same. Tells the panes when to start over.
     pub id: u64,
+    /// Counts the changes since it was made.
+    pub version: u32,
     pub label: String,
     pub tree: Arc<Tree>,
     /// Capacity and bytes in use, when known.
@@ -90,9 +104,7 @@ impl Disk {
                 let tree = &tree;
                 s.spawn(move || {
                     for (n, class) in (i * chunk..).zip(class) {
-                        let age = now.saturating_sub(tree.modified[n]) / DAY;
-                        let group = AGE_DAYS.iter().take_while(|&&d| age > d).count() as u8;
-                        *class = Kind::of(tree.name(n as u32)) as u8 | group << 4;
+                        *class = class_of(tree, n as u32, now, Kind::Other);
                     }
                 });
             }
@@ -107,7 +119,7 @@ impl Disk {
                 slot[n] = slot.get(tree.parent[n] as usize).map_or(NONE, |&s| s | FILE);
             }
         }
-        go_by_place(&tree, &label, &folders, &slot, &mut class);
+        let place = go_by_place(&tree, &label, &folders, &slot, &mut class);
 
         let mut own: Vec<u64> = folders.iter().map(|&f| tree.allocated[f as usize]).collect();
         let chunk = folders.len().div_ceil(threads()).max(1);
@@ -128,12 +140,13 @@ impl Disk {
                 });
             }
         });
-        let place = |&f: &u32| slot.get(tree.parent[f as usize] as usize).copied().unwrap_or(NONE);
-        let above = folders.iter().map(place).collect();
-        let fixed = Fixed { class, slot, folders, above, own };
+        let up = |&f: &u32| slot.get(tree.parent[f as usize] as usize).copied().unwrap_or(NONE);
+        let above = folders.iter().map(up).collect();
+        let fixed = Fixed { now, class, slot, folders, free: BTreeSet::new(), above, own, place };
         let (sums, _) = add_up(&tree, &fixed, None);
         Self {
             id: next_id(),
+            version: 0,
             label,
             tree: Arc::new(tree),
             capacity: None,
@@ -151,11 +164,12 @@ impl Disk {
             return None;
         }
         let (sums, leads) = add_up(&self.tree, &self.fixed, Some(&shown));
-        for (&f, leads) in self.fixed.folders.iter().zip(leads) {
-            shown[f as usize] |= if leads { LEADS } else { 0 };
+        for (slot, f) in self.folders() {
+            shown[f as usize] |= if leads[slot] { LEADS } else { 0 };
         }
         Some(Self {
             id: next_id(),
+            version: 0,
             label: self.label.clone(),
             tree: self.tree.clone(),
             capacity: self.capacity,
@@ -174,12 +188,17 @@ impl Disk {
         self.shown.as_ref().is_none_or(|s| s[node as usize] != 0)
     }
 
-    /// Every folder after the one it is in.
-    pub fn folders(&self) -> &[u32] {
-        &self.fixed.folders
+    /// Every folder after the one it is in, with its slot.
+    pub fn folders(&self) -> impl Iterator<Item = (usize, u32)> {
+        self.fixed.folders.iter().copied().enumerate().filter(|&(_, f)| f != NONE)
     }
 
-    /// The folder's place in `folders`.
+    /// All slots are below this.
+    pub fn slots(&self) -> usize {
+        self.fixed.folders.len()
+    }
+
+    /// A folder's number among the folders.
     pub fn slot(&self, folder: u32) -> Option<usize> {
         self.fixed.slot.get(folder as usize).filter(|&&s| s & FILE == 0).map(|&s| s as usize)
     }
@@ -286,7 +305,7 @@ impl Disk {
 
 /// Sums for every folder of what matches, and whether there is anything of it inside.
 fn add_up(tree: &Tree, fixed: &Fixed, shown: Option<&[u8]>) -> (Vec<Sums>, Vec<bool>) {
-    let Fixed { class, slot, folders, above, own } = fixed;
+    let Fixed { class, slot, folders, above, own, .. } = fixed;
     let matches = |n: usize| shown.is_none_or(|s| s[n] & MATCHES != 0);
     let mut sums = vec![[0; WIDTH]; folders.len()];
     let mut leads = vec![false; folders.len()];
@@ -316,7 +335,7 @@ fn add_up(tree: &Tree, fixed: &Fixed, shown: Option<&[u8]>) -> (Vec<Sums>, Vec<b
         }
     });
     // Then upwards, from the last folder to the root.
-    for (i, &f) in folders.iter().enumerate().rev() {
+    for (i, &f) in folders.iter().enumerate().rev().filter(|(_, f)| **f != NONE) {
         let itself = matches(f as usize);
         if !itself && !leads[i] {
             continue;
@@ -338,18 +357,11 @@ fn add_up(tree: &Tree, fixed: &Fixed, shown: Option<&[u8]>) -> (Vec<Sums>, Vec<b
 
 /// Games and programs have their own file types, which no list can cover. So
 /// what has no known type goes by the folder it is in.
-fn go_by_place(tree: &Tree, label: &str, folders: &[u32], slot: &[u32], class: &mut [u8]) {
+fn go_by_place(tree: &Tree, label: &str, folders: &[u32], slot: &[u32], class: &mut [u8]) -> Vec<Kind> {
     let mut place = vec![Kind::Other; folders.len()];
     for (i, &f) in folders.iter().enumerate() {
-        let parent = tree.parent[f as usize];
-        place[i] = if f == tree.root {
-            let parts = label.split(['\\', '/']).enumerate();
-            parts.fold(Kind::Other, |kind, (i, name)| Kind::of_place(name.as_bytes(), i == 1).unwrap_or(kind))
-        } else {
-            let top = parent == tree.root && label.ends_with(':');
-            let above = slot.get(parent as usize).map_or(Kind::Other, |&s| place[s as usize]);
-            Kind::of_place(tree.name(f), top).unwrap_or(above)
-        };
+        let above = slot.get(tree.parent[f as usize] as usize).map_or(Kind::Other, |&s| place[s as usize]);
+        place[i] = place_of(tree, label, f, above);
     }
     let chunk = class.len().div_ceil(threads()).max(1);
     std::thread::scope(|s| {
@@ -367,6 +379,27 @@ fn go_by_place(tree: &Tree, label: &str, folders: &[u32], slot: &[u32], class: &
             });
         }
     });
+    place
+}
+
+/// What files in a folder are if their name does not tell. `above` is the same
+/// for the folder that this one is in.
+fn place_of(tree: &Tree, label: &str, folder: u32, above: Kind) -> Kind {
+    if folder == tree.root {
+        let parts = label.split(['\\', '/']).enumerate();
+        let place = |kind, (i, name): (usize, &str)| Kind::of_place(name.as_bytes(), i == 1).unwrap_or(kind);
+        return parts.fold(Kind::Other, place);
+    }
+    let top = tree.parent[folder as usize] == tree.root && label.ends_with(':');
+    Kind::of_place(tree.name(folder), top).unwrap_or(above)
+}
+
+/// Type and age group. `place` is the type if the name does not tell.
+fn class_of(tree: &Tree, node: u32, now: u64, place: Kind) -> u8 {
+    let age = now.saturating_sub(tree.modified[node as usize]) / DAY;
+    let group = AGE_DAYS.iter().take_while(|&&d| age > d).count() as u8;
+    let kind = Kind::of(tree.name(node));
+    (if kind == Kind::Other { place } else { kind }) as u8 | group << 4
 }
 
 /// Position of the largest total.
@@ -480,7 +513,7 @@ mod tests {
             let matches = query.matches(&disk, &AtomicBool::new(false)).unwrap();
             let part = disk.filter(&query, &AtomicBool::new(false)).unwrap();
             assert!(part.id != disk.id && part.is_filtered());
-            for &folder in disk.folders() {
+            for (_, folder) in disk.folders() {
                 let (mut bytes, mut files, mut any) = (0, 0, false);
                 let mut todo = vec![folder];
                 while let Some(n) = todo.pop() {

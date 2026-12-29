@@ -43,7 +43,8 @@ pub struct Applied {
     pub added: Vec<u32>,
     /// Nodes with another name, place, size, date or attributes.
     pub changed: Vec<u32>,
-    /// Folders with another name or place, so that all paths below them are different.
+    /// Files and folders that are in another folder now, or in none, and folders
+    /// with another name. All paths below them are different.
     pub moved: Vec<u32>,
     /// Folders that are different themselves or have something different directly
     /// inside, not only further down.
@@ -163,6 +164,7 @@ impl Live {
                 if tree.parent[node as usize] == folder {
                     // The record number is already forgotten, but nothing can ever appear in that folder again.
                     self.detach(tree, node, &mut round);
+                    round.applied.moved.push(node);
                     round.review.push(node);
                     self.lost.insert(node, (DEAD, 0));
                 }
@@ -409,7 +411,9 @@ impl Live {
         // News out of order can put two folders inside each other for a while.
         let place = place.filter(|&p| !tree.is_dir(node) || !above(tree, p).any(|a| a == node));
         let Some(place) = place else {
-            self.lost.insert(node, (folder, sequence));
+            if self.lost.insert(node, (folder, sequence)).is_none() {
+                round.applied.moved.push(node);
+            }
             return;
         };
         self.lost.remove(&node);
@@ -418,9 +422,7 @@ impl Live {
         tree.next_sibling[n] = std::mem::replace(&mut tree.first_child[p], node);
         add(tree, place, (tree.size[n], tree.allocated[n], tree.files[n]));
         round.applied.folders.push(place);
-        if tree.is_dir(node) {
-            round.applied.moved.push(node);
-        }
+        round.applied.moved.push(node);
     }
 
     /// Finds the names that are to carry the sizes of files with several.
@@ -509,6 +511,7 @@ impl Live {
         self.free.extend(&applied.removed);
         applied.added.sort_unstable();
         applied.changed.retain(|n| applied.added.binary_search(n).is_err());
+        applied.moved.retain(|n| applied.added.binary_search(n).is_err());
         for list in [&mut applied.changed, &mut applied.moved, &mut applied.folders] {
             list.sort_unstable();
             list.dedup();

@@ -131,7 +131,7 @@ mod live {
     const PAGE: u64 = 4096;
     const BUFFER: usize = 1 << 20;
     /// Files to look at before the first of them are handed over.
-    const AT_ONCE: usize = 8192;
+    const AT_ONCE: usize = 4096;
 
     /// A scan reads the disk, but Windows may write to it what it did a while
     /// ago. So the journal is read from this long before the scan, in units of 100 ns ...

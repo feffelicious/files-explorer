@@ -92,6 +92,7 @@ fn start(source: &Source, probes: &Probes) -> Result<(Follower, Followed)> {
     let begin = Instant::now();
     let mut follower = Follower::open(source, position).map_err(why)?;
     followed.catch_up(&mut follower, probes)?;
+    probes.start_timing();
     println!(
         "Scanned {} names in {:.0} ms, {:.0} of them to look into the journal. Ready to follow after {:.0} ms more. Around the scan {} files changed: {:.0} ms",
         followed.tree.len(),
