@@ -252,6 +252,7 @@ pub fn load(path: &Path) -> io::Result<(Tree, Vec<u8>)> {
     let [nodes, names, unreadable, lost] = counts;
     let mut lost = vec![0u32; lost * 3];
     let mut tree = Tree {
+        gone: Default::default(),
         parent: zeros(nodes),
         first_child: zeros(nodes),
         next_sibling: zeros(nodes),

@@ -6,9 +6,11 @@
 //! folder that is only heard of later. It waits without a place until then.
 
 use crate::build::belongs_to_system;
-use crate::{Lost, NONE, Tree};
+use crate::{GONE, Lost, NONE, Tree};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FileEntry, ROOT_RECORD};
 use std::collections::HashMap;
+
+mod gone;
 
 /// Record number of nodes that stand for nothing. They are used again later.
 pub const DEAD: u32 = NONE - 1;
@@ -33,6 +35,8 @@ pub struct Live {
     misplaced: u64,
     /// Bytes of names that belong to nothing.
     wasted: usize,
+    /// If what is deleted is to leave something behind.
+    kept: Option<gone::Kept>,
 }
 
 /// What is different now. Everything is listed once.
@@ -49,6 +53,8 @@ pub struct Applied {
     /// Folders that are different themselves or have something different directly
     /// inside, not only further down.
     pub folders: Vec<u32>,
+    /// What is gone or in the Recycle Bin, and the node that is in its place now.
+    pub replaced: Vec<(u32, u32)>,
 }
 
 /// Size, size on disk, and number of files.
@@ -75,11 +81,14 @@ struct Round {
     /// Folders that have another place now, perhaps in the component store or
     /// outside it, which matters for files with several names.
     settled: Vec<u32>,
+    leaving: Vec<gone::Leaving>,
+    /// What was left in folders that are gone, and the folders.
+    left: Vec<(u32, u32)>,
 }
 
 impl Live {
     pub fn new(tree: &Tree) -> Self {
-        let records = tree.record.iter().filter(|&&r| r < DEAD).max().map_or(0, |&r| r as usize + 1);
+        let records = tree.record.iter().filter(|&&r| r < GONE).max().map_or(0, |&r| r as usize + 1);
         let mut live = Self {
             nodes: vec![NONE; records],
             several: HashMap::new(),
@@ -89,12 +98,14 @@ impl Live {
             store: None,
             misplaced: 0,
             wasted: 0,
+            kept: None,
         };
         for (n, &record) in tree.record.iter().enumerate() {
             let n = n as u32;
             match record {
                 NONE => live.group = Some(n),
                 DEAD => live.free.push(n),
+                GONE => {}
                 _ => {
                     let node = &mut live.nodes[record as usize];
                     if *node == NONE {
@@ -143,7 +154,7 @@ impl Live {
         records.dedup();
 
         let mut round = Round::default();
-        for &record in records.iter().filter(|&&r| r < DEAD) {
+        for &record in records.iter().filter(|&&r| r < GONE) {
             let first = links.partition_point(|l| l.record < record);
             let names = links[first..].iter().take_while(|l| l.record == record);
             let name = |l: &&&fx_ntfs::Link| {
@@ -161,12 +172,15 @@ impl Live {
             while next != NONE {
                 let node = next;
                 next = tree.next_sibling[node as usize];
-                if tree.parent[node as usize] == folder {
+                if tree.is_gone(node) {
+                    self.go_along(tree, node, folder, &mut round);
+                } else if tree.parent[node as usize] == folder {
                     // The record number is already forgotten, but nothing can ever appear in that folder again.
                     self.detach(tree, node, &mut round);
                     round.applied.moved.push(node);
                     round.review.push(node);
                     self.lost.insert(node, (DEAD, 0));
+                    round.left.push((node, folder));
                 }
             }
         }
@@ -191,6 +205,7 @@ impl Live {
             }
         }
         self.charge(tree, &mut round);
+        self.leave_behind(tree, &mut round);
         self.finish(tree, round)
     }
 
@@ -263,13 +278,25 @@ impl Live {
         for node in old {
             let renamed = if same(tree, node) { names.pop() } else { None };
             let Some((folder, sequence, name)) = renamed else {
+                if self.kept.is_some() {
+                    // As long as the file has other names, they take what it holds.
+                    let last = node == carrier && !same(tree, node);
+                    let numbers = if last { before } else { (0, 0, 0) };
+                    round.leaving.push(gone::Leaving::new(tree, node, record, numbers, false));
+                }
                 self.remove(tree, node, round);
                 continue;
             };
             if node != tree.root {
+                let moves = self.folder_of(tree, node) != (folder, sequence);
+                if moves && self.kept.is_some() {
+                    let n = node as usize;
+                    let numbers = (tree.size[n], tree.allocated[n], tree.files[n]);
+                    round.leaving.push(gone::Leaving::new(tree, node, record, numbers, true));
+                }
                 self.rename(tree, node, name);
                 round.applied.changed.push(node);
-                if self.folder_of(tree, node) != (folder, sequence) {
+                if moves {
                     self.detach(tree, node, round);
                     round.attach.push(Wanted { node, folder, sequence });
                 }

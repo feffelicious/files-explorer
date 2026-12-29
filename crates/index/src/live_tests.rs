@@ -2,8 +2,8 @@
 //! as a new one.
 
 use super::*;
-use crate::Totals;
 use crate::model::Model;
+use crate::{Gone, Totals};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Facts = (u32, u16, u32, u64, u64, u64, u32);
@@ -37,6 +37,10 @@ fn check(t: &Tree) {
             );
             continue;
         }
+        if t.is_gone(n) {
+            assert!(t.gone.contains_key(&n) && !t.is_dir(n) && t.first_child[n as usize] == NONE);
+            assert_eq!((t.size[n as usize], t.allocated[n as usize], t.files[n as usize]), (0, 0, 0));
+        }
         let mut inside = (0u64, 0u32);
         for c in t.children(n) {
             assert!(!std::mem::replace(&mut listed[c as usize], true), "listed twice");
@@ -50,6 +54,32 @@ fn check(t: &Tree) {
         assert_eq!(*listed, t.parent[n] != NONE, "in the list of its folder");
     }
     assert_eq!(t.dead as usize, t.record.iter().filter(|&&r| r == DEAD).count());
+    assert_eq!(t.gone.len(), t.record.iter().filter(|&&r| r == GONE).count());
+}
+
+/// What is gone must be in a folder that is there, and nothing else by that name.
+fn check_gone(t: &Tree, live: &Live) {
+    let Some(kept) = &live.kept else { return assert!(t.gone.is_empty()) };
+    let mut listed = 0;
+    for (&folder, names) in &kept.places {
+        assert!(t.is_dir(folder) && !names.is_empty());
+        // A folder can have lost its place, if the news of where it went is still to come.
+        let last = above(t, folder).last().unwrap();
+        assert!(last == t.root || live.lost.contains_key(&last));
+        let there: BTreeSet<_> =
+            t.children(folder).filter(|&n| !t.is_gone(n)).map(|n| gone::lower(t.name(n))).collect();
+        for (name, place) in names {
+            assert!(t.gone.contains_key(place) && t.parent[*place as usize] == folder);
+            assert!(gone::lower(t.name(*place)) == *name && !there.contains(name));
+            listed += 1;
+        }
+    }
+    assert_eq!(listed, t.gone.len());
+    for (record, place) in &kept.recycled {
+        assert!(t.gone[place].recycled && t.gone[place].record == *record);
+    }
+    assert_eq!(kept.recycled.len(), t.gone.values().filter(|g| g.recycled).count());
+    assert!(kept.left.values().all(|place| t.gone.contains_key(place)));
 }
 
 /// Whatever looks different must have been reported.
@@ -86,13 +116,20 @@ fn check_report(before: &[(Facts, u32, Vec<u8>)], t: &Tree, a: &Applied) {
     }
 }
 
-fn run(seed: u64, steps: usize) {
+fn run(seed: u64, steps: usize, keep: bool) {
     let mut model = Model::new(seed);
+    if keep {
+        let bin = model.create(ROOT_RECORD, "$Recycle.Bin", true, 0);
+        model.create(bin, "S-1-5-21", true, 0);
+    }
     for _ in 0..200 {
         model.step();
     }
     let mut tree = model.tree();
     let mut live = Live::new(&tree);
+    if keep {
+        live.keep_gone();
+    }
     // Changes from before the scan come again, as on a real drive.
     let mut position = model.end().saturating_sub(20);
     for step in 0..steps {
@@ -115,23 +152,28 @@ fn run(seed: u64, steps: usize) {
             assert!(names.iter().all(|&n| tree.record[n as usize] == record));
         }
         check_report(&before, &tree, &applied);
+        check_gone(&tree, &live);
         if position < model.end() {
             continue;
         }
+        let gone: usize = tree.gone.keys().map(|&n| tree.name(n).len()).sum();
+        let count = tree.gone.len();
+        let tree = tree.without_gone();
+        check(&tree);
         let fresh = model.tree();
         assert_eq!(contents(&tree), contents(&fresh), "seed {seed}, step {step}");
         assert_eq!(
             (&tree.totals, &tree.lost),
             (&Totals { stats: tree.totals.stats, ..fresh.totals }, &fresh.lost)
         );
-        assert_eq!(live.wasted, tree.names.len() - fresh.names.len());
+        assert_eq!(live.wasted + gone, tree.names.len() - fresh.names.len());
         assert_eq!(tree.len() - tree.dead as usize, fresh.len());
         // It must also be possible to go on from the tree alone.
         let again = Live::new(&tree);
         let used = |l: &Live| l.nodes.iter().rposition(|&n| n != NONE).map(|last| l.nodes[..=last].to_vec());
         assert!(used(&again) == used(&live), "seed {seed}, step {step}");
-        assert_eq!((again.wasted, again.misplaced), (live.wasted, 0));
-        assert_eq!(again.free.len(), live.free.len());
+        assert_eq!((again.wasted, again.misplaced), (live.wasted + gone, 0));
+        assert_eq!(again.free.len(), live.free.len() + count);
         let sorted = |all: &HashMap<u32, Vec<u32>>| -> BTreeMap<u32, BTreeSet<u32>> {
             all.iter().map(|(&r, n)| (r, n.iter().copied().collect())).collect()
         };
@@ -152,9 +194,202 @@ fn random_changes_give_the_same_as_a_new_scan() {
                     if seed >= seeds {
                         break;
                     }
-                    run(seed, 300);
+                    run(seed, 300, seed % 2 == 1);
                 }
             });
         }
     });
+}
+
+/// A drive with a few folders, and the tree that follows it.
+struct Drive {
+    model: Model,
+    tree: Tree,
+    live: Live,
+    position: usize,
+    folder: u32,
+    bin: u32,
+}
+
+const BIG: u64 = 50_000_000;
+
+impl Drive {
+    /// Has `Anna\\` with `film.mp4`, and `Anna\\trip` with ten large files.
+    fn new() -> Self {
+        let mut model = Model::new(1);
+        let bin = model.create(ROOT_RECORD, "$Recycle.Bin", true, 0);
+        let bin = model.create(bin, "S-1-5-21", true, 0);
+        let folder = model.create(ROOT_RECORD, "Anna", true, 0);
+        model.create(folder, "film.mp4", false, BIG);
+        let trip = model.create(folder, "trip", true, 0);
+        for i in 0..10 {
+            model.create(trip, &format!("{i}.jpg"), false, BIG);
+        }
+        let tree = model.tree();
+        let mut live = Live::new(&tree);
+        live.keep_gone();
+        Self { position: model.end(), model, tree, live, folder, bin }
+    }
+
+    /// Applies what has happened, so many records at a time.
+    fn follow(&mut self, at_once: usize) -> Applied {
+        let mut last = Applied::default();
+        while self.position < self.model.end() {
+            let end = (self.position + at_once).min(self.model.end());
+            let (records, now) = self.model.changes(self.position..end);
+            self.position = end;
+            last = self.live.apply(&mut self.tree, &records, &now);
+            check(&self.tree);
+            check_gone(&self.tree, &self.live);
+        }
+        last
+    }
+
+    fn at(&self, path: &str) -> Option<u32> {
+        path.split('/').try_fold(self.tree.root, |at, name| {
+            self.tree.children(at).find(|&n| self.tree.name(n) == name.as_bytes())
+        })
+    }
+
+    /// What is gone from this path, if something is.
+    fn gone(&self, path: &str) -> Option<Gone> {
+        self.tree.gone.get(&self.at(path)?).copied()
+    }
+
+    fn find(&self, folder: u32, name: &str) -> u32 {
+        self.model.find(folder, name).unwrap()
+    }
+
+    /// Of the files. The folders' own size changes all the time.
+    fn total(&self) -> u64 {
+        self.tree.size[self.tree.root as usize]
+    }
+}
+
+#[test]
+fn a_deleted_file_keeps_its_place() {
+    let mut d = Drive::new();
+    let (before, node) = (d.total(), d.at("Anna/film.mp4").unwrap());
+    d.model.delete(d.find(d.folder, "film.mp4"));
+    let applied = d.follow(1000);
+    let was = d.gone("Anna/film.mp4").unwrap();
+    assert_eq!((was.size, was.files, was.folder, was.recycled), (BIG, 1, false, false));
+    assert_eq!(d.total(), before - was.size);
+    assert_eq!(applied.replaced, [(node, d.at("Anna/film.mp4").unwrap())]);
+    // Another one with that name, as after saving, takes the place.
+    d.model.create(d.folder, "FILM.mp4", false, 5);
+    d.follow(1000);
+    assert!(d.tree.gone.is_empty() && d.at("Anna/film.mp4").is_none());
+    assert!(!d.tree.is_gone(d.at("Anna/FILM.mp4").unwrap()));
+    // And if both happens at once, nobody notices.
+    d.model.delete(d.find(d.folder, "FILM.mp4"));
+    d.model.create(d.folder, "FILM.mp4", false, 7);
+    d.follow(1000);
+    assert!(d.tree.gone.is_empty());
+}
+
+#[test]
+fn a_deleted_folder_takes_everything_along() {
+    // The news can come in any number of parts.
+    for at_once in [1, 2, 3, 7, 1000] {
+        for backwards in [false, true] {
+            let mut d = Drive::new();
+            let trip = d.find(d.folder, "trip");
+            let (size, files) = {
+                let n = d.at("Anna/trip").unwrap() as usize;
+                (d.tree.allocated[n], d.tree.files[n])
+            };
+            let mut all: Vec<u32> = (0..10).map(|i| d.find(trip, &format!("{i}.jpg"))).collect();
+            all.push(trip);
+            // Records are read as they are now, so a folder can be found gone before what was in it.
+            all.iter().for_each(|&r| d.model.delete(r));
+            if backwards {
+                d.position = d.model.end();
+                let gone = |r: u32| d.model.changes(0..d.model.end()).1.files.iter().all(|f| f.record != r);
+                assert!(all.iter().all(|&r| gone(r)));
+                all.reverse();
+                for part in all.chunks(at_once) {
+                    d.live.apply(&mut d.tree, part, &Batch::default());
+                    check(&d.tree);
+                    check_gone(&d.tree, &d.live);
+                }
+                // The folders above have other dates as well.
+                d.position = 0;
+            }
+            d.follow(at_once);
+            let was = d.gone("Anna/trip").unwrap();
+            assert_eq!((was.allocated, was.files, was.folder), (size, files, true), "{at_once} {backwards}");
+            assert_eq!(d.tree.gone.len(), 1);
+            assert_eq!(contents(&d.tree.without_gone()), contents(&d.model.tree()));
+        }
+    }
+}
+
+#[test]
+fn the_recycle_bin_is_told_apart() {
+    let mut d = Drive::new();
+    let trip = d.find(d.folder, "trip");
+    let (before, size) = (d.total(), 10 * BIG);
+    d.model.rename(trip, d.bin, "$RABCDE");
+    d.follow(1000);
+    let was = d.gone("Anna/trip").unwrap();
+    assert_eq!((was.size, was.files, was.folder, was.recycled), (size, 10, true, true));
+    assert_eq!(d.total(), before, "it still takes up space");
+    // Restored.
+    d.model.rename(trip, d.folder, "trip");
+    d.follow(1000);
+    assert!(d.tree.gone.is_empty() && d.at("Anna/trip/3.jpg").is_some());
+    // Or taken out to somewhere else.
+    d.model.rename(trip, d.bin, "$RABCDF");
+    d.follow(1000);
+    d.model.rename(trip, ROOT_RECORD, "elsewhere");
+    d.follow(1000);
+    assert!(d.tree.gone.is_empty() && d.at("elsewhere/3.jpg").is_some());
+    // The Recycle Bin is emptied. What is in there leaves nothing behind.
+    d.model.rename(trip, d.bin, "$RABCDG");
+    d.follow(1000);
+    for i in 0..10 {
+        d.model.delete(d.find(trip, &format!("{i}.jpg")));
+    }
+    d.model.delete(trip);
+    d.follow(3);
+    assert!(!d.gone("elsewhere").unwrap().recycled);
+    assert_eq!((d.tree.gone.len(), d.total()), (1, before - size));
+}
+
+#[test]
+fn small_files_that_come_and_go_leave_nothing() {
+    let mut d = Drive::new();
+    d.model.create(d.folder, "a.tmp", false, 5000);
+    d.model.create(d.folder, "download.iso", false, BIG);
+    d.follow(1000);
+    d.model.delete(d.find(d.folder, "a.tmp"));
+    d.model.delete(d.find(d.folder, "download.iso"));
+    d.follow(1000);
+    assert!(d.at("Anna/a.tmp").is_none() && d.gone("Anna/download.iso").is_some());
+    // Neither does what only moves.
+    d.model.rename(d.find(d.folder, "film.mp4"), ROOT_RECORD, "film.mp4");
+    d.follow(1000);
+    assert_eq!(d.tree.gone.len(), 1);
+}
+
+#[test]
+fn recycling_works_without_news() {
+    let mut d = Drive::new();
+    let film = d.find(d.folder, "film.mp4");
+    d.model.link(film, ROOT_RECORD, "same film.mp4");
+    d.follow(1000);
+    let before = d.total();
+    let nodes = [d.at("Anna/film.mp4").unwrap(), d.at("Anna/trip").unwrap()];
+    let size = 10 * BIG;
+    let applied = d.live.recycle(&mut d.tree, &nodes);
+    check(&d.tree);
+    check_gone(&d.tree, &d.live);
+    assert_eq!(applied.replaced.len(), 2);
+    assert!(d.gone("Anna/trip").is_some_and(|g| g.recycled && g.size == size));
+    // The other name has what the file holds, so nothing would be freed.
+    assert_eq!(d.gone("Anna/film.mp4").unwrap().allocated, 0);
+    let other = d.at("same film.mp4").unwrap() as usize;
+    assert_eq!((d.tree.size[other], d.tree.files[other]), (BIG, 1));
+    assert_eq!(d.total(), before - size);
 }

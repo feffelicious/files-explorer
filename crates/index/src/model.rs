@@ -198,6 +198,12 @@ impl Model {
         self.put(record, folder);
     }
 
+    /// Gives a file another name.
+    pub fn link(&mut self, record: u32, folder: u32, name: &str) {
+        self.records[record as usize].names.push((folder, name.to_owned()));
+        self.changed(record);
+    }
+
     fn fill(&mut self, record: u32, parent: u32, name: String, dir: bool, size: u64) {
         let r = &mut self.records[record as usize];
         *r = Record {

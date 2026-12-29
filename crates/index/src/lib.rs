@@ -8,11 +8,15 @@ pub mod model;
 pub mod store;
 
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, Stats};
+use std::collections::HashMap;
 
 pub use live::{Applied, DEAD, Live};
 
 /// "No node", "no parent", "no child" and so on.
 pub const NONE: u32 = u32::MAX;
+
+/// Record number of nodes for something that is gone. See [`Tree::gone`].
+pub const GONE: u32 = NONE - 2;
 
 /// Name of the made-up folder that holds the file system's own files.
 pub const SYSTEM_GROUP: &str = "File system";
@@ -44,9 +48,25 @@ pub struct Tree {
     pub unreadable: Vec<u32>,
     /// Nodes whose folder is not there, in ascending order.
     pub lost: Vec<Lost>,
+    /// What nodes were that only keep the place of something that is gone.
+    pub gone: HashMap<u32, Gone>,
     /// How many nodes stand for nothing, because what they were is gone.
     pub dead: u32,
     pub totals: Totals,
+}
+
+/// Something that was there until not long ago.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gone {
+    record: u32,
+    /// Length of the file, or of all files in the folder.
+    pub size: u64,
+    /// What it took up on disk, with everything inside.
+    pub allocated: u64,
+    pub files: u32,
+    pub folder: bool,
+    /// It is in the Recycle Bin, so it still takes up space.
+    pub recycled: bool,
 }
 
 /// A file or folder without a place.
@@ -161,6 +181,11 @@ impl Tree {
         self.record[node as usize] == NONE
     }
 
+    /// Whether it only keeps the place of something that is gone.
+    pub fn is_gone(&self, node: u32) -> bool {
+        self.record[node as usize] == GONE
+    }
+
     /// Whether the file's contents are in the cloud and not on this disk.
     pub fn is_online_only(&self, node: u32) -> bool {
         self.attributes[node as usize] & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0
@@ -168,7 +193,7 @@ impl Tree {
 
     /// Whether another name of the same file carries its size.
     pub fn is_extra_link(&self, node: u32) -> bool {
-        !self.is_dir(node) && self.files[node as usize] == 0
+        !self.is_dir(node) && self.files[node as usize] == 0 && !self.is_gone(node)
     }
 
     pub fn children(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
