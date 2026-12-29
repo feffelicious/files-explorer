@@ -8,7 +8,7 @@ mod report;
 use fx_volume::Source;
 use fx_volume::mft::{Mft, Options};
 use fx_volume::walk::threads_for;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const HELP: &str = "\
@@ -89,6 +89,15 @@ impl Args {
     }
 }
 
+fn is_drive(target: &str) -> bool {
+    matches!(target.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
+}
+
+/// `C:` alone would mean the current folder on that drive.
+fn whole_drive(target: &str) -> PathBuf {
+    if is_drive(target) { format!("{target}\\").into() } else { target.into() }
+}
+
 pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(4, usize::from)
 }
@@ -133,7 +142,7 @@ fn run() -> Result<()> {
         ["time"] => external::time_command(&args.command, args.runs.unwrap_or(5))?,
         ["gen", file] => generate::image(file.as_ref(), args.files.unwrap_or(1_000_000))?,
         ["walk", folder] => {
-            let folder = Path::new(folder);
+            let folder = &whole_drive(folder);
             let threads = args.threads.unwrap_or_else(|| threads_for(folder));
             let (run, tree) = measure::walk(folder, threads)?;
             let root = tree.root as usize;
@@ -144,8 +153,8 @@ fn run() -> Result<()> {
                 run.total_ms,
                 tree.allocated[root] as f64 / 1e9
             );
-            if run.asked > 0 {
-                println!("{} files had to be asked about one by one", run.asked);
+            if let Some(text) = run.asked() {
+                println!("{text}");
             }
             if !tree.unreadable.is_empty() {
                 println!("{} folders could not be read", tree.unreadable.len());
@@ -158,7 +167,7 @@ fn run() -> Result<()> {
                 external::print(&external::against_wiztree(Path::new(wiztree), &target, &own, false, runs)?);
             }
         }
-        ["list", target] if Path::new(target).is_dir() => {
+        ["list", target] if Path::new(target).is_dir() && !is_drive(target) => {
             let folder = Path::new(target);
             measure::print(&measure::walk(folder, args.threads.unwrap_or_else(|| threads_for(folder)))?.1)?;
         }

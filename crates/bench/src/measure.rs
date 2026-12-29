@@ -43,6 +43,8 @@ pub struct Run {
     pub reread: u64,
     /// Files that a walk had to ask about one by one.
     pub asked: u64,
+    /// Time that took, summed over threads. Also part of `read_thread_ms`.
+    pub ask_thread_ms: f64,
 }
 
 impl Run {
@@ -55,7 +57,8 @@ impl Run {
             read_thread_ms: ms(scan.reading),
             parse_thread_ms: ms(scan.parsing),
             reread: scan.reread,
-            asked: scan.asked,
+            asked: scan.asked.files,
+            ask_thread_ms: ms(scan.asked.time),
         }
     }
 }
@@ -90,6 +93,17 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<(Run, Tree)> {
     let start = Instant::now();
     let scan = fx_volume::walk::walk(root, threads)?;
     Ok(finish(start, Duration::ZERO, scan))
+}
+
+impl Run {
+    /// Says what asking about single files cost, if there was any.
+    pub fn asked(&self) -> Option<String> {
+        let share = 100.0 * self.ask_thread_ms / self.read_thread_ms.max(f64::MIN_POSITIVE);
+        let files = self.asked;
+        (files > 0).then(|| {
+            format!("{files} files compressed by Windows had to be asked about one by one: {share:.0}% of the time")
+        })
+    }
 }
 
 /// How far a walk (b) agrees with an MFT scan (a), name by name.

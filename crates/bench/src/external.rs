@@ -103,6 +103,8 @@ pub fn print(all: &[External]) {
 }
 
 fn wiztree_args(c: &mut Command, target: &str, export: &Path, admin: bool) {
+    // A backslash just before a quote is easily taken as part of it.
+    let target = target.trim_end_matches('\\');
     let args = [
         format!("\"{target}\""),
         format!("/export=\"{}\"", export.display()),

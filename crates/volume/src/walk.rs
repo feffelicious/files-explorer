@@ -5,7 +5,7 @@
 //! The output has the same form as an MFT scan's, with the starting folder in
 //! the place of the volume's root.
 
-use crate::mft::Scan;
+use crate::mft::{Asked, Scan};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FIRST_USER_RECORD, FileEntry, ROOT_RECORD};
 use std::collections::HashMap;
 use std::io;
@@ -189,13 +189,14 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
     let mut own = Vec::new();
     // Not being able to read the starting folder is an error, unlike for any other.
     let mut lister = Lister::new(&volume);
-    let mut asked = 0;
+    let mut asked = Asked::default();
     let job = Job { path: root, record: ROOT_RECORD };
     list(&mut lister, &job, &numbers, &mut first, &mut own, &mut asked)??;
     queue.jobs.lock().unwrap().0 = own;
 
     let error = Mutex::new(None);
-    let (reading, asked) = (AtomicU64::new(0), AtomicU64::new(asked));
+    let reading = AtomicU64::new(0);
+    let asked = Mutex::new(asked);
     let done = Mutex::new(vec![first]);
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -204,7 +205,7 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
                 let mut batch = Batch::default();
                 let mut own: Vec<Job> = Vec::new();
                 let mut spent = Duration::ZERO;
-                let mut asked_here = 0;
+                let mut asked_here = Asked::default();
                 while let Some(job) = own.pop().or_else(|| queue.take(threads)) {
                     let t = Instant::now();
                     match list(&mut lister, &job, &numbers, &mut batch, &mut own, &mut asked_here) {
@@ -228,7 +229,9 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
                 }
                 done.lock().unwrap().push(batch);
                 reading.fetch_add(spent.as_nanos() as u64, Relaxed);
-                asked.fetch_add(asked_here, Relaxed);
+                let mut asked = asked.lock().unwrap();
+                asked.files += asked_here.files;
+                asked.time += asked_here.time;
             });
         }
     });
@@ -239,7 +242,7 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
         batches: done.into_inner().unwrap(),
         elapsed: start.elapsed(),
         reading: Duration::from_nanos(reading.into_inner()),
-        asked: asked.into_inner(),
+        asked: asked.into_inner().unwrap(),
         ..Scan::default()
     })
 }
@@ -252,7 +255,7 @@ fn list(
     numbers: &Numbers,
     out: &mut Batch,
     todo: &mut Vec<Job>,
-    asked: &mut u64,
+    asked: &mut Asked,
 ) -> io::Result<io::Result<()>> {
     let mut problem = None;
     let result = lister.list(&job.path, &mut |e| {
@@ -274,8 +277,11 @@ fn list(
         if new {
             out.stats.seen += 1;
             let allocated = e.allocated.unwrap_or_else(|| {
-                *asked += 1;
-                size_on_disk(&child(&job.path, e.name))
+                let start = Instant::now();
+                let bytes = size_on_disk(&child(&job.path, e.name));
+                asked.files += 1;
+                asked.time += start.elapsed();
+                bytes
             });
             out.files.push(FileEntry {
                 record,
@@ -561,7 +567,7 @@ mod tests {
             (1..1 << 20).contains(&found.allocated),
             "{} bytes, asked {}: {text}",
             found.allocated,
-            scan.asked
+            scan.asked.files
         );
     }
 

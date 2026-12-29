@@ -202,6 +202,7 @@ Used without admin rights, for folders, and for every file system other than NTF
 - Worker threads list directories with large buffers, using calls that return size, allocated size and file ID together, so no file has to be opened.
 - On NTFS the file ID holds the MFT record number. The walk therefore produces the same kind of records as an MFT scan and goes through the same code from there on, and hard links are recognised in both.
 - Parallelism depends on the device: high for SSDs, one or two threads for hard disks, limited for network shares.
+- Files that Windows itself has compressed ("compact") are listed as taking no space, so each of them is asked about separately. On an installation compressed as a whole that takes longer than the rest of the walk. If real PCs turn out to have many, the sizes of these files can follow after the overview is shown.
 - Junctions, symbolic links and mount points are listed but not followed, so nothing is counted twice and loops cannot occur.
 - Folders that cannot be read are marked, and counted in the status bar.
 - ReFS, including Dev Drive, always uses the walk. It has no MFT, `FSCTL_QUERY_FILE_LAYOUT` does not support it, and journal records carry no file sizes.
@@ -240,7 +241,7 @@ The main number is **size on disk**, because that is what deleting frees. File s
 
 - **C1** The status bar compares the sum with what Windows reports as used, and shows the difference as "not accounted for". The gap is never hidden.
 - **C2** For an MFT scan of an idle volume, that difference must be below 0.5%.
-- **C3** Walk results can be less exact than MFT results. Windows does not always keep folder-listing sizes current for hard-linked files. The UI marks walk results as "estimated".
+- **C3** Walk results can be less exact than MFT results. Windows does not always keep folder-listing sizes current for hard-linked files. The UI marks walk results as "estimated". Measured on a Windows Server drive with 1.2 million files: 0.3 GB too much and 0.02 GB too little, of 131 GB.
 
 ### 6.6 Index
 
@@ -301,7 +302,7 @@ M0 comes first because it tests the two assumptions the rest depends on: that we
 
 **Status.** M0's prototype half is done: egui is accepted, and on the reference machine (1.9M files, 4K at 240 Hz) 99% of frames came within 6.3 ms when zooming and 4.9 ms when scrolling and pointing. Resizing took 19.9 ms, over P8's 16.7. Its work per frame has since been cut to about a third, which is still to be confirmed on that machine. The benchmark results from there are still missing.
 
-M1 is under way. Working: MFT scan, directory walk, index, and all size rules of section 6.5, checked against ntfs-3g on real images. On a 4-core cloud machine with 3 million files, building the tree now takes about 175 ms instead of 300, and the totals by type and age 140 ms instead of 385. Memory (P10): the finished index needs 76 bytes per file, names included. During a scan of 3 million files the peak is 484 MB, which is above the 450 MB that P10 allows. Still open: P1 and P6 against WizTree, P2 and P3 on the reference machine, and the peak memory.
+M1 is under way. Working: MFT scan, directory walk, index, and all size rules of section 6.5, checked against ntfs-3g on real images. On a 4-core cloud machine with 3 million files, building the tree now takes about 175 ms instead of 300, and the totals by type and age 140 ms instead of 385. Memory (P10) is met on a Windows Server drive with 1.2 million files: 79 bytes per name in the finished index, and at most about 200 MB in use during the scan, where P10 allows about 270. The scan accounts for all space in use there (C2). Still open, and only measurable on the reference machine: P1 and P6 against WizTree, P2, and P3 as far as its 1.9 million files show it.
 
 ## 9. Risks
 

@@ -55,15 +55,22 @@ impl Options {
     }
 }
 
+/// Files that a walk had to ask about one by one, because their folder's
+/// listing does not tell their size on disk.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Asked {
+    pub files: u64,
+    /// Summed over all threads, and also part of the time spent reading.
+    pub time: Duration,
+}
+
 #[derive(Debug, Default)]
 pub struct Scan {
     pub batches: Vec<Batch>,
     pub bytes_read: u64,
     /// Records caught mid-write that a second look got right.
     pub reread: u64,
-    /// Files that a walk had to ask about one by one, because their folder's
-    /// listing does not tell their size on disk.
-    pub asked: u64,
+    pub asked: Asked,
     pub elapsed: Duration,
     /// Summed over all reader threads.
     pub reading: Duration,
