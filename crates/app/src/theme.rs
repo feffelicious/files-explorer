@@ -181,7 +181,8 @@ pub fn apply(ctx: &egui::Context) {
                 (&mut w.active, mix(p.window, p.text, 0.04)),
                 (&mut w.open, mix(p.window, p.text, 0.08)),
             ] {
-                state.bg_fill = fill;
+                // Checkboxes and handles are small, so they need more contrast than buttons.
+                state.bg_fill = mix(fill, p.text, 0.16);
                 state.weak_bg_fill = fill;
                 state.bg_stroke = Stroke::NONE;
                 state.fg_stroke = Stroke::new(1.0, p.text);

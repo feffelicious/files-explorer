@@ -9,13 +9,16 @@ mod gpu;
 mod kinds;
 mod layout;
 mod measure;
+mod query;
 mod scan;
+mod search;
 mod start;
 mod summary;
 mod synthetic;
 mod theme;
 mod tree;
 mod treemap;
+mod views;
 mod window;
 
 use disk::{Disk, count_text, size_text};
@@ -25,7 +28,8 @@ use scan::{Access, Event, Found, How, Job, Target, Why};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use views::Pane;
 use window::{Action, ColorBy, View, Window, outwards};
 
 const NAME: &str = "Files Explorer";
@@ -61,6 +65,9 @@ struct App {
     report: Option<measure::Report>,
     test: bool,
     frame_times: bool,
+    started: Instant,
+    /// Milliseconds until the first picture was on screen.
+    launch: Option<f32>,
     gpu: String,
 }
 
@@ -75,7 +82,7 @@ enum Wish {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, arguments: Arguments) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, arguments: Arguments, started: Instant) -> Self {
         theme::apply(&cc.egui_ctx);
         if let Some(theme) = arguments.theme {
             cc.egui_ctx.set_theme(theme);
@@ -100,6 +107,8 @@ impl App {
             report: None,
             test: arguments.test,
             frame_times: false,
+            started,
+            launch: None,
             gpu,
         };
         if let Some(target) = arguments.open {
@@ -203,15 +212,11 @@ impl App {
         }
     }
 
-    fn setting(&self, ctx: &egui::Context) -> String {
-        let size = ctx.content_rect().size() * ctx.pixels_per_point();
-        let items = self.window().map_or(0, |w| w.disk.tree.len() as u64);
-        format!("{}, {} x {} pixels, {} files and folders", self.gpu, size.x, size.y, count_text(items))
-    }
-
     fn top(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            let total = ui.available_width();
+            let search = (total * 0.3).clamp(220.0, 420.0);
             if self.showing.is_some() {
                 let text = RichText::new("Drives").font(theme::regular(14.0));
                 if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() {
@@ -219,7 +224,8 @@ impl App {
                     self.drives.refresh();
                 }
                 if let Some(w) = self.window_mut() {
-                    w.breadcrumbs(ui);
+                    // The rest is for the buttons on the right.
+                    w.breadcrumbs(ui, total - search - 330.0);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -233,6 +239,11 @@ impl App {
                 }
                 if let Some(m) = &self.measure {
                     ui.label(format!("{}, please wait", m.progress()));
+                } else if let Some(w) = self.window_mut() {
+                    let chosen = w.search.menu(ui);
+                    if let Some(text) = w.search.ui(ui, search).or(chosen) {
+                        w.search_for(text, ui.ctx());
+                    }
                 }
             });
         });
@@ -359,7 +370,14 @@ impl App {
                 }
                 return;
             };
-            ui.label(text(format!("{} files and folders", count_text(w.disk.tree.len() as u64))));
+            let root = w.disk.tree.root;
+            if w.disk.is_filtered() {
+                let [found, all] = [&*w.disk, w.whole()].map(|d| count_text(d.files(root).into()));
+                let bytes = size_text(w.disk.bytes(root));
+                ui.label(text(format!("{found} of {all} files match, {bytes}")));
+            } else {
+                ui.label(text(format!("{} files and folders", count_text(w.disk.tree.len() as u64))));
+            }
             if w.how == How::MadeUp {
                 ui.label(text("Made-up drive, for trying out the design".into()));
             } else if w.complete {
@@ -410,6 +428,7 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.label(RichText::new("At 60 Hz the target is 99% within 16.7 ms.").weak());
+                ui.label(report.others());
                 ui.add_space(8.0);
                 if ui.button("Copy results").clicked() {
                     ctx.copy_text(report.text());
@@ -558,7 +577,12 @@ fn unreadable(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        // The second time this is called, the first picture has been shown.
+        if ui.ctx().cumulative_frame_nr() > 0 && self.launch.is_none() {
+            self.launch = Some(self.started.elapsed().as_secs_f32() * 1000.0);
+        }
         self.receive();
+        self.windows.iter_mut().for_each(Window::update);
         let work = frame.info().cpu_usage;
         let ctx = ui.ctx().clone();
         self.arrivals(&ctx);
@@ -573,7 +597,9 @@ impl eframe::App for App {
             match m.step(work.unwrap_or(0.0), &w.disk, w.view.location, w.tree.row_count()) {
                 Some(d) => drive = d,
                 None => {
-                    let report = self.measure.take().expect("checked").report(self.setting(&ctx));
+                    let launch = self.launch.unwrap_or_default();
+                    let report = m.report(w.whole(), setting(&self.gpu, &w.disk, &ctx), launch);
+                    self.measure = None;
                     if self.test {
                         let _ = std::fs::write("files-explorer-test.txt", report.text());
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -640,6 +666,21 @@ fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
     Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
         action = w.summary.ui(ui, &w.disk, &mut w.view).or(action.take());
     });
+    Panel::top("panes").exact_size(36.0).frame(bare.inner_margin(Margin::symmetric(8, 0))).show(ui, |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (pane, label) in
+                [(Pane::Map, "Map"), (Pane::Files, "Largest files"), (Pane::Types, "File types")]
+            {
+                let on = w.pane == pane;
+                let font = if on { theme::strong(13.0) } else { theme::regular(13.0) };
+                let button = egui::Button::selectable(on, RichText::new(label).font(font));
+                if ui.add(button.corner_radius(4.0)).clicked() {
+                    w.pane = pane;
+                }
+            }
+        });
+    });
     CentralPanel::default().frame(Frame::new().fill(palette.ground)).show(ui, |ui| {
         let mut area = ui.available_rect_before_wrap();
         if let Some(width) = drive.width {
@@ -648,10 +689,26 @@ fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
         let pointer =
             drive.pointer.map(|(x, y)| pos2(area.left() + area.width() * x, area.top() + area.height() * y));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
-        action = w.treemap.ui(&mut ui, &w.disk, &w.view, pointer).or(action.take());
+        if w.disk.is_filtered() && !w.disk.is_shown(w.view.location) {
+            action = nothing(&mut ui, w).or(action.take());
+        } else if w.pane == Pane::Map {
+            action = w.treemap.ui(&mut ui, &w.disk, &w.view, pointer).or(action.take());
+        } else {
+            match w.lists.ui(&mut ui, &w.disk, &w.view, w.pane) {
+                Some(views::Wish::Do(wanted)) => action = Some(wanted),
+                Some(views::Wish::Find(extension)) => {
+                    let text = query::with(w.search.text(), "ext", Some(&extension));
+                    w.search_for(text, ui.ctx());
+                    w.pane = Pane::Map;
+                }
+                None => {}
+            }
+        }
     });
-    let out =
-        ui.input(|i| i.key_pressed(Key::Backspace) || i.pointer.button_pressed(egui::PointerButton::Extra1));
+    let typing = ui.ctx().text_edit_focused();
+    let out = ui.input(|i| {
+        i.key_pressed(Key::Backspace) && !typing || i.pointer.button_pressed(egui::PointerButton::Extra1)
+    });
     if out {
         action = Some(Action::Out);
     }
@@ -662,9 +719,35 @@ fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
     }
 }
 
+fn setting(gpu: &str, disk: &Disk, ctx: &egui::Context) -> String {
+    let size = ctx.content_rect().size() * ctx.pixels_per_point();
+    let items = count_text(disk.tree.len() as u64);
+    format!("{gpu}, {} x {} pixels, {items} files and folders", size.x, size.y)
+}
+
+/// The search finds nothing here, but perhaps elsewhere.
+fn nothing(ui: &mut Ui, w: &mut Window) -> Option<Action> {
+    let root = w.disk.tree.root;
+    let elsewhere = w.view.location != root && w.disk.is_shown(root);
+    let mut action = None;
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.35);
+        let text = format!("Nothing in {} matches", w.disk.name(w.view.location));
+        ui.label(RichText::new(text).font(theme::strong(16.0)));
+        ui.add_space(8.0);
+        if elsewhere && ui.button(format!("Look in all of {}", w.disk.name(root))).clicked() {
+            action = Some(Action::Go(root));
+        }
+        if ui.button("Clear the search").clicked() {
+            w.search_for(String::new(), ui.ctx());
+        }
+    });
+    action
+}
+
 /// Enough open folders to have tens of thousands of rows to scroll through.
 fn scroll_test_folders(disk: &Disk) -> Vec<u32> {
-    let big = |&n: &u32| disk.tree.files[n as usize] > 200;
+    let big = |&n: &u32| disk.files(n) > 200;
     let mut folders = disk.tree.folders_from_root();
     folders.truncate(20_000);
     folders.retain(big);
@@ -713,6 +796,7 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
 }
 
 fn main() -> eframe::Result {
+    let started = Instant::now();
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -738,5 +822,9 @@ fn main() -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("files-explorer", options, Box::new(move |cc| Ok(Box::new(App::new(cc, arguments)))))
+    eframe::run_native(
+        "files-explorer",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, arguments, started)))),
+    )
 }

@@ -111,27 +111,6 @@ pub(crate) fn describe_volume(letter: char) -> io::Result<crate::drives::Volume>
     Ok(crate::drives::Volume { label: text(&label), file_system: text(&file_system), capacity, free })
 }
 
-/// Starts this program again with administrator rights. Windows asks the user first.
-pub fn run_as_admin(arguments: &str) -> io::Result<()> {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let program = wide(std::env::current_exe()?.as_os_str());
-    let (verb, arguments) = (wide("runas".as_ref()), wide(arguments.as_ref()));
-    // SAFETY: all strings end in a zero and outlive the call.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            program.as_ptr(),
-            arguments.as_ptr(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // Documented: values above 32 mean success.
-    if result as isize > 32 { Ok(()) } else { Err(io::Error::last_os_error()) }
-}
-
 /// With the zero at the end that Windows expects.
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain([0]).collect()

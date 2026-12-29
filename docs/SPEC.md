@@ -132,12 +132,13 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U10** Nested squarified layout with folder headers, so the hierarchy can be read without hovering. Header text is larger for larger folders, as on a map. Folders that hold nothing but one other folder share its header (`Users › Anna`).
 - **U11** Double-click zooms in with a short animation. Breadcrumbs, Backspace and the mouse back button go out again. The mouse wheel goes one level in or out.
 - **U12** Items too small to draw are merged into one marked "smaller items" block with its total. Nothing disappears silently.
-- **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. On the first real drive, half the space ended up grey, because games use their own file extensions, so M2 should also go by where a file lies (`steamapps\common`, for example). Clicking a type or age in the summary fades everything else.
+- **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. On the first real drive, half the space ended up grey, because games use their own file extensions, so for file types that are not known, the folder decides: `steamapps` and other game libraries, `Program Files` and `Windows`, and folders such as `node_modules`. Clicking a type or age in the summary fades everything else.
 - **U14** Live updates change sizes in place but keep the arrangement. A new arrangement is computed only on navigation, on request, or when sizes have drifted enough to mislead (starting point: 10% of the visible area). Blocks must not jump around while someone is reading them.
 
 ### 5.4 Search and filters
 
 - **U15** One box that takes plain text plus `ext:`, `type:`, `size:`, `modified:` and `path:`, for example `type:video size:>1GB modified:<2025-01-01`. Common filters are also clickable.
+  Plain text looks in the names of files and of the folders they are in, `*` and `?` stand for other characters, quotation marks allow spaces, and `-` in front excludes. Everything has to match. The README has the full list.
 - **U16** A filter applies to every pane, and sizes and totals are recalculated for the matches.
 
 ### 5.5 File actions
@@ -165,7 +166,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 │ App (normal rights)      │ ───────────────────────► │ Helper (administrator)   │
 │ UI, index, search,       │                          │ reads MFT and journal    │
 │ stored index, actions    │ ◄─────────────────────── │                          │
-└──────────────────────────┘  shared memory: records  └──────────────────────────┘
+└──────────────────────────┘  another pipe: results   └──────────────────────────┘
 ```
 
 The app itself runs **without** administrator rights. The same `.exe` starts a second copy of itself as an elevated helper when an MFT scan is needed. Reasons:
@@ -178,8 +179,12 @@ Rules for the helper:
 
 - **S1** Exactly four commands: scan volume, follow journal from position, enable journal, stop. It opens volumes for reading only and never deletes, opens or runs files. The one thing it can change is enabling a journal, and only after the user has agreed.
 - **S2** Raw MFT records never leave the helper, because small files keep their *contents* inside the record. Only names, sizes, dates, attributes and IDs are passed on.
-- **S3** The pipe has a random name, is restricted to the user who started the app, and the helper checks the connecting process. It exits when the app does.
+- **S3** The pipes have random names and are restricted to the user who started the app. Each side checks that the other is the process it expects, and that both run the same program file. The helper exits when the app does.
 - **S4** It treats everything read from disk as hostile. A crafted USB stick must not be able to crash or take over an elevated process. The parser contains no `unsafe` code and is fuzzed.
+
+Results go through a second pipe and not through shared memory: passing on 1.4 million files and folders takes about 50 ms, partly while still reading, so there is little to gain from the extra care that shared memory with a privileged process needs.
+
+One known limit: if a *different* account approves the administrator prompt, the check of the program file may fail. The app then reads folder by folder.
 
 ### 6.2 MFT scan
 
@@ -257,15 +262,16 @@ The main number is **size on disk**, because that is what deleting frees. File s
 - Screen reader support comes through AccessKit, which egui includes.
 - egui does not look like a native Windows app, and tidy typography takes work. The prototype (`crates/app`) was tried on the reference machine and egui was accepted.
 - Measured in the prototype with 3 million files on a 4-core cloud machine without a graphics card: arranging a 3000 × 2000 pixel treemap takes 2 to 8 ms, and an idle window uses no CPU. Smoothness on real hardware (P8) is still to be measured.
+- A search makes a second set of totals that shares names and structure with the full one, so every pane follows it without knowing about searches. It runs in the background and stops when the next letter is typed. On the same cloud machine it takes 10 to 45 ms per million files.
 
 ### 6.8 Code layout
 
 ```
 crates/ntfs     MFT record parser. No unsafe, no Windows calls, testable on any OS
 crates/volume   Volume reading, change journal, directory walk (Windows)
-crates/index    Tree, totals, search, filters, stored index
+crates/index    Tree, totals, stored index
 crates/ipc      Messages between app and helper
-crates/app      UI, file actions, and helper mode. Builds the single .exe
+crates/app      UI, search, filters, file actions, and helper mode. Builds the single .exe
 crates/bench    Command-line scanner and benchmark runner
 ```
 
@@ -303,6 +309,8 @@ M0 comes first because it tests the two assumptions the rest depends on: that we
 **Status.** M0's prototype half is done: egui is accepted, and on the reference machine (1.9M files, 4K at 240 Hz) 99% of frames came within 6.3 ms when zooming and 4.9 ms when scrolling and pointing. Resizing took 19.9 ms, over P8's 16.7. Its work per frame has since been cut to about a third, which is still to be confirmed on that machine. The benchmark results from there are still missing.
 
 M1 is under way. Working: MFT scan, directory walk, index, and all size rules of section 6.5, checked against ntfs-3g on real images. On a 4-core cloud machine with 3 million files, building the tree now takes about 175 ms instead of 300, and the totals by type and age 140 ms instead of 385. Memory (P10) is met on a Windows Server drive with 1.2 million files: 79 bytes per name in the finished index, and at most about 200 MB in use during the scan, where P10 allows about 270. The scan accounts for all space in use there (C2). Still open, and only measurable on the reference machine: P1 and P6 against WizTree, P2, and P3 as far as its 1.9 million files show it.
+
+M2 is nearly complete. Working: start page, helper, scans in the background with partial results for walks, treemap, tree with sortable columns, largest files, file types, search and filters. On the 4-core cloud machine P9 is met (at most 45 ms for 1 million files), and the window has its first content after about 90 ms (P11). Both are now part of the smoothness test, to be confirmed on the reference machine together with P8.
 
 ## 9. Risks
 

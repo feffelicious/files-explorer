@@ -11,6 +11,7 @@ use std::collections::BinaryHeap;
 const LISTED: usize = 6;
 
 pub struct Summary {
+    disk: u64,
     location: u32,
     /// The location's own children, largest first.
     branches: Vec<u32>,
@@ -21,15 +22,15 @@ pub struct Summary {
 impl Summary {
     pub fn new(disk: &Disk, location: u32) -> Self {
         let inside = crate::layout::follow(disk, location);
-        let mut branches: Vec<u32> = disk.tree.children(inside).collect();
+        let mut branches: Vec<u32> = disk.children(inside).collect();
         branches.sort_unstable_by_key(|&n| (std::cmp::Reverse(disk.bytes(n)), n));
         let folders = branches.iter().filter(|&&n| disk.is_folder(n) && disk.bytes(n) > 0).take(LISTED);
         let folders = folders.map(|&n| pass_through(disk, n)).collect();
-        Self { location, folders, files: largest_files(disk, location, LISTED), branches }
+        Self { disk: disk.id, location, folders, files: largest_files(disk, location, LISTED), branches }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &mut View) -> Option<Action> {
-        if self.location != view.location {
+        if self.location != view.location || self.disk != disk.id {
             *self = Self::new(disk, view.location);
         }
         let palette = theme::palette(ui.visuals().dark_mode);
@@ -61,10 +62,12 @@ impl Summary {
         let g = clipped(ui.painter(), &name, theme::strong(20.0), palette.text, width);
         ui.label(g);
         ui.add_space(4.0);
-        let files = count_text(disk.tree.files[self.location as usize].into());
+        let files = count_text(disk.files(self.location).into());
         let quiet = |ui: &mut Ui, text: String| ui.label(egui::RichText::new(text).color(palette.quiet));
-        quiet(ui, format!("{} in {files} files", size_text(here)));
+        let which = if disk.is_filtered() { "matching files" } else { "files" };
+        quiet(ui, format!("{} in {files} {which}", size_text(here)));
         let Some((capacity, used)) = disk.capacity else { return };
+        let whole_drive = whole_drive && !disk.is_filtered();
         ui.add_space(12.0);
         // The whole drive, with the part you are looking at picked out.
         let (rect, _) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
@@ -88,6 +91,11 @@ impl Summary {
                 format!("{} of the drive, {} free", percent(here, capacity), size_text(free))
             },
         );
+        let bin = |&n: &u32| disk.tree.name(n).eq_ignore_ascii_case(b"$Recycle.Bin");
+        let bin = disk.children(disk.tree.root).find(bin).map_or(0, |n| disk.bytes(n));
+        if whole_drive && bin > 0 {
+            quiet(ui, format!("{} in the Recycle Bin", size_text(bin)));
+        }
     }
 
     /// Doubles as the key to the treemap's colours. Click a row to pick it out.
@@ -254,7 +262,7 @@ fn entry(
 fn pass_through(disk: &Disk, mut folder: u32) -> u32 {
     let least = 0.9 * disk.bytes(folder) as f64;
     loop {
-        let big = disk.tree.children(folder).filter(|&c| disk.is_folder(c)).max_by_key(|&c| disk.bytes(c));
+        let big = disk.children(folder).filter(|&c| disk.is_folder(c)).max_by_key(|&c| disk.bytes(c));
         match big {
             Some(c) if disk.bytes(c) as f64 >= least => folder = c,
             _ => return folder,
@@ -263,7 +271,7 @@ fn pass_through(disk: &Disk, mut folder: u32) -> u32 {
 }
 
 /// Goes straight down to the largest files, as every folder knows how large its largest one is.
-fn largest_files(disk: &Disk, folder: u32, count: usize) -> Vec<u32> {
+pub fn largest_files(disk: &Disk, folder: u32, count: usize) -> Vec<u32> {
     let mut todo = BinaryHeap::from([(disk.largest_file(folder), folder)]);
     let mut out = Vec::new();
     while let Some((bytes, node)) = todo.pop() {
@@ -271,7 +279,7 @@ fn largest_files(disk: &Disk, folder: u32, count: usize) -> Vec<u32> {
             break;
         }
         if disk.is_folder(node) {
-            todo.extend(disk.tree.children(node).map(|c| (disk.largest_file(c), c)));
+            todo.extend(disk.children(node).map(|c| (disk.largest_file(c), c)));
         } else {
             out.push(node);
         }
@@ -291,7 +299,7 @@ mod tests {
             let mut all: Vec<u64> = Vec::new();
             let mut todo = vec![folder];
             while let Some(n) = todo.pop() {
-                for c in disk.tree.children(n) {
+                for c in disk.children(n) {
                     if disk.is_folder(c) { todo.push(c) } else { all.push(disk.bytes(c)) }
                 }
             }

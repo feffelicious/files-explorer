@@ -20,6 +20,8 @@ pub struct Treemap {
     current: Option<Scene>,
     zoom: Option<Zoom>,
     contents: Contents,
+    /// Which disk all this is about.
+    disk: u64,
     wheel: f32,
     /// How long the last layout took.
     pub layout_time: Duration,
@@ -134,6 +136,9 @@ impl Treemap {
 
     fn update(&mut self, disk: &Disk, location: u32, area: egui::Rect, scale: f32, look: Look) {
         let size = ((area.width() * scale).round(), (area.height() * scale).round());
+        if self.disk != disk.id {
+            *self = Self { disk: disk.id, ..Self::default() };
+        }
         let same = |s: &Scene| s.layout.location == location && s.layout.size == size && s.scale == scale;
         if self.current.as_ref().is_some_and(|s| same(s) && s.look == look) {
             return;
@@ -454,7 +459,7 @@ fn tooltip(ui: &mut Ui, disk: &Disk, location: u32, b: &Block) {
     ui.label(egui::RichText::new(disk.name(node)).font(theme::strong(13.0)));
     line(ui, format!("{}, {} of {place}", size_text(bytes), percent(bytes, disk.bytes(location))), false);
     if disk.is_folder(node) {
-        let files = u64::from(disk.tree.files[node as usize]);
+        let files = u64::from(disk.files(node));
         line(
             ui,
             format!(

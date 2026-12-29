@@ -1,6 +1,6 @@
 //! Scans in the background, so that the window never waits.
 
-use crate::disk::Disk;
+use crate::disk::{Disk, now};
 use fx_index::{NONE, Tree};
 use fx_ipc::Session;
 use fx_volume::{Piece, drives, in_order, walk};
@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// When to first show what has been found so far. Later ones come less often,
 /// so that at most a tenth of the time goes into them.
@@ -314,12 +314,6 @@ fn explain(e: &io::Error) -> String {
         io::ErrorKind::PermissionDenied => "Your Windows account may not open it.".to_owned(),
         _ => format!("The reason given is: {e}."),
     }
-}
-
-/// A Windows FILETIME: 100 ns steps since 1601.
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    (since.as_nanos() / 100) as u64 + 116_444_736_000_000_000
 }
 
 struct Work {

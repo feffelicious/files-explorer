@@ -2,10 +2,13 @@
 
 use crate::disk::Disk;
 use crate::scan::{Found, How, Target};
+use crate::search::Search;
+use crate::views::{Lists, Pane};
 use crate::{layout, summary, theme, tree, treemap};
 use eframe::egui::{self, RichText, Ui};
 use fx_index::NONE;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,7 +47,10 @@ pub fn outwards(disk: &Disk, location: u32) -> Option<u32> {
 
 pub struct Window {
     pub target: Target,
-    pub disk: Disk,
+    whole: Arc<Disk>,
+    /// What the panes show: everything, or what the search finds.
+    pub disk: Arc<Disk>,
+    pub search: Search,
     pub how: How,
     pub complete: bool,
     pub took: Duration,
@@ -52,6 +58,8 @@ pub struct Window {
     /// The user does not want to be told how the scan went.
     pub notice_hidden: bool,
     pub view: View,
+    pub pane: Pane,
+    pub lists: Lists,
     pub tree: tree::Tree,
     pub treemap: treemap::Treemap,
     pub summary: summary::Summary,
@@ -60,6 +68,7 @@ pub struct Window {
 impl Window {
     pub fn new(target: Target, found: Found) -> Self {
         let Found { disk, how, took, complete } = found;
+        let disk = Arc::new(disk);
         let root = disk.tree.root;
         Self {
             view: View { location: root, selected: None, color_by: ColorBy::Type, highlight: None },
@@ -69,7 +78,11 @@ impl Window {
             finished: Instant::now(),
             notice_hidden: false,
             target,
+            whole: disk.clone(),
             disk,
+            search: Search::default(),
+            pane: Pane::Map,
+            lists: Lists::default(),
             how,
             complete,
             took,
@@ -79,6 +92,10 @@ impl Window {
     /// Shows the same place in the same way as `old`, an earlier look at the
     /// same drive, as far as it is still there.
     pub fn continue_from(&mut self, old: &Self) {
+        if let Some(found) = self.search.take_over(old.search.text(), &self.whole) {
+            self.disk = Arc::new(found);
+        }
+        self.pane = old.pane;
         let location = old.disk.ancestors(old.view.location);
         let wanted = old.tree.expanded().chain(old.view.selected).chain(location.iter().copied());
         let same = find_again(&old.disk, &self.disk, wanted);
@@ -90,6 +107,24 @@ impl Window {
         let open = old.tree.expanded().filter_map(|n| same.get(&n).copied());
         self.tree.continue_from(&old.tree, &self.disk, open, self.view.selected);
         self.summary = summary::Summary::new(&self.disk, self.view.location);
+    }
+
+    /// Everything there is, without the search.
+    pub fn whole(&self) -> &Disk {
+        &self.whole
+    }
+
+    pub fn search_for(&mut self, text: String, ctx: &egui::Context) {
+        if let Some(disk) = self.search.set(text, &self.whole, ctx) {
+            self.disk = disk;
+        }
+    }
+
+    /// Call once per frame.
+    pub fn update(&mut self) {
+        if let Some(disk) = self.search.found() {
+            self.disk = disk;
+        }
     }
 
     /// The folder with this path below the root. Upper and lower case do not matter.
@@ -126,16 +161,41 @@ impl Window {
         }
     }
 
-    pub fn breadcrumbs(&mut self, ui: &mut Ui) {
+    /// The way to the current folder. Leaves out the middle if there is no room for all of it.
+    pub fn breadcrumbs(&mut self, ui: &mut Ui, width: f32) {
+        const AROUND: f32 = 34.0;
+        const LONGEST: usize = 40;
         let palette = theme::palette(ui.visuals().dark_mode);
         let path = self.disk.ancestors(self.view.location);
+        let shorten = |name: String| match name.char_indices().nth(LONGEST) {
+            Some((end, _)) => format!("{}…", &name[..end]),
+            None => name,
+        };
+        let names: Vec<String> = path.iter().map(|&n| shorten(self.disk.name(n))).collect();
+        let last = path.len() - 1;
+        let font = |i| if i == last { theme::strong(14.0) } else { theme::regular(14.0) };
+        let room = |i: usize| {
+            let galley = ui.painter().layout_no_wrap(names[i].clone(), font(i), palette.text);
+            galley.size().x + AROUND
+        };
+        // The first and the last always stay.
+        let mut from = last;
+        let mut left = width - room(0) - room(last) - AROUND;
+        while from > 1 && left >= room(from - 1) {
+            from -= 1;
+            left -= room(from);
+        }
         let mut go = None;
         for (i, &node) in path.iter().enumerate() {
+            if i > 0 && i < from {
+                if i == 1 {
+                    ui.label(RichText::new("›  …").color(palette.quiet)).on_hover_text(self.disk.path(node));
+                }
+                continue;
+            }
             ui.label(RichText::new("›").color(palette.quiet));
-            let last = i + 1 == path.len();
-            let font = if last { theme::strong(14.0) } else { theme::regular(14.0) };
-            let text = RichText::new(self.disk.name(node)).font(font).color(palette.text);
-            if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() && !last {
+            let text = RichText::new(&names[i]).font(font(i)).color(palette.text);
+            if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() && i != last {
                 go = Some(node);
             }
         }
@@ -148,7 +208,7 @@ impl Window {
     /// if the tree adds up to more, which only an estimate can.
     pub fn unaccounted(&self) -> Option<i64> {
         let (_, used) = self.disk.capacity?;
-        Some(used as i64 - self.disk.bytes(self.disk.tree.root) as i64)
+        Some(used as i64 - self.whole.bytes(self.whole.tree.root) as i64)
     }
 }
 
@@ -200,12 +260,17 @@ mod tests {
         let place = old.find(&["Users", "Anna", "AppData", "Local", "Packages"].map(String::from)).unwrap();
         old.act(Action::Go(place));
         old.view.color_by = ColorBy::Age;
+        old.pane = Pane::Types;
+        old.search.take_over("ext:dll", &old.whole);
         // The bulk differs in number, the folders are the same.
         let mut new = window(30_000);
         new.continue_from(&old);
         assert_eq!(new.disk.path(new.view.location), old.disk.path(place));
         assert_eq!(new.view.selected, Some(new.view.location));
-        assert!(new.view.color_by == ColorBy::Age);
+        assert!(new.view.color_by == ColorBy::Age && new.pane == Pane::Types);
+        // The search goes on, and does not touch the numbers of the whole drive.
+        assert!(new.disk.is_filtered() && new.search.text() == "ext:dll");
+        assert!(new.disk.bytes(0) < new.whole().bytes(0));
         let paths = |w: &Window| {
             let mut paths: Vec<_> = w.tree.expanded().map(|n| w.disk.path(n)).collect();
             paths.sort();
@@ -223,9 +288,12 @@ mod tests {
         assert!(old.find(&["Users".into(), "Nobody".into()]).is_none());
         old.act(Action::Go(anna));
         // The same drive, but the folder has another name now.
-        let mut new = window(20_000);
-        let at = new.disk.tree.name_offset[anna as usize] as usize;
-        new.disk.tree.names[at] = b'E';
+        let mut tree = crate::synthetic::tree(20_000);
+        let at = tree.name_offset[anna as usize] as usize;
+        tree.names[at] = b'E';
+        let disk = Disk::new("C:".into(), tree, crate::synthetic::NOW);
+        let found = Found { disk, how: How::MadeUp, took: Duration::ZERO, complete: true };
+        let mut new = Window::new(Target::MadeUp(20_000), found);
         new.continue_from(&old);
         assert_eq!(new.view.location, users);
         assert_eq!(new.view.selected, None);

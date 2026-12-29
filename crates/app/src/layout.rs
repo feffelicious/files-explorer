@@ -108,7 +108,7 @@ struct Folder {
 impl Contents {
     fn of(&mut self, disk: &Disk, folder: u32) -> &Folder {
         self.folders.entry(folder).or_insert_with(|| {
-            let children = disk.tree.children(folder).map(|node| Item { node, bytes: disk.bytes(node) });
+            let children = disk.children(folder).map(|node| Item { node, bytes: disk.bytes(node) });
             let mut items: Vec<Item> = children.filter(|i| i.bytes > 0).collect();
             items.sort_unstable_by_key(|i| (std::cmp::Reverse(i.bytes), i.node));
             let total = items.iter().map(|i| i.bytes).sum();
@@ -154,7 +154,7 @@ impl Layout {
                 // Without room for a header, padding would only eat into the contents.
                 let pad = if header > 0.0 { m.pad } else { 0.0 };
                 // Too small to show what is inside.
-                if room < 12.0 * m.gap || disk.tree.first_child[b.node as usize] == NONE {
+                if room < 12.0 * m.gap || disk.children(b.node).next().is_none() {
                     continue;
                 }
                 let inner = follow(disk, b.node);
@@ -177,11 +177,11 @@ impl Layout {
 /// Goes down as long as a folder holds nothing but one other folder.
 pub fn follow(disk: &Disk, mut folder: u32) -> u32 {
     loop {
-        let only = disk.tree.first_child[folder as usize];
-        if only == NONE || disk.tree.next_sibling[only as usize] != NONE || !disk.is_folder(only) {
-            return folder;
+        let mut inside = disk.children(folder);
+        match (inside.next(), inside.next()) {
+            (Some(only), None) if disk.is_folder(only) => folder = only,
+            _ => return folder,
         }
-        folder = only;
     }
 }
 
@@ -373,7 +373,7 @@ mod tests {
         let disk = disk.unwrap();
         let mut at = disk.tree.root;
         for _ in 0..5 {
-            println!("{}, {} files", disk.path(at), disk.tree.files[at as usize]);
+            println!("{}, {} files", disk.path(at), disk.files(at));
             let mut contents = Contents::default();
             let mut layout = |width| Layout::new(&disk, &mut contents, at, width, 2000.0, &Metrics::new(2.0));
             time("  layout, 3000 x 2000 pixels", &mut || drop(layout(3000.0)));
@@ -381,9 +381,9 @@ mod tests {
             time("  summary", &mut || {
                 crate::summary::Summary::new(&disk, at);
             });
-            let folders = disk.tree.children(follow(&disk, at)).filter(|&c| disk.is_folder(c));
+            let folders = disk.children(follow(&disk, at)).filter(|&c| disk.is_folder(c));
             // Towards the many small files, which are the hard case.
-            at = folders.max_by_key(|&c| disk.tree.files[c as usize]).unwrap();
+            at = folders.max_by_key(|&c| disk.files(c)).unwrap();
         }
     }
 

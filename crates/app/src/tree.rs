@@ -8,10 +8,15 @@ use eframe::egui::{self, Align2, Key, Role, Sense, Stroke, Ui, WidgetInfo, pos2,
 use std::collections::HashSet;
 
 const ROW: f32 = 26.0;
+/// Less if a name would not fit otherwise.
 const INDENT: f32 = 14.0;
 const BAR: f32 = 52.0;
 
 pub struct Tree {
+    /// Which disk the rows are from.
+    disk: u64,
+    /// Sorted by this, and whether the largest comes first.
+    order: (Column, bool),
     expanded: HashSet<u32>,
     rows: Vec<Row>,
     selected: Option<u32>,
@@ -19,6 +24,8 @@ pub struct Tree {
     offset: f32,
     /// Scroll to `offset` once.
     restore: bool,
+    /// The largest depth among the rows.
+    deepest: u16,
 }
 
 struct Row {
@@ -29,24 +36,64 @@ struct Row {
 impl Tree {
     pub fn new(disk: &Disk) -> Self {
         let expanded = HashSet::from([disk.tree.root]);
-        let mut tree =
-            Self { expanded, rows: Vec::new(), selected: None, scroll_to: None, offset: 0.0, restore: false };
+        let mut tree = Self {
+            disk: disk.id,
+            order: (Column::Bytes, true),
+            expanded,
+            rows: Vec::new(),
+            selected: None,
+            scroll_to: None,
+            offset: 0.0,
+            deepest: 0,
+            restore: false,
+        };
         tree.list(disk);
         tree
     }
 
+    /// Puts what is inside one folder in the chosen order.
+    fn sort(&self, disk: &Disk, nodes: &mut [u32]) {
+        let (column, downwards) = self.order;
+        let number = |n: u32| match column {
+            Column::Name => 0,
+            Column::Bytes => disk.bytes(n),
+            Column::Files => u64::from(disk.files(n)),
+            Column::Folders => u64::from(disk.folders_in(n)),
+            Column::Size => disk.size(n),
+            // Not shown for folders.
+            Column::Changed if disk.is_folder(n) => 0,
+            Column::Changed => disk.tree.modified[n as usize],
+        };
+        if column == Column::Name {
+            nodes.sort_by_cached_key(|&n| String::from_utf8_lossy(disk.tree.name(n)).to_lowercase());
+        } else {
+            nodes.sort_by_cached_key(|&n| (number(n), std::cmp::Reverse(n)));
+        }
+        if downwards {
+            nodes.reverse();
+        }
+        if column == Column::Name {
+            // Folders first, as in Explorer. This keeps the order within both groups.
+            nodes.sort_by_key(|&n| !disk.is_folder(n));
+        }
+    }
+
     /// Rebuilds the list of rows from what is expanded.
     fn list(&mut self, disk: &Disk) {
+        self.disk = disk.id;
         self.rows.clear();
+        self.deepest = 0;
         let mut todo = vec![Row { node: disk.tree.root, depth: 0 }];
         let mut children = Vec::new();
         while let Some(row) = todo.pop() {
             if self.expanded.contains(&row.node) {
-                children.extend(disk.tree.children(row.node));
-                // Smallest first, as the last one pushed is the next one listed.
-                children.sort_unstable_by_key(|&c| (disk.bytes(c), std::cmp::Reverse(c)));
+                children.extend(disk.children(row.node));
+                self.sort(disk, &mut children);
+                // The last one pushed is the next one listed.
+                children.reverse();
                 todo.extend(children.drain(..).map(|node| Row { node, depth: row.depth + 1 }));
             }
+            self.deepest = self.deepest.max(row.depth);
             self.rows.push(row);
         }
     }
@@ -72,10 +119,12 @@ impl Tree {
         open: impl Iterator<Item = u32>,
         selected: Option<u32>,
     ) {
-        self.expand(disk, open.collect::<Vec<_>>());
+        self.expanded.extend(open);
         self.selected = selected;
+        self.order = old.order;
         self.offset = old.offset;
         self.restore = true;
+        self.list(disk);
     }
 
     pub fn row_count(&self) -> usize {
@@ -126,7 +175,11 @@ impl Tree {
 
     pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &View, scroll: Option<f32>) -> Option<Action> {
         let palette = theme::palette(ui.visuals().dark_mode);
-        let mut action = self.keys(ui, disk, view);
+        if self.disk != disk.id {
+            self.list(disk);
+        }
+        // While typing, the keys belong to the text.
+        let mut action = if ui.ctx().text_edit_focused() { None } else { self.keys(ui, disk, view) };
         if self.selected != view.selected {
             self.selected = view.selected;
             if let Some(node) = view.selected {
@@ -135,8 +188,8 @@ impl Tree {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
-        let columns = Columns::new(width - 12.0);
-        self.header(ui, &columns, palette);
+        let columns = Columns::new(width - 12.0, self.deepest);
+        self.header(ui, &columns, disk, palette);
         let mut list = egui::ScrollArea::vertical().auto_shrink(false);
         if std::mem::take(&mut self.restore) {
             list = list.vertical_scroll_offset(self.offset);
@@ -166,42 +219,126 @@ impl Tree {
         action
     }
 
-    fn header(&self, ui: &mut Ui, columns: &Columns, palette: &Palette) {
+    /// The names of the columns, to click for another order.
+    fn header(&mut self, ui: &mut Ui, columns: &Columns, disk: &Disk, palette: &Palette) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-        let painter = ui.painter_at(rect);
-        let put = |x: f32, align: Align2, text: &str| {
-            let g = clipped(&painter, text, theme::regular(12.0), palette.quiet, 120.0);
-            text_at(&painter, pos2(rect.left() + x, rect.center().y), align, g, palette.quiet);
-        };
-        put(12.0, Align2::LEFT_CENTER, "Name");
-        put(columns.size, Align2::RIGHT_CENTER, "Size on disk");
-        if let Some(x) = columns.files {
-            put(x, Align2::RIGHT_CENTER, "Files");
+        let mut from = columns.first;
+        let name = (Column::Name, 0.0..columns.name);
+        let others = columns.shown.iter().map(|&(column, right)| {
+            let left = std::mem::replace(&mut from, right);
+            (column, left..right + 6.0)
+        });
+        for (column, range) in std::iter::once(name).chain(others.collect::<Vec<_>>()) {
+            let part = rect.with_min_x(rect.left() + range.start).with_max_x(rect.left() + range.end);
+            let label = column.label();
+            let response = ui.interact(part, ui.scope_id().with(label), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::ColumnHeader, true, label));
+            if response.clicked() {
+                let downwards = if self.order.0 == column { !self.order.1 } else { column != Column::Name };
+                self.order = (column, downwards);
+                self.list(disk);
+            }
+            let sorted = self.order.0 == column;
+            let ink = if sorted || response.hovered() || response.has_focus() {
+                palette.text
+            } else {
+                palette.quiet
+            };
+            let painter = ui.painter_at(rect);
+            let g = clipped(&painter, label, theme::regular(12.0), ink, 120.0);
+            let y = rect.center().y;
+            let (at, align) = match column {
+                Column::Name => (rect.left() + 12.0, Align2::LEFT_CENTER),
+                _ => (part.right() - 6.0, Align2::RIGHT_CENTER),
+            };
+            let arrow = if column == Column::Name { at + g.size().x + 9.0 } else { at - g.size().x - 9.0 };
+            text_at(&painter, pos2(at, y), align, g, ink);
+            if sorted {
+                let tip = if self.order.1 { 1.7 } else { -1.7 };
+                let points = [vec2(-3.2, -tip), vec2(0.0, tip), vec2(3.2, -tip)].map(|p| pos2(arrow, y) + p);
+                painter.add(egui::Shape::line(points.to_vec(), Stroke::new(1.2, ink)));
+            }
         }
-        if let Some(x) = columns.changed {
-            put(x, Align2::RIGHT_CENTER, "Changed");
-        }
-        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, palette.line));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, palette.line));
     }
 }
 
-/// Right edges of the columns. The less important ones need a wider pane.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Column {
+    Name,
+    /// On disk.
+    Bytes,
+    Files,
+    Folders,
+    /// Length of the files.
+    Size,
+    Changed,
+}
+
+impl Column {
+    fn label(self) -> &'static str {
+        match self {
+            Column::Name => "Name",
+            Column::Bytes => "Size on disk",
+            Column::Files => "Files",
+            Column::Folders => "Folders",
+            Column::Size => "File size",
+            Column::Changed => "Changed",
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            Column::Files => 72.0,
+            Column::Folders => 68.0,
+            _ => 88.0,
+        }
+    }
+}
+
+/// Where the columns are. The less important ones need a wider pane.
 struct Columns {
+    /// How much further to the right each level starts.
+    indent: f32,
+    /// Right end of the names.
     name: f32,
     bar: f32,
-    size: f32,
-    files: Option<f32>,
-    changed: Option<f32>,
+    /// Left end of the first column with numbers.
+    first: f32,
+    /// With their right edges.
+    shown: Vec<(Column, f32)>,
 }
 
 impl Columns {
-    fn new(width: f32) -> Self {
-        let changed = (width > 540.0).then_some(width);
-        let files_at = if changed.is_some() { width - 88.0 } else { width };
-        let files = (width > 440.0).then_some(files_at);
-        let size = if files.is_some() { files_at - 78.0 } else { width };
-        let bar = size - 68.0 - BAR;
-        Self { name: bar - 10.0, bar, size, files, changed }
+    fn new(width: f32, deepest: u16) -> Self {
+        const NAMES: f32 = 230.0;
+        let mut shown = vec![Column::Bytes];
+        let mut left = width - NAMES - BAR - Column::Bytes.width();
+        for column in [Column::Files, Column::Changed, Column::Size, Column::Folders] {
+            left -= column.width();
+            if left < 0.0 {
+                break;
+            }
+            shown.push(column);
+        }
+        // The order to show them in is not the order of importance.
+        shown.sort_by_key(|&c| c as u8);
+        let mut right = width;
+        let mut edges: Vec<_> = shown
+            .iter()
+            .rev()
+            .map(|&c| {
+                let edge = right;
+                right -= c.width();
+                (c, edge)
+            })
+            .collect();
+        edges.reverse();
+        let bar = right + 12.0 - BAR;
+        let name = bar - 10.0;
+        // However deep it goes, there has to be room for a part of the name.
+        let indent = ((name - 100.0) / f32::from(deepest.max(1))).clamp(3.0, INDENT);
+        Self { indent, name, bar, first: right + 12.0, shown: edges }
     }
 }
 
@@ -232,7 +369,7 @@ fn draw_row(
         painter.rect_filled(plate, 4.0, palette.hover);
     }
     let y = rect.center().y;
-    let x = rect.left() + 12.0 + f32::from(row.depth) * INDENT;
+    let x = rect.left() + 12.0 + f32::from(row.depth) * columns.indent;
     if folder {
         let stroke = Stroke::new(1.2, palette.quiet);
         let c = pos2(x + 4.0, y);
@@ -251,14 +388,17 @@ fn draw_row(
         let g = clipped(&painter, text, theme::regular(13.0), palette.text, 90.0);
         text_at(&painter, pos2(rect.left() + right, y), Align2::RIGHT_CENTER, g, palette.text);
     };
-    put(columns.size, &bytes);
-    if let Some(at) = columns.files.filter(|_| folder) {
-        put(at, &count_text(disk.tree.files[node as usize].into()));
-    }
-    if let Some((at, date)) =
-        columns.changed.zip(date_text(disk.tree.modified[node as usize])).filter(|_| !folder)
-    {
-        put(at, &date);
+    for &(column, right) in &columns.shown {
+        match column {
+            Column::Bytes => put(right, &bytes),
+            Column::Size => put(right, &size_text(disk.size(node))),
+            Column::Files if folder => put(right, &count_text(disk.files(node).into())),
+            Column::Folders if folder => put(right, &count_text(disk.folders_in(node).into())),
+            Column::Changed if !folder => {
+                put(right, &date_text(disk.tree.modified[node as usize]).unwrap_or_default());
+            }
+            _ => {}
+        }
     }
     if node != disk.tree.root {
         let whole = disk.bytes(disk.tree.parent[node as usize]).max(1);
@@ -278,4 +418,50 @@ fn draw_row(
         return if folder && on_chevron { (None, true) } else { (Some(Action::Select(node)), false) };
     }
     (None, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_follow_the_chosen_order() {
+        let disk = crate::synthetic::disk(20_000);
+        let mut tree = Tree::new(&disk);
+        let mut rows = |column, downwards| -> Vec<u32> {
+            tree.order = (column, downwards);
+            tree.list(&disk);
+            tree.rows[1..].iter().map(|r| r.node).collect()
+        };
+        let bytes = |all: &[u32]| all.iter().map(|&n| disk.bytes(n)).collect::<Vec<_>>();
+        let down = rows(Column::Bytes, true);
+        assert!(down.len() > 5 && bytes(&down).is_sorted_by(|a, b| a >= b));
+        assert!(bytes(&rows(Column::Bytes, false)).is_sorted());
+        for downwards in [false, true] {
+            let all = rows(Column::Name, downwards);
+            let folders = all.iter().filter(|&&n| disk.is_folder(n)).count();
+            let (first, second) = all.split_at(folders);
+            assert!(first.iter().all(|&n| disk.is_folder(n)) && !second.is_empty());
+            for part in [first, second] {
+                let names: Vec<_> = part.iter().map(|&n| disk.name(n).to_lowercase()).collect();
+                assert!(names.is_sorted_by(|a, b| if downwards { a >= b } else { a <= b }));
+            }
+        }
+        let files = rows(Column::Files, true);
+        assert!(files.iter().map(|&n| disk.files(n)).collect::<Vec<_>>().is_sorted_by(|a, b| a >= b));
+    }
+
+    #[test]
+    fn wider_panes_show_more_columns() {
+        let columns = |width| Columns::new(width, 3).shown.iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(columns(240.0), [Column::Bytes]);
+        assert_eq!(columns(460.0), [Column::Bytes, Column::Files]);
+        assert_eq!(columns(750.0).len(), 5);
+        for width in [228.0, 460.0, 750.0] {
+            let c = Columns::new(width, 3);
+            assert!(c.name > 40.0 && c.bar + BAR <= c.first && c.shown.last().unwrap().1 == width);
+        }
+        assert_eq!(Columns::new(460.0, 5).indent, INDENT);
+        assert!(Columns::new(300.0, 9).indent < INDENT);
+    }
 }

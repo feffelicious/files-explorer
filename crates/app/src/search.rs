@@ -1,0 +1,162 @@
+//! The search box, its menu of common filters, and filtering in the background.
+
+use crate::disk::{self, Disk, date_text};
+use crate::kinds;
+use crate::query::{self, Query, word_for};
+use crate::theme;
+use eframe::egui::{self, Key, Modifiers, PopupCloseBehavior, RichText, Ui, containers::menu, vec2};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, channel};
+
+const DAY: u64 = 864_000_000_000;
+const SIZES: [(&str, &str); 3] = [("Over 100 MB", ">100MB"), ("Over 1 GB", ">1GB"), ("Over 10 GB", ">10GB")];
+
+#[derive(Default)]
+pub struct Search {
+    text: String,
+    /// What is wrong with the text. Meanwhile the last filter stays.
+    problem: Option<String>,
+    job: Option<Job>,
+}
+
+struct Job {
+    result: Receiver<Disk>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
+impl Search {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// For another scan of the same drive. Waits for the result, so that the
+    /// panes do not show everything for a moment.
+    pub fn take_over(&mut self, text: &str, whole: &Disk) -> Option<Disk> {
+        text.clone_into(&mut self.text);
+        let query = Query::parse(text).ok().filter(|q| !q.is_empty())?;
+        whole.filter(&query, &AtomicBool::new(false))
+    }
+
+    /// Changes what is searched for. Gives the answer if there is nothing to look for.
+    pub fn set(&mut self, text: String, whole: &Arc<Disk>, ctx: &egui::Context) -> Option<Arc<Disk>> {
+        self.text = text;
+        let query = match Query::parse(&self.text) {
+            Ok(query) => query,
+            Err(problem) => {
+                self.problem = Some(problem);
+                return None;
+            }
+        };
+        self.problem = None;
+        self.job = None;
+        if query.is_empty() {
+            return Some(whole.clone());
+        }
+        let (send, result) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (whole, ctx, stopped) = (whole.clone(), ctx.clone(), stop.clone());
+        std::thread::spawn(move || {
+            if let Some(part) = whole.filter(&query, &stopped) {
+                let _ = send.send(part);
+                ctx.request_repaint();
+            }
+        });
+        self.job = Some(Job { result, stop });
+        None
+    }
+
+    /// The matches, once they are found.
+    pub fn found(&mut self) -> Option<Arc<Disk>> {
+        let found = self.job.as_ref()?.result.try_recv().ok()?;
+        self.job = None;
+        Some(Arc::new(found))
+    }
+
+    /// Gives the text if it changed.
+    pub fn ui(&self, ui: &mut Ui, width: f32) -> Option<String> {
+        let mut text = self.text.clone();
+        let palette = theme::palette(ui.visuals().dark_mode);
+        let id = egui::Id::unique("search");
+        let edit = egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .hint_text("Search names, or ext: type: size: modified: path:")
+            .margin(vec2(10.0, 5.0))
+            .desired_width(width - 20.0);
+        let response = ui.add(edit);
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            response.request_focus();
+        }
+        // The box gives up the keyboard by itself on Escape, which also clears it.
+        if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            text.clear();
+        }
+        if let Some(problem) = &self.problem {
+            let below = response.rect.left_bottom() + vec2(0.0, 4.0);
+            egui::Area::new(egui::Id::unique("search problem"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(below)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_max_width(width);
+                        ui.label(RichText::new(problem).font(theme::regular(13.0)).color(palette.text));
+                    });
+                });
+        }
+        (text != self.text).then_some(text)
+    }
+
+    /// Common filters to click. Gives the text if it changed.
+    pub fn menu(&self, ui: &mut Ui) -> Option<String> {
+        let config = menu::MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let (_, inner) = menu::MenuButton::new("Filter").config(config).ui(ui, |ui| self.filters(ui));
+        inner.and_then(|i| i.inner)
+    }
+
+    fn filters(&self, ui: &mut Ui) -> Option<String> {
+        ui.set_min_width(220.0);
+        let mut change = None;
+        let title = |ui: &mut Ui, text: &str| {
+            ui.add_space(4.0);
+            ui.label(RichText::new(text).font(theme::strong(13.0)));
+        };
+        let mut single = |ui: &mut Ui, key: &str, value: &str, label: &str| {
+            let on = query::value_of(&self.text, key) == Some(value);
+            if ui.selectable_label(on, label).clicked() {
+                change = Some(query::with(&self.text, key, (!on).then_some(value)));
+            }
+        };
+        title(ui, "Size on disk");
+        for (label, value) in SIZES {
+            single(ui, "size", value, label);
+        }
+        title(ui, "Last changed");
+        let back = |days: u64| date_text(disk::now() - days * DAY).unwrap_or_default();
+        for (label, value) in [
+            ("In the past month", format!(">{}", back(30))),
+            ("More than a year ago", format!("<{}", back(365))),
+            ("More than 5 years ago", format!("<{}", back(1826))),
+        ] {
+            single(ui, "modified", &value, label);
+        }
+        title(ui, "Type");
+        let types = query::value_of(&self.text, "type").unwrap_or("").to_owned();
+        for kind in kinds::ALL {
+            let word = word_for(kind);
+            let mut on = types.split(',').any(|t| t == word);
+            if ui.checkbox(&mut on, kind.label()).changed() {
+                let others = types.split(',').filter(|t| !t.is_empty() && *t != word);
+                let all: Vec<&str> = others.chain(on.then_some(word)).collect();
+                let value = all.join(",");
+                change = Some(query::with(&self.text, "type", (!all.is_empty()).then_some(value.as_str())));
+            }
+        }
+        change
+    }
+}

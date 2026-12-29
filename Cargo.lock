@@ -1016,6 +1016,7 @@ dependencies = [
  "fx-ipc",
  "fx-ntfs",
  "fx-volume",
+ "memchr",
  "rfd",
 ]
 

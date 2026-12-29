@@ -1,7 +1,11 @@
 //! What the window shows: a folder tree, plus sizes per file type.
 
 use crate::kinds::{self, Kind};
+use crate::query::Query;
 use fx_index::{NONE, Tree};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::SystemTime;
 
 /// Age groups by last change, newest first.
 pub const AGES: usize = 6;
@@ -10,7 +14,8 @@ pub const AGE_LABELS: [&str; AGES] =
 const AGE_DAYS: [u64; AGES - 1] = [30, 182, 365, 730, 1826];
 const DAY: u64 = 864_000_000_000;
 
-#[derive(Clone, Copy, Default)]
+/// Bytes on disk by type and age, for one folder with everything inside it.
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Totals {
     kind: [u64; kinds::COUNT],
     age: [u64; AGES],
@@ -18,25 +23,69 @@ struct Totals {
     file: u64,
 }
 
-pub struct Disk {
-    pub label: String,
-    pub tree: Tree,
-    /// Capacity and bytes in use, when known.
-    pub capacity: Option<(u64, u64)>,
+impl Totals {
+    fn add(&mut self, bytes: u64, class: u8) {
+        self.kind[usize::from(class & 15)] += bytes;
+        self.age[usize::from(class >> 4)] += bytes;
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Counts {
+    /// Length of all files inside.
+    size: u64,
+    files: u32,
+    folders: u32,
+}
+
+/// The filter lets it through by itself.
+const MATCHES: u8 = 1;
+/// Something in this folder matches.
+const LEADS: u8 = 2;
+
+/// What stays the same whatever the filter.
+struct Fixed {
     /// Type in the low four bits, age group in the high four.
     class: Vec<u8>,
-    /// Index into `totals` for folders.
+    /// Numbers the folders, in the order of `folders`. [`NONE`] for files.
     slot: Vec<u32>,
-    /// Bytes on disk by type and age, for each folder with everything inside it.
+    /// Every folder after the one it is in.
+    folders: Vec<u32>,
+    /// What each folder takes up itself, without what is inside.
+    own: Vec<u64>,
+}
+
+/// A drive or folder, or the part of it that a filter lets through. Both share
+/// the same tree, so a file has the same number in both.
+pub struct Disk {
+    /// No other disk has the same. Tells the panes when to start over.
+    pub id: u64,
+    pub label: String,
+    pub tree: Arc<Tree>,
+    /// Capacity and bytes in use, when known.
+    pub capacity: Option<(u64, u64)>,
+    fixed: Arc<Fixed>,
+    /// What the filter lets through: [`MATCHES`] and [`LEADS`].
+    shown: Option<Vec<u8>>,
+    /// For each folder, by its number.
     totals: Vec<Totals>,
+    counts: Vec<Counts>,
+}
+
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Relaxed)
+}
+
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, usize::from).min(16)
 }
 
 impl Disk {
     /// `now` is a Windows FILETIME.
     pub fn new(label: String, tree: Tree, now: u64) -> Self {
-        let threads = std::thread::available_parallelism().map_or(4, usize::from).min(16);
         let mut class = vec![0u8; tree.len()];
-        let chunk = tree.len().div_ceil(threads).max(1);
+        let chunk = tree.len().div_ceil(threads()).max(1);
         let folders = std::thread::scope(|s| {
             for (i, class) in class.chunks_mut(chunk).enumerate() {
                 let tree = &tree;
@@ -54,54 +103,124 @@ impl Disk {
         for (i, &f) in folders.iter().enumerate() {
             slot[f as usize] = i as u32;
         }
+        go_by_place(&tree, &label, &folders, &slot, &mut class);
 
-        // First only what is directly inside each folder. Every thread goes
-        // through all files, but only deals with its own range of folders.
-        let mut totals = vec![Totals::default(); folders.len()];
-        // Of everything directly inside, so that what is left is the folder's own.
-        let mut inside = vec![0u64; folders.len()];
-        let chunk = folders.len().div_ceil(threads).max(1);
+        let mut own: Vec<u64> = folders.iter().map(|&f| tree.allocated[f as usize]).collect();
+        let chunk = folders.len().div_ceil(threads()).max(1);
         std::thread::scope(|s| {
-            for (i, (totals, inside)) in totals.chunks_mut(chunk).zip(inside.chunks_mut(chunk)).enumerate() {
-                let (tree, slot, class) = (&tree, &slot, &class);
+            for (i, own) in own.chunks_mut(chunk).enumerate() {
+                let (tree, slot) = (&tree, &slot);
                 s.spawn(move || {
                     for (n, &parent) in tree.parent.iter().enumerate() {
                         let Some(&folder) = slot.get(parent as usize) else { continue };
-                        let at = (folder as usize).wrapping_sub(i * chunk);
-                        let Some(t) = totals.get_mut(at) else { continue };
-                        let bytes = tree.allocated[n];
-                        inside[at] += bytes;
-                        if slot[n] == NONE {
-                            t.kind[usize::from(class[n] & 15)] += bytes;
-                            t.age[usize::from(class[n] >> 4)] += bytes;
-                            t.file = t.file.max(bytes);
+                        if let Some(own) = own.get_mut((folder as usize).wrapping_sub(i * chunk)) {
+                            *own = own.saturating_sub(tree.allocated[n]);
                         }
                     }
                 });
             }
         });
-        // Then upwards, from the last folder to the root.
-        for (i, &f) in folders.iter().enumerate().rev() {
-            let own = tree.allocated[f as usize].saturating_sub(inside[i]);
-            totals[i].kind[Kind::Other as usize] += own;
-            totals[i].age[usize::from(class[f as usize] >> 4)] += own;
-            let t = totals[i];
-            if let Some(&up) = slot.get(tree.parent[f as usize] as usize) {
-                let up = &mut totals[up as usize];
-                up.kind.iter_mut().zip(t.kind).for_each(|(a, b)| *a += b);
-                up.age.iter_mut().zip(t.age).for_each(|(a, b)| *a += b);
-                up.file = up.file.max(t.file);
+        let fixed = Fixed { class, slot, folders, own };
+        let (totals, counts) = add_up(&tree, &fixed, None);
+        Self {
+            id: next_id(),
+            label,
+            tree: Arc::new(tree),
+            capacity: None,
+            fixed: Arc::new(fixed),
+            shown: None,
+            totals,
+            counts,
+        }
+    }
+
+    /// The part that the query lets through. Nothing if `stop` is set before it is done.
+    pub fn filter(&self, query: &Query, stop: &AtomicBool) -> Option<Self> {
+        let matches = query.matches(self, stop)?;
+        let mut shown: Vec<u8> = matches.into_iter().map(|m| if m { MATCHES } else { 0 }).collect();
+        for n in 0..shown.len() {
+            if shown[n] != 0 && self.fixed.slot[n] == NONE {
+                shown[self.tree.parent[n] as usize] |= LEADS;
             }
         }
-        Self { label, tree, capacity: None, class, slot, totals }
+        for &f in self.fixed.folders.iter().rev() {
+            if shown[f as usize] != 0 && f != self.tree.root {
+                shown[self.tree.parent[f as usize] as usize] |= LEADS;
+            }
+        }
+        let (totals, counts) = add_up(&self.tree, &self.fixed, Some(&shown));
+        if stop.load(Relaxed) {
+            return None;
+        }
+        Some(Self {
+            id: next_id(),
+            label: self.label.clone(),
+            tree: self.tree.clone(),
+            capacity: self.capacity,
+            fixed: self.fixed.clone(),
+            shown: Some(shown),
+            totals,
+            counts,
+        })
+    }
+
+    pub fn is_filtered(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// Whether the filter lets it through, or something inside it.
+    pub fn is_shown(&self, node: u32) -> bool {
+        self.shown.as_ref().is_none_or(|s| s[node as usize] != 0)
+    }
+
+    /// Every folder after the one it is in.
+    pub fn folders(&self) -> &[u32] {
+        &self.fixed.folders
+    }
+
+    /// The folder's place in `folders`.
+    pub fn slot(&self, folder: u32) -> Option<usize> {
+        self.fixed.slot.get(folder as usize).filter(|&&s| s != NONE).map(|&s| s as usize)
     }
 
     pub fn is_folder(&self, node: u32) -> bool {
-        self.slot[node as usize] != NONE
+        self.fixed.slot[node as usize] != NONE
     }
 
+    /// What is directly inside a folder.
+    pub fn children(&self, folder: u32) -> impl Iterator<Item = u32> {
+        self.tree.children(folder).filter(|&c| self.is_shown(c))
+    }
+
+    /// Size on disk.
     pub fn bytes(&self, node: u32) -> u64 {
-        self.tree.allocated[node as usize]
+        if self.shown.is_none() {
+            return self.tree.allocated[node as usize];
+        }
+        match self.slot(node) {
+            Some(slot) => self.totals[slot].kind.iter().sum(),
+            None if self.is_shown(node) => self.tree.allocated[node as usize],
+            None => 0,
+        }
+    }
+
+    /// Length of the file, or of all files in a folder.
+    pub fn size(&self, node: u32) -> u64 {
+        self.slot(node).map_or(self.tree.size[node as usize], |s| self.counts[s].size)
+    }
+
+    /// How many files there are in a folder.
+    pub fn files(&self, node: u32) -> u32 {
+        self.slot(node).map_or(1, |s| self.counts[s].files)
+    }
+
+    /// How many folders there are in a folder.
+    pub fn folders_in(&self, node: u32) -> u32 {
+        self.slot(node).map_or(0, |s| self.counts[s].folders)
+    }
+
+    pub fn kind(&self, node: u32) -> Kind {
+        Kind::from_index(self.fixed.class[node as usize] & 15)
     }
 
     pub fn by_kind(&self, node: u32) -> [u64; kinds::COUNT] {
@@ -118,24 +237,24 @@ impl Disk {
         let own = self.bytes(folder).saturating_sub(total);
         let mut t = self.totals(folder);
         t.kind[Kind::Other as usize] -= own;
-        t.age[usize::from(self.class[folder as usize] >> 4)] -= own;
+        t.age[usize::from(self.fixed.class[folder as usize] >> 4)] -= own;
         (t.kind, t.age)
     }
 
     /// Size of the largest file inside a folder, or of the file itself.
     pub fn largest_file(&self, node: u32) -> u64 {
-        self.totals.get(self.slot[node as usize] as usize).map_or(self.bytes(node), |t| t.file)
+        self.slot(node).map_or_else(|| self.bytes(node), |s| self.totals[s].file)
     }
 
     fn totals(&self, node: u32) -> Totals {
-        if let Some(t) = self.totals.get(self.slot[node as usize] as usize) {
-            return *t;
-        }
-        let mut t = Totals::default();
-        let class = self.class[node as usize];
-        t.kind[usize::from(class & 15)] = self.bytes(node);
-        t.age[usize::from(class >> 4)] = self.bytes(node);
-        t
+        self.slot(node).map_or_else(
+            || {
+                let mut t = Totals::default();
+                t.add(self.bytes(node), self.fixed.class[node as usize]);
+                t
+            },
+            |s| self.totals[s],
+        )
     }
 
     pub fn name(&self, node: u32) -> String {
@@ -161,6 +280,99 @@ impl Disk {
         let shown = self.ancestors(node).into_iter().filter(|&n| n == node || !self.tree.is_group(n));
         shown.map(|n| self.name(n)).collect::<Vec<_>>().join("\\")
     }
+}
+
+/// Totals for every folder, of what is `shown`.
+fn add_up(tree: &Tree, fixed: &Fixed, shown: Option<&[u8]>) -> (Vec<Totals>, Vec<Counts>) {
+    let Fixed { class, slot, folders, own } = fixed;
+    let matches = |n: usize| shown.is_none_or(|s| s[n] & MATCHES != 0);
+    let mut totals = vec![Totals::default(); folders.len()];
+    let mut counts = vec![Counts::default(); folders.len()];
+    // First only what is directly inside each folder. Every thread goes
+    // through all files, but only deals with its own range of folders.
+    let chunk = folders.len().div_ceil(threads()).max(1);
+    std::thread::scope(|s| {
+        for (i, (totals, counts)) in totals.chunks_mut(chunk).zip(counts.chunks_mut(chunk)).enumerate() {
+            s.spawn(move || {
+                for (n, &parent) in tree.parent.iter().enumerate() {
+                    // First, as a filter often leaves very little.
+                    if !matches(n) {
+                        continue;
+                    }
+                    let Some(&folder) = slot.get(parent as usize) else { continue };
+                    let at = (folder as usize).wrapping_sub(i * chunk);
+                    let Some(t) = totals.get_mut(at) else { continue };
+                    if slot[n] != NONE {
+                        continue;
+                    }
+                    let bytes = tree.allocated[n];
+                    t.add(bytes, class[n]);
+                    t.file = t.file.max(bytes);
+                    counts[at].size += tree.size[n];
+                    counts[at].files += tree.files[n];
+                }
+            });
+        }
+    });
+    // Then upwards, from the last folder to the root.
+    for (i, &f) in folders.iter().enumerate().rev() {
+        if shown.is_some_and(|s| s[f as usize] == 0) {
+            continue;
+        }
+        if matches(f as usize) {
+            totals[i].add(own[i], class[f as usize] & 0xF0 | Kind::Other as u8);
+        }
+        let (t, c) = (totals[i], counts[i]);
+        if let Some(&up) = slot.get(tree.parent[f as usize] as usize) {
+            let up = up as usize;
+            totals[up].kind.iter_mut().zip(t.kind).for_each(|(a, b)| *a += b);
+            totals[up].age.iter_mut().zip(t.age).for_each(|(a, b)| *a += b);
+            totals[up].file = totals[up].file.max(t.file);
+            counts[up].size += c.size;
+            counts[up].files += c.files;
+            counts[up].folders += c.folders + 1;
+        }
+    }
+    (totals, counts)
+}
+
+/// Games and programs have their own file types, which no list can cover. So
+/// what has no known type goes by the folder it is in.
+fn go_by_place(tree: &Tree, label: &str, folders: &[u32], slot: &[u32], class: &mut [u8]) {
+    let mut place = vec![Kind::Other; folders.len()];
+    for (i, &f) in folders.iter().enumerate() {
+        let parent = tree.parent[f as usize];
+        place[i] = if f == tree.root {
+            let parts = label.split(['\\', '/']).enumerate();
+            parts.fold(Kind::Other, |kind, (i, name)| Kind::of_place(name.as_bytes(), i == 1).unwrap_or(kind))
+        } else {
+            let top = parent == tree.root && label.ends_with(':');
+            let above = slot.get(parent as usize).map_or(Kind::Other, |&s| place[s as usize]);
+            Kind::of_place(tree.name(f), top).unwrap_or(above)
+        };
+    }
+    let chunk = class.len().div_ceil(threads()).max(1);
+    std::thread::scope(|s| {
+        for (i, class) in class.chunks_mut(chunk).enumerate() {
+            let place = &place;
+            s.spawn(move || {
+                for (n, class) in (i * chunk..).zip(class) {
+                    if *class & 15 == Kind::Other as u8
+                        && slot[n] == NONE
+                        && let Some(&folder) = slot.get(tree.parent[n] as usize)
+                    {
+                        *class = *class & 0xF0 | place[folder as usize] as u8;
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// The time as a Windows FILETIME: 100 ns steps since 1601.
+pub fn now() -> u64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    (since.as_nanos() / 100) as u64 + 116_444_736_000_000_000
 }
 
 /// Position of the largest total.
@@ -241,12 +453,12 @@ mod tests {
             let mut expected = Totals::default();
             let mut todo = vec![folder];
             while let Some(n) = todo.pop() {
-                let class = disk.class[n as usize];
+                let class = disk.fixed.class[n as usize];
                 let (mut kind, mut own) = (usize::from(class & 15), disk.bytes(n));
                 if disk.is_folder(n) {
-                    own -= disk.tree.children(n).map(|c| disk.bytes(c)).sum::<u64>();
+                    own -= disk.children(n).map(|c| disk.bytes(c)).sum::<u64>();
                     kind = Kind::Other as usize;
-                    todo.extend(disk.tree.children(n));
+                    todo.extend(disk.children(n));
                 } else {
                     expected.file = expected.file.max(own);
                 }
@@ -254,8 +466,56 @@ mod tests {
                 expected.age[usize::from(class >> 4)] += own;
             }
             let found = disk.totals(folder);
-            assert!(found.kind == expected.kind && found.age == expected.age && found.file == expected.file);
+            assert!(found == expected);
+            assert_eq!(disk.files(folder), disk.tree.files[folder as usize]);
+            assert_eq!(disk.size(folder), disk.tree.size[folder as usize]);
         }
+    }
+
+    #[test]
+    fn a_filter_counts_what_matches_and_nothing_else() {
+        let disk = crate::synthetic::disk(20_000);
+        for text in
+            ["archive", "type:video", "ext:pak size:>1GB", "node_modules", "-type:other", "nothing like it"]
+        {
+            let query = Query::parse(text).unwrap();
+            let matches = query.matches(&disk, &AtomicBool::new(false)).unwrap();
+            let part = disk.filter(&query, &AtomicBool::new(false)).unwrap();
+            assert!(part.id != disk.id && part.is_filtered());
+            for &folder in disk.folders() {
+                let (mut bytes, mut files, mut any) = (0, 0, false);
+                let mut todo = vec![folder];
+                while let Some(n) = todo.pop() {
+                    any |= matches[n as usize];
+                    if disk.is_folder(n) {
+                        todo.extend(disk.children(n));
+                        if matches[n as usize] {
+                            bytes += disk.bytes(n) - disk.children(n).map(|c| disk.bytes(c)).sum::<u64>();
+                        }
+                    } else if matches[n as usize] {
+                        bytes += disk.bytes(n);
+                        files += disk.tree.files[n as usize];
+                    }
+                }
+                assert_eq!((part.bytes(folder), part.files(folder)), (bytes, files), "{text}");
+                assert_eq!(part.is_shown(folder), any, "{text}: {}", disk.path(folder));
+                assert_eq!(part.by_age(folder).iter().sum::<u64>(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_types_go_by_place() {
+        let disk = crate::synthetic::disk(20_000);
+        let find = |path: &str| {
+            let is = |&n: &u32| disk.path(n).eq_ignore_ascii_case(path);
+            (0..disk.tree.len() as u32).find(is).unwrap_or_else(|| panic!("{path}"))
+        };
+        assert_eq!(disk.kind(find(r"C:\pagefile.sys")), Kind::Other);
+        let windows = find(r"C:\Windows");
+        let all = (0..disk.tree.len() as u32).filter(|&n| !disk.is_folder(n));
+        let inside: Vec<u32> = all.filter(|&n| disk.ancestors(n).contains(&windows)).collect();
+        assert!(!inside.is_empty() && inside.iter().all(|&n| disk.kind(n) != Kind::Other));
     }
 
     #[test]

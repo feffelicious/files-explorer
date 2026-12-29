@@ -2,10 +2,13 @@
 
 use crate::disk::Disk;
 use crate::layout::follow;
+use crate::query::Query;
 use std::fmt::Write as _;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 const PHASE_SECONDS: f32 = 4.0;
+const SEARCHES: [&str; 5] = ["a", "setup", "*.dll", "type:video size:>1GB", r"path:\windows\"];
 const PHASES: [&str; 4] = ["Zooming", "Scrolling", "Resizing", "Pointing"];
 
 pub struct Measure {
@@ -37,6 +40,25 @@ pub struct Drive {
 pub struct Report {
     pub rows: Vec<(&'static str, usize, [f32; 4])>,
     pub setting: String,
+    /// Time from start to a window with something in it, in milliseconds.
+    pub launch: f32,
+    /// The slowest search, in milliseconds.
+    pub search: f32,
+}
+
+/// Times a few searches, among them short ones that match nearly everything.
+fn slowest_search(disk: &Disk) -> f32 {
+    let time = |text: &str| {
+        let query = Query::parse(text).expect("is valid");
+        // Twice, as the first one may have to fetch memory for the names.
+        let run = |_| {
+            let start = Instant::now();
+            disk.filter(&query, &AtomicBool::new(false));
+            start.elapsed().as_secs_f32() * 1000.0
+        };
+        (0..2).map(run).fold(f32::MAX, f32::min)
+    };
+    SEARCHES.iter().map(|text| time(text)).fold(0.0, f32::max)
 }
 
 impl Measure {
@@ -90,7 +112,7 @@ impl Measure {
         Some(drive)
     }
 
-    pub fn report(&self, setting: String) -> Report {
+    pub fn report(&self, disk: &Disk, setting: String, launch: f32) -> Report {
         let rows = PHASES.iter().zip(&self.frames).map(|(name, frames)| {
             let at = |of: fn(&Frame) -> f32, q: f32| {
                 let mut v: Vec<f32> = frames.iter().map(of).collect();
@@ -105,17 +127,21 @@ impl Measure {
             ];
             (*name, frames.len(), values)
         });
-        Report { rows: rows.collect(), setting }
+        Report { rows: rows.collect(), setting, launch, search: slowest_search(disk) }
     }
 }
 
 fn largest_folder(disk: &Disk, location: u32) -> Option<u32> {
     let inside = follow(disk, location);
-    disk.tree.children(inside).filter(|&c| disk.is_folder(c)).max_by_key(|&c| disk.bytes(c))
+    disk.children(inside).filter(|&c| disk.is_folder(c)).max_by_key(|&c| disk.bytes(c))
 }
 
 impl Report {
     pub const COLUMNS: [&str; 6] = ["", "Frames", "Typical", "99% within", "Slowest", "Work, 99%"];
+
+    pub fn others(&self) -> String {
+        format!("Start-up: {:.0} ms. Slowest search: {:.0} ms.", self.launch, self.search)
+    }
 
     pub fn text(&self) -> String {
         let mut out = format!(
@@ -132,7 +158,7 @@ impl Report {
                 let _ = write!(out, "{v:>12.1}");
             }
         }
-        out.push('\n');
+        let _ = writeln!(out, "\n{}", self.others());
         out
     }
 }

@@ -36,6 +36,29 @@ impl Kind {
             .unwrap_or(&Kind::Other)
     }
 
+    /// What files of no known type are, if they are in a folder with this name.
+    /// `top` tells whether it is directly on the drive.
+    pub fn of_place(name: &[u8], top: bool) -> Option<Self> {
+        let is = |names: &[&[u8]]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        if top && is(&[b"Windows", b"Program Files", b"Program Files (x86)"]) {
+            return Some(Kind::Program);
+        }
+        let games: [&[u8]; 8] = [
+            b"steamapps",
+            b"Epic Games",
+            b"XboxGames",
+            b"GOG Games",
+            b"Riot Games",
+            b"EA Games",
+            b"Origin Games",
+            b"Ubisoft Game Launcher",
+        ];
+        if is(&games) {
+            return Some(Kind::Game);
+        }
+        is(&[b"node_modules", b".git", b"site-packages", b".cargo"]).then_some(Kind::Document)
+    }
+
     /// Goes by the file name's extension.
     pub fn of(name: &[u8]) -> Self {
         // Memory that Windows keeps on disk, not drivers.
@@ -88,6 +111,9 @@ mod tests {
         {
             assert_eq!(Kind::of(other), Kind::Other);
         }
+        assert_eq!(Kind::of_place(b"SteamApps", false), Some(Kind::Game));
+        assert_eq!(Kind::of_place(b"windows", true), Some(Kind::Program));
+        assert_eq!(Kind::of_place(b"windows", false), None);
         for k in ALL {
             assert_eq!(Kind::from_index(k as u8), k);
         }

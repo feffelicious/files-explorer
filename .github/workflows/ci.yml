@@ -47,17 +47,6 @@ jobs:
         with:
           name: files-explorer-windows-x64
           path: target/release/files-explorer.exe
-      # Runners have administrator rights, so this covers live volumes and the
-      # Windows file layout call. The timings say little: the disk is virtual and shared.
-      - name: Benchmark the runner's own drive
-        shell: pwsh
-        run: |
-          $scan = & target/release/fxbench.exe scan C: 2>&1 | Out-String
-          $out = $scan + (& target/release/fxbench.exe C: --runs 3 2>&1 | Out-String)
-          $code = $LASTEXITCODE
-          Write-Output $out
-          Write-Output ("::notice title=fxbench C:::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
-          exit $code
       # Here the helper starts without a question.
       - name: Scan through the helper
         shell: pwsh
@@ -82,3 +71,24 @@ jobs:
       - name: Take pictures
         shell: pwsh
         run: tests/pictures.ps1 target/release/files-explorer.exe
+
+  # On its own, as it takes longer than everything else together.
+  benchmark:
+    needs: windows-release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: fxbench-windows-x64
+      # Runners have administrator rights, so this covers live volumes and the
+      # Windows file layout call. The timings say little: the disk is virtual and shared.
+      - name: Benchmark the runner's own drive
+        shell: pwsh
+        run: |
+          $scan = & ./fxbench.exe scan C: 2>&1 | Out-String
+          $out = $scan + (& ./fxbench.exe C: --runs 3 2>&1 | Out-String)
+          $code = $LASTEXITCODE
+          Write-Output $out
+          Write-Output ("::notice title=fxbench C:::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          exit $code

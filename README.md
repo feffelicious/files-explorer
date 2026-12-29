@@ -2,7 +2,7 @@
 
 A fast disk space overview for Windows. Working name, early days: see the [spec](docs/SPEC.md).
 
-It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree and as a summary. Search, file actions and live updates are not in it yet.
+It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree, as lists of the largest files and of file types, and as a summary. File actions and live updates are not in it yet.
 
 ## Using it
 
@@ -14,10 +14,29 @@ Choose a drive, choose a folder, or drop a folder on the window.
 - Only a small helper gets those rights. It can do nothing but read which files there are, and it ends with the program. Nothing on the drive is changed.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.
+- Click a column's name in the folder tree to sort by it. More columns appear when you make that part wider.
 - Arrow keys and Enter work in the folder tree. F5 scans again and keeps your place.
 - **More** has light and dark colours, and a smoothness test that moves things around for 16 seconds and times every frame.
 
 `files-explorer.exe --made-up` shows drives that do not exist, for trying it out.
+
+### Searching
+
+Ctrl+F goes to the search box, Escape clears it. Everything on screen then shows only what matches, with sizes to go with it. **Filter** has the most common ones to click.
+
+| Type | To find |
+| --- | --- |
+| `holiday` | Files with this in their name, or in the name of a folder they are in |
+| `"my holiday"` | The same with a space in it |
+| `*.tmp`, `img_??.jpg` | Names that look like this. `*` is anything, `?` one character |
+| `ext:mp4,mkv` | File extensions |
+| `type:video` | Also `picture`, `document`, `archive`, `program`, `game` and `other` |
+| `size:>1GB`, `size:10MB..50MB` | Size on disk |
+| `modified:<2024`, `modified:2025-03` | When it was last changed: a year, month or day |
+| `path:users\anna` | A part of the whole path |
+| `-ext:dll` | Everything but this. Works with all of the above |
+
+Several of them together find what matches all.
 
 ## Running the benchmark
 
