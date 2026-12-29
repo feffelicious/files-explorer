@@ -254,4 +254,48 @@ mod tests {
         assert_eq!(mft.fetch(100).unwrap().unwrap().files[0].record, 100);
         std::fs::remove_file(&path).unwrap();
     }
+
+    /// A crafted USB stick must not be able to crash the scan, which runs as
+    /// administrator. Damages the boot sector and the MFT, its own records most of all.
+    #[test]
+    #[cfg(unix)]
+    fn damaged_volumes_never_panic() {
+        use std::os::unix::fs::FileExt;
+        let path = std::env::temp_dir().join(format!("fxbench-damaged-{}.img", std::process::id()));
+        image(&path, 300).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let options = Options { readers: 1, parsers: 1, chunk: 1 << 20, skip_unused: true };
+        let mut rng = Random(0x9E37_79B9_7F4A_7C15);
+        let (mut opened, mut placed) = (0, 0);
+        for _ in 0..1000 {
+            let mut undo = Vec::new();
+            for _ in 0..1 + rng.below(4) {
+                let mft = MFT_LCN * CLUSTER;
+                let at = match rng.below(4) {
+                    0 => rng.below(90),
+                    1 => mft + rng.below(1024),
+                    2 => mft + 6 * 1024 + rng.below(1024),
+                    _ => mft + rng.below(324 * 1024),
+                };
+                let mut old = [0];
+                file.read_exact_at(&mut old, at).unwrap();
+                undo.push((at, old));
+                file.write_all_at(&[rng.next() as u8], at).unwrap();
+            }
+            if let Ok(mft) = Mft::open(&Source::new(path.to_str().unwrap())) {
+                opened += 1;
+                let _ = mft.used_bytes();
+                if let Ok(scan) = mft.scan(options) {
+                    let t = fx_index::Tree::build(scan.batches);
+                    placed += u32::from(t.totals.unplaced < 10);
+                }
+            }
+            for (at, old) in undo.into_iter().rev() {
+                file.write_all_at(&old, at).unwrap();
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+        // Otherwise the damage is too thorough to test anything but the first check.
+        assert!(opened > 300 && placed > 150, "{opened} opened, {placed} nearly whole");
+    }
 }
