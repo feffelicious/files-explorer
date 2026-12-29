@@ -145,7 +145,7 @@ mod live {
             let reader = source.open()?;
             let geometry = Geometry::parse(&reader.read_range(0, 512)?)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let mut out = [0; 80];
+            let mut out = vec![0; 128];
             let len = ioctl(reader.file(), FSCTL_QUERY_USN_JOURNAL, &[], &mut out)?;
             let field = |i| u64_at(&out[..len], i).ok_or_else(malformed);
             let (journal, first, next) = (field(0)?, field(8)?, field(16)?);
@@ -246,7 +246,8 @@ mod live {
             let all = Mutex::new(Ok(Batch::default()));
             let work = |reader: &Reader| -> io::Result<()> {
                 let mut mine = Batch::default();
-                let mut out = vec![0; 12 + self.geometry.record_size as usize];
+                // Windows wants room for a little more than it says.
+                let mut out = vec![0; 64 + self.geometry.record_size as usize];
                 while let Some(part) = records.chunks(EACH).nth(next.fetch_add(1, Relaxed)) {
                     for &record in part {
                         self.file(reader, record, &mut out, &mut mine)?;
