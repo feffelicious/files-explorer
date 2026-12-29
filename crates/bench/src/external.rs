@@ -5,7 +5,10 @@ use crate::measure::ms;
 use serde::Serialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Longer than any sensible scan. Guards against a program that stops to ask something.
+const LIMIT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Serialize)]
 pub struct External {
@@ -15,7 +18,18 @@ pub struct External {
 
 pub fn time(command: &mut Command) -> Result<f64> {
     let start = Instant::now();
-    let status = command.stdout(Stdio::null()).status()?;
+    let mut child = command.stdout(Stdio::null()).spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > LIMIT {
+            child.kill()?;
+            child.wait()?;
+            return Err(format!("no answer after {} seconds, stopped it", LIMIT.as_secs()).into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
     let elapsed = ms(start.elapsed());
     if status.success() { Ok(elapsed) } else { Err(format!("the program failed: {status}").into()) }
 }

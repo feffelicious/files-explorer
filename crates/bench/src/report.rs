@@ -53,7 +53,8 @@ struct Volume {
     index_bytes_per_node: f64,
 }
 
-/// Reading the MFT without parsing it: no scanner can be faster than this.
+/// Reading the MFT from the disk without parsing it. The raw scan cannot be faster.
+/// The Windows call can, when Windows already holds the MFT in memory.
 #[derive(Serialize)]
 struct Floor {
     readers: usize,
@@ -67,17 +68,22 @@ struct Method {
     threads: usize,
     readers: Option<usize>,
     chunk_kib: Option<usize>,
+    /// The first run, not part of the median. For the Windows call it is the one
+    /// that profits least from the MFT being cached in memory by earlier runs.
+    first_ms: f64,
     median_ms: f64,
     runs: Vec<Run>,
 }
 
 impl Method {
-    fn new(threads: usize, raw: Option<Options>, runs: Vec<Run>) -> Self {
+    fn new(threads: usize, raw: Option<Options>, mut runs: Vec<Run>) -> Self {
+        let first_ms = runs.remove(0).total_ms;
         let totals: Vec<_> = runs.iter().map(|r| r.total_ms).collect();
         Self {
             threads,
             readers: raw.map(|o| o.readers),
             chunk_kib: raw.map(|o| o.chunk / 1024),
+            first_ms,
             median_ms: median(&totals),
             runs,
         }
@@ -92,7 +98,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
     let (disk, bus) = disk(source, mft);
     println!("{disk} ({bus}) | MFT {:.2} GB in {} piece(s)\n", gb(mft.size), mft.fragments());
 
-    println!("Disk floor: reading the MFT, no parsing");
+    println!("Disk floor: reading the MFT from disk, no parsing");
     let mut floor = Vec::new();
     for chunk_kib in [1024, 4096] {
         for readers in [1, 2, 4, 8, 16, 32] {
@@ -119,20 +125,17 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
     let layout_threads = args.parsers.unwrap_or_else(cores);
     let (mut one, mut many) = (Vec::new(), Vec::new());
     let mut layout_works = cfg!(windows) && source.is_live();
-    // Methods take turns, so that background load hits them alike. Round 0 is a warm-up.
-    for round in 0..=runs {
+    // Methods take turns, so that background load hits them alike. Round 0 is reported apart.
+    for _ in 0..=runs {
         let (run, t) = measure::raw(source, options)?;
         tree = t;
-        if round > 0 {
-            raw_runs.push(run);
-        }
+        raw_runs.push(run);
         for (threads, list) in [(1, &mut one), (layout_threads, &mut many)] {
             if !layout_works {
                 continue;
             }
             match layout(source, threads) {
-                Ok((run, _)) if round > 0 => list.push(run),
-                Ok(_) => {}
+                Ok((run, _)) => list.push(run),
                 Err(e) => {
                     problems.push(format!("file layout query with {threads} thread(s): {e}"));
                     layout_works = false;
@@ -141,7 +144,7 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         }
     }
     let raw = Method::new(options.parsers, Some(options), raw_runs);
-    let of = |threads, runs: Vec<Run>| (!runs.is_empty()).then(|| Method::new(threads, None, runs));
+    let of = |threads, runs: Vec<Run>| (runs.len() > 1).then(|| Method::new(threads, None, runs));
     let (one, many) = (of(1, one), of(layout_threads, many));
     line("raw MFT", &raw);
     for (name, m) in [("Windows call, 1 thread", &one), ("Windows call, parallel", &many)] {
@@ -206,10 +209,10 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
     );
     let gap = used as f64 - t.allocated as f64;
     println!(
-        "  Found {:.2} GB of {:.2} GB used: {:+.3}% not accounted for",
+        "  Found {:.2} GB of {:.2} GB used: {:.3}% not accounted for",
         gb(t.allocated),
         gb(used),
-        gap / used.max(1) as f64 * 100.0
+        (gap / used.max(1) as f64 * 100.0).abs()
     );
     println!("  Index: {} bytes per name", volume.index_bytes_per_node);
     if t.stats.torn + t.stats.damaged > 0 {
@@ -265,9 +268,10 @@ fn line(name: &str, m: &Method) {
     let pick = |f: fn(&Run) -> f64| median(&m.runs.iter().map(f).collect::<Vec<_>>());
     let totals: Vec<_> = m.runs.iter().map(|r| r.total_ms).collect();
     println!(
-        "  {name:<24}{:>8.0} ms   {:<16} read and parse {:.0}, tree {:.0}",
+        "  {name:<24}{:>8.0} ms   {:<16} first {:.0}, read and parse {:.0}, tree {:.0}",
         m.median_ms,
         spread(&totals),
+        m.first_ms,
         pick(|r| r.scan_ms),
         pick(|r| r.tree_ms)
     );

@@ -24,9 +24,10 @@ Leave out `--wiztree` if it is not installed. It takes around a minute, prints a
 
 | Line | Meaning |
 | --- | --- |
-| Disk floor | Time to read the MFT without looking at it. No scanner can be faster on that drive |
+| Disk floor | Time to read the MFT from disk without parsing it. The raw scan cannot be faster |
 | raw MFT | Our own reading and parsing, up to a finished folder tree with sizes |
-| Windows call | The same result through `FSCTL_QUERY_FILE_LAYOUT`, where Windows does the parsing |
+| Windows call | The same result through `FSCTL_QUERY_FILE_LAYOUT`, where Windows does the parsing. It can beat the disk floor when Windows already has the MFT in memory |
+| first | The first run of each method, before repeated runs have warmed up any caches |
 | Whole programs | Launch to exit for our scan and for WizTree, measured the same way |
 | Not accounted for | Space Windows reports as used that the scan did not find |
 

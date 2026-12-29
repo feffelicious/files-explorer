@@ -57,7 +57,7 @@ macOS and Linux, duplicate finding, move/rename/copy, permanent delete, file rec
 
 ## 4. How fast can it be?
 
-An MFT scan reads one record per file, usually 1 KB (4 KB on some disks). The disk therefore sets a floor that no tool can beat:
+An MFT scan reads one record per file, usually 1 KB (4 KB on some disks). Reading that from disk sets a floor:
 
 | Files | MFT size | NVMe, 3 GB/s | SATA SSD, 0.5 GB/s | Hard disk, 0.15 GB/s |
 | --- | --- | --- | --- | --- |
@@ -65,9 +65,11 @@ An MFT scan reads one record per file, usually 1 KB (4 KB on some disks). The di
 | 3 million | 2.9 GiB | 1.0 s | 6.1 s | 20 s |
 | 10 million | 9.5 GiB | 3.4 s | 20 s | 68 s |
 
-Two consequences:
+Windows may already hold part of the MFT in memory. A scan that goes through Windows (`FSCTL_QUERY_FILE_LAYOUT`) can then beat this floor, which a raw read cannot. The first test on a live drive showed exactly that: on a slow virtual disk (0.25 GB/s, 1.4M files) the raw scan took 5.9 s and the Windows call 2.6 s, with caches warm. Measurements on the reference machine decide which method v1 uses, or when to use which.
 
-- On SATA and hard disks every good MFT scanner ends up close to the floor. A large win over WizTree is only possible on fast NVMe drives, where parsing becomes the bottleneck.
+Consequences:
+
+- On SATA and hard disks every scanner that reads the raw MFT ends up close to the floor. A large win over WizTree is only possible on fast NVMe drives, where parsing becomes the bottleneck.
 - The reference machine has NVMe drives, so parsing speed is where the engineering effort goes. SATA and hard disks must work well but are not tuned for in v1.
 - The way to be dramatically faster is **not to read the MFT again**. That is why the saved index and journal catch-up (section 6.4) belong in v1.
 
