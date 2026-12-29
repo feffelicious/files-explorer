@@ -7,7 +7,7 @@ use fx_volume::{Piece, Sink, Source, in_order};
 use std::fmt::Write as _;
 use std::io;
 use std::ops::ControlFlow;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const RESULT: &str = "files-explorer-scan.txt";
@@ -43,7 +43,9 @@ fn compare(drive: char, out: &mut String) -> io::Result<()> {
     let start = Instant::now();
     let session = fx_ipc::start_helper(0)?;
     let _ = writeln!(out, "Helper ready after {} ms", start.elapsed().as_millis());
-    stop(&session, drive, out)?;
+    for _ in 0..2 {
+        stop(&session, drive, out)?;
+    }
     // The first run finds nothing in memory, so take turns.
     let source = Source::new(&format!("{drive}:"));
     let mut last = Vec::new();
@@ -69,9 +71,15 @@ fn compare(drive: char, out: &mut String) -> io::Result<()> {
 
 fn stop(session: &Session, drive: char, out: &mut String) -> io::Result<()> {
     let start = Instant::now();
-    match session.scan(drive, &|_| ControlFlow::Break(())) {
+    let first = OnceLock::new();
+    let sink = |_| {
+        first.get_or_init(|| start.elapsed().as_millis());
+        ControlFlow::Break(())
+    };
+    match session.scan(drive, &sink) {
         Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-            let _ = writeln!(out, "Stopped after {} ms", start.elapsed().as_millis());
+            let (first, end) = (first.get().copied().unwrap_or(0), start.elapsed().as_millis());
+            let _ = writeln!(out, "Stopped after {} ms, {first} ms after the start", end - first);
             Ok(())
         }
         Err(e) => Err(e),

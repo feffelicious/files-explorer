@@ -3,11 +3,15 @@ param([string]$App)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
-function Show([string]$Name, [string[]]$Arguments, [int]$Seconds) {
+function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [string]$Keys) {
     $options = @{ FilePath = $App; PassThru = $true }
     if ($Arguments) { $options.ArgumentList = $Arguments }
     $process = Start-Process @options
     Start-Sleep $Seconds
+    if ($Keys) {
+        [System.Windows.Forms.SendKeys]::SendWait($Keys)
+        Start-Sleep 5
+    }
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
     $graphics = [System.Drawing.Graphics]::FromImage($picture)
@@ -28,4 +32,5 @@ function Show([string]$Name, [string[]]$Arguments, [int]$Seconds) {
 
 Show 'start' @('--dark') 5
 Show 'drive' @('C:', '--dark') 25
+Show 'search' @('C:', '--light') 15 '^fgit size:>1MB'
 Show 'folder' @('"C:\Program Files"', '--light') 15

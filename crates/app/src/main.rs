@@ -33,6 +33,8 @@ use views::Pane;
 use window::{Action, ColorBy, View, Window, outwards};
 
 const NAME: &str = "Files Explorer";
+/// Of the window, when the screen is large enough.
+const SIZE: [f32; 2] = [1440.0, 860.0];
 /// How many scanned folders to keep in memory. Drives are all kept.
 const FOLDERS_KEPT: usize = 3;
 
@@ -577,8 +579,10 @@ fn unreadable(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        // The second time this is called, the first picture has been shown.
-        if ui.ctx().cumulative_frame_nr() > 0 && self.launch.is_none() {
+        if ui.ctx().cumulative_frame_nr() == 0 {
+            fit(ui.ctx());
+        } else if self.launch.is_none() {
+            // The first picture has been shown.
             self.launch = Some(self.started.elapsed().as_secs_f32() * 1000.0);
         }
         self.receive();
@@ -719,6 +723,17 @@ fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
     }
 }
 
+/// Fills the screen if the window would not fit next to the taskbar.
+fn fit(ctx: &egui::Context) {
+    const TASKBAR_AND_TITLE: f32 = 90.0;
+    let small = ctx.input(|i| {
+        i.viewport().monitor_size.is_some_and(|m| m.x < SIZE[0] || m.y < SIZE[1] + TASKBAR_AND_TITLE)
+    });
+    if small {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+    }
+}
+
 fn setting(gpu: &str, disk: &Disk, ctx: &egui::Context) -> String {
     let size = ctx.content_rect().size() * ctx.pixels_per_point();
     let items = count_text(disk.tree.len() as u64);
@@ -817,7 +832,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
-            .with_inner_size([1440.0, 860.0])
+            .with_inner_size(SIZE)
             .with_min_inner_size([900.0, 520.0]),
         centered: true,
         ..Default::default()
