@@ -42,7 +42,7 @@ fn shared(all: Vec<u32>) -> Vec<AtomicU32> {
 
 /// All files of all batches, numbered through.
 struct Files {
-    batches: Vec<Batch>,
+    batches: Vec<Vec<FileEntry>>,
     /// Number of the first file in each batch.
     first: Vec<u32>,
     by_record: Lookup,
@@ -52,8 +52,7 @@ impl Files {
     /// Neighbouring files are nearly always in the same batch, which `near` remembers.
     fn get(&self, record: u32, near: &mut usize) -> Option<&FileEntry> {
         let n = self.by_record.get(record)?;
-        let inside =
-            |b: usize| n.checked_sub(self.first[b]).and_then(|i| self.batches[b].files.get(i as usize));
+        let inside = |b: usize| n.checked_sub(self.first[b]).and_then(|i| self.batches[b].get(i as usize));
         inside(*near).or_else(|| {
             *near = self.first.partition_point(|&f| f <= n) - 1;
             inside(*near)
@@ -79,7 +78,7 @@ struct Part<'a> {
     names: &'a mut [u8],
 }
 
-pub fn build(batches: Vec<Batch>, threads: usize) -> Tree {
+pub fn build(mut batches: Vec<Batch>, threads: usize) -> Tree {
     let links: usize = batches.iter().map(|b| b.links.len()).sum();
     let name_bytes: usize = batches.iter().map(|b| b.names.len()).sum();
     // The group of system files is one more.
@@ -127,17 +126,24 @@ pub fn build(batches: Vec<Batch>, threads: usize) -> Tree {
 
     let records = parallel(&groups, |g| highest_record(&batches[g.clone()])).into_iter().max().flatten();
     let records = records.map_or(0, |r| r as usize + 1);
-    let mut first = Vec::with_capacity(batches.len());
+    let mut files = Files { batches: Vec::new(), first: Vec::new(), by_record: Lookup::new(records) };
     let mut count = 0;
-    for b in &batches {
-        first.push(count);
+    for b in &mut batches {
+        files.first.push(count);
         count += u32::try_from(b.files.len()).expect("fewer files than fit in 32 bits");
+        files.batches.push(std::mem::take(&mut b.files));
     }
-    let files = Files { batches, first, by_record: Lookup::new(records) };
+    // There are few of these. Everything else in the batches is freed as soon as it is copied.
+    let continued: Vec<_> = batches.iter_mut().flat_map(|b| std::mem::take(&mut b.parts)).collect();
+    let unreadable: Vec<_> = batches.iter_mut().flat_map(|b| std::mem::take(&mut b.unreadable)).collect();
+    let mut batches = batches.into_iter();
     let totals = scope(|s| {
-        let run = |(part, g): (&'_ mut Part<'_>, &Range<usize>)| part.copy(&files, g.clone());
-        let running: Vec<_> = parts.iter_mut().zip(&groups).map(|job| s.spawn(move || run(job))).collect();
-        running.into_iter().map(join).collect::<Vec<_>>()
+        let files = &files;
+        let jobs = parts.iter_mut().zip(&groups).map(|(part, g)| {
+            let batches: Vec<Batch> = batches.by_ref().take(g.len()).collect();
+            s.spawn(move || part.copy(files, g.start, batches))
+        });
+        jobs.collect::<Vec<_>>().into_iter().map(join).collect::<Vec<_>>()
     });
     for part in totals {
         t.totals.add(&part);
@@ -157,7 +163,7 @@ pub fn build(batches: Vec<Batch>, threads: usize) -> Tree {
 
     // Records that continue a file described elsewhere.
     let mut near = 0;
-    for part in files.batches.iter().flat_map(|b| &b.parts) {
+    for part in &continued {
         let Some(f) = files.get(part.base, &mut near).filter(|f| f.sequence == part.base_sequence) else {
             continue;
         };
@@ -168,8 +174,7 @@ pub fn build(batches: Vec<Batch>, threads: usize) -> Tree {
             t.size[n] = part.size.unwrap_or(t.size[n]);
         }
     }
-    let unreadable = files.batches.iter().flat_map(|b| &b.unreadable);
-    t.unreadable = unreadable.filter_map(|&r| nodes.get(r)).collect();
+    t.unreadable = unreadable.iter().filter_map(|&r| nodes.get(r)).collect();
     t.unreadable.sort_unstable();
     // Giving back this much memory takes a while, and nothing depends on it.
     std::thread::spawn(move || drop(files));
@@ -254,11 +259,11 @@ impl<'a> Part<'a> {
         part
     }
 
-    /// Copies the names and notes every file under its record number.
-    fn copy(&mut self, files: &Files, batches: Range<usize>) -> Totals {
+    /// Copies the names and notes every file under its record number. `number` is that of the first batch.
+    fn copy(&mut self, files: &Files, number: usize, batches: Vec<Batch>) -> Totals {
         let mut totals = Totals::default();
         let (mut at, mut name_at) = (0, 0);
-        for (b, &first) in files.batches[batches.clone()].iter().zip(&files.first[batches]) {
+        for (number, b) in (number..).zip(batches) {
             self.names[name_at..name_at + b.names.len()].copy_from_slice(&b.names);
             let names = self.first_name + name_at as u32;
             name_at += b.names.len();
@@ -271,7 +276,7 @@ impl<'a> Part<'a> {
                 self.parent_sequence[at] = l.parent_sequence;
                 at += 1;
             }
-            for (n, f) in (first..).zip(&b.files) {
+            for (n, f) in (files.first[number]..).zip(&files.batches[number]) {
                 files.by_record.set(f.record, n);
                 if f.is_dir {
                     totals.folders += 1;

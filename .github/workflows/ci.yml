@@ -44,7 +44,8 @@ jobs:
       - name: Benchmark the runner's own drive
         shell: pwsh
         run: |
-          $out = & target/release/fxbench.exe C: --runs 3 2>&1 | Out-String
+          $scan = & target/release/fxbench.exe scan C: 2>&1 | Out-String
+          $out = $scan + (& target/release/fxbench.exe C: --runs 3 2>&1 | Out-String)
           $code = $LASTEXITCODE
           Write-Output $out
           Write-Output ("::notice title=fxbench C:::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))

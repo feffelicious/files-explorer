@@ -187,7 +187,7 @@ Rules for the helper:
 2. Note the journal's current position **before** reading anything (used in step 7).
 3. Read the MFT's allocation bitmap and skip long unused stretches.
 4. Read in large chunks (start with 4 MiB), several in flight, bypassing the Windows file cache. Hard disks get a sequential pattern.
-5. Parse chunks in parallel on all cores. Verify each record's integrity markers. Records caught mid-write are fetched again through Windows.
+5. Parse chunks in parallel on all cores. Verify each record's integrity markers. Records caught mid-write are read again a moment later.
 6. Merge files whose metadata spans several records, link children to parents, then sum sizes from the bottom up.
 7. Replay the journal from slightly before the position in step 2. This picks up changes made during the scan, and recent ones not yet written to the MFT on disk.
 
@@ -200,6 +200,7 @@ Step 7 is what makes a scan of a drive in use consistent, and it is the same cod
 Used without admin rights, for folders, and for every file system other than NTFS.
 
 - Worker threads list directories with large buffers, using calls that return size, allocated size and file ID together, so no file has to be opened.
+- On NTFS the file ID holds the MFT record number. The walk therefore produces the same kind of records as an MFT scan and goes through the same code from there on, and hard links are recognised in both.
 - Parallelism depends on the device: high for SSDs, one or two threads for hard disks, limited for network shares.
 - Junctions, symbolic links and mount points are listed but not followed, so nothing is counted twice and loops cannot occur.
 - Folders that cannot be read are marked, and counted in the status bar.
@@ -298,7 +299,9 @@ Each milestone ends with something that can be run and judged.
 
 M0 comes first because it tests the two assumptions the rest depends on: that we can match WizTree, and that egui can look good enough.
 
-**Status.** M0's prototype half is done: egui is accepted, and on the reference machine (1.9M files, 4K at 240 Hz) 99% of frames came within 6.3 ms when zooming and 4.9 ms when scrolling and pointing. Resizing took 19.9 ms, over P8's 16.7. Its work per frame has since been cut to about a third, which is still to be confirmed on that machine. The benchmark results from there are still missing. M1 has started.
+**Status.** M0's prototype half is done: egui is accepted, and on the reference machine (1.9M files, 4K at 240 Hz) 99% of frames came within 6.3 ms when zooming and 4.9 ms when scrolling and pointing. Resizing took 19.9 ms, over P8's 16.7. Its work per frame has since been cut to about a third, which is still to be confirmed on that machine. The benchmark results from there are still missing.
+
+M1 is under way. Working: MFT scan, directory walk, index, and all size rules of section 6.5, checked against ntfs-3g on real images. On a 4-core cloud machine with 3 million files, building the tree now takes about 175 ms instead of 300, and the totals by type and age 140 ms instead of 385. Memory (P10): the finished index needs 76 bytes per file, names included. During a scan of 3 million files the peak is 484 MB, which is above the 450 MB that P10 allows. Still open: P1 and P6 against WizTree, P2 and P3 on the reference machine, and the peak memory.
 
 ## 9. Risks
 

@@ -19,6 +19,8 @@ Close programs that use the disk heavily, then open Terminal **as administrator*
 
 Leave out `--wiztree` if it is not installed. It takes around a minute, prints a report and writes `fxbench-C.json`.
 
+Without administrator rights, folders can be scanned by listing them: `.\fxbench.exe walk C:\`. Here too, `--wiztree` compares with WizTree doing the same.
+
 - The drive is opened for reading only. The only files written are the report and WizTree's empty export, which is deleted afterwards.
 - The report contains timings, counts, and the names of the Windows version, processor and disk model. It contains no file names.
 - The program is not signed, so Windows may warn about it.
