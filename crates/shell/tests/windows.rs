@@ -214,24 +214,32 @@ fn long_paths_go_or_stay_but_do_not_vanish() {
     assert!(plain.as_os_str().len() > 300);
     let result = recycle(&[Item { path: wide(&plain), is_dir: false, record: None }]);
     println!("a long path: {result:?}");
-    if result[0].is_ok() {
-        assert!(!file.exists());
-        let bin = dir.0.ancestors().last().unwrap().join("$Recycle.Bin");
-        for note in
-            fs::read_dir(bin).unwrap().flatten().flat_map(|d| fs::read_dir(d.path())).flatten().flatten()
-        {
-            if note.file_name().to_str().unwrap().starts_with("$I") {
-                println!(
-                    "{:?} {}",
-                    note.path(),
-                    String::from_utf8_lossy(&fs::read(note.path()).unwrap()).replace('\0', "")
-                );
-            }
-        }
-        assert_eq!(in_bin(&plain).len(), 1);
-        take_out(&plain);
-    } else {
+    if result[0].is_err() {
         assert!(file.exists());
+        return;
+    }
+    assert!(!file.exists());
+    // The Recycle Bin has the path in the long form.
+    let found = in_bin(&file);
+    assert_eq!(found.len(), 1);
+    assert_eq!(fs::read(&found[0].0).unwrap(), b"text");
+    // This is what Explorer does to restore it.
+    let script = format!(
+        "$i = (New-Object -ComObject Shell.Application).Namespace(10).Items() | ? Path -eq '{}'; \
+         \"found $($i.Name)\"; $i.InvokeVerb('undelete')",
+        found[0].0.display()
+    );
+    let mut restore = Command::new("powershell").args(["-NoProfile", "-Command", &script]).spawn().unwrap();
+    for _ in 0..40 {
+        if file.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = restore.kill();
+    println!("it can be restored: {}", file.exists());
+    if !file.exists() {
+        take_out(&file);
     }
 }
 
