@@ -1,8 +1,10 @@
 //! Follows a volume while it is in use, through the journal that NTFS keeps of
 //! all changes. The journal only says which files changed, so each of those is
 //! then looked at again.
+#![cfg_attr(not(windows), allow(dead_code))]
 
-use fx_ntfs::{u16_at, u32_at, u64_at};
+use fx_ntfs::{Batch, u16_at, u32_at, u64_at};
+use std::io;
 
 /// Reasons that also change the folder a file is in.
 const IN_FOLDER: u32 = 0x100 | 0x200 | 0x1000 | 0x2000 | 0x1_0000;
@@ -15,51 +17,101 @@ pub struct Position {
     pub next: u64,
 }
 
-/// What one part of the journal says.
-#[derive(Debug, Default)]
-pub struct Read {
-    /// Where to go on.
-    pub next: u64,
-    /// Files that changed and the folders this concerns, some of them often.
-    pub records: Vec<u32>,
-    /// Entries, whether they were of use or not.
-    pub entries: usize,
+/// One change to one file.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    file: u64,
+    folder: u64,
+    /// Its place in the journal.
+    at: u64,
+    time: u64,
+    reason: u32,
 }
 
-/// Parses what Windows gives for a part of the journal, without the entries
-/// from before `since`. `None` means it is malformed.
-pub fn parse(buf: &[u8], since: u64, out: &mut Read) -> Option<()> {
-    out.next = u64_at(buf, 0)?;
+/// Parses what Windows gives for a part of the journal, and says where to go
+/// on. `None` means it is malformed.
+fn parse(buf: &[u8], mut each: impl FnMut(Entry)) -> Option<u64> {
+    let next = u64_at(buf, 0)?;
     let mut rest = buf.get(8..)?;
     while !rest.is_empty() {
         let len = u32_at(rest, 0)? as usize;
-        let entry = rest.get(..len).filter(|_| len >= 60)?;
+        let e = rest.get(..len).filter(|_| len >= 60)?;
         // A later version may have longer numbers for files, in other places.
-        if u16_at(entry, 4)? == 2 {
-            out.entries += 1;
-            if u64_at(entry, 32)? >= since {
-                let (file, folder) = (u64_at(entry, 8)?, u64_at(entry, 16)?);
-                out.records.extend(record(file));
-                if u32_at(entry, 40)? & IN_FOLDER != 0 {
-                    out.records.extend(record(folder));
-                }
-            }
+        if u16_at(e, 4)? == 2 {
+            each(Entry {
+                file: u64_at(e, 8)?,
+                folder: u64_at(e, 16)?,
+                at: u64_at(e, 24)?,
+                time: u64_at(e, 32)?,
+                reason: u32_at(e, 40)?,
+            });
         }
         rest = &rest[len..];
     }
-    Some(())
+    Some(next)
+}
+
+/// The files that an entry is about: the one that changed, and perhaps the folder it is in.
+fn concerned(e: Entry) -> impl Iterator<Item = u32> {
+    let folder = (e.reason & IN_FOLDER != 0).then_some(e.folder);
+    [Some(e.file), folder].into_iter().flatten().filter_map(record)
 }
 
 fn record(reference: u64) -> Option<u32> {
     fx_ntfs::reference(reference).map(|(record, _)| record)
 }
 
+/// Files that may have changed.
+#[derive(Debug, Default, Clone)]
+pub struct Changes {
+    /// In order, and each once.
+    pub records: Vec<u32>,
+    /// Those that exist, as they are now.
+    pub now: Batch,
+    /// Once these and all before them are applied, the journal counts from here.
+    pub position: Position,
+    /// Nothing more is known at the moment.
+    pub up_to_date: bool,
+}
+
+/// Reasons why a volume cannot be followed, which more trying does not change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// Windows does not keep a journal of this volume.
+    NoJournal,
+    /// The journal is not the one it was, or no longer goes back that far.
+    TooOld,
+}
+
+const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
+const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
+const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
+
+impl Problem {
+    pub fn of(e: &io::Error) -> Option<Self> {
+        match e.raw_os_error()? {
+            ERROR_JOURNAL_NOT_ACTIVE | ERROR_JOURNAL_DELETE_IN_PROGRESS => Some(Self::NoJournal),
+            ERROR_JOURNAL_ENTRY_DELETED => Some(Self::TooOld),
+            _ => None,
+        }
+    }
+}
+
+impl From<Problem> for io::Error {
+    fn from(problem: Problem) -> Self {
+        Self::from_raw_os_error(match problem {
+            Problem::NoJournal => ERROR_JOURNAL_NOT_ACTIVE,
+            Problem::TooOld => ERROR_JOURNAL_ENTRY_DELETED,
+        })
+    }
+}
+
 #[cfg(windows)]
-pub use live::{Changes, Follower, Problem};
+pub use live::{Follower, start};
 
 #[cfg(windows)]
 mod live {
-    use super::{Position, Read, parse};
+    use super::{Changes, Entry, Position, Problem, concerned, parse};
     use crate::source::{AlignedBuf, Reader, Source};
     use crate::win::ioctl;
     use crate::{layout, mft, now};
@@ -74,9 +126,6 @@ mod live {
     const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
     const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
     const FSCTL_GET_NTFS_FILE_RECORD: u32 = 0x0009_0068;
-    const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
-    const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
-    const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
 
     /// Entries do not cross these, so one always starts here.
     const PAGE: u64 = 4096;
@@ -90,48 +139,70 @@ mod live {
     /// ... though not more than so many bytes of it.
     const BEFORE_BYTES: u64 = 16 << 20;
 
-    /// Why a volume can not be followed from a position.
+    /// Windows' journal of a volume.
     #[derive(Debug)]
-    pub enum Problem {
-        /// Windows does not keep a journal of this volume.
-        NoJournal,
-        /// The journal is not the one it was, or no longer goes back that far.
-        TooOld,
-        Other(io::Error),
+    struct Journal {
+        reader: Reader,
+        id: u64,
+        /// The first entry that is still there, and where the next one will be.
+        ends: [u64; 2],
+        buffer: AlignedBuf,
     }
 
-    impl From<io::Error> for Problem {
-        fn from(e: io::Error) -> Self {
-            match e.raw_os_error() {
-                Some(ERROR_JOURNAL_NOT_ACTIVE | ERROR_JOURNAL_DELETE_IN_PROGRESS) => Self::NoJournal,
-                Some(ERROR_JOURNAL_ENTRY_DELETED) => Self::TooOld,
-                _ => Self::Other(e),
+    impl Journal {
+        fn open(source: &Source) -> io::Result<Self> {
+            let reader = source.open()?;
+            let mut out = vec![0; 128];
+            let len = ioctl(reader.file(), FSCTL_QUERY_USN_JOURNAL, &[], &mut out)?;
+            let field = |i| u64_at(&out[..len], i).ok_or_else(malformed);
+            let (id, ends) = (field(0)?, [field(8)?, field(16)?]);
+            Ok(Self { reader, id, ends, buffer: AlignedBuf::new(BUFFER) })
+        }
+
+        /// Goes through all entries from a position on, as long as `each` wants
+        /// more. Says where to go on.
+        fn read(&mut self, mut from: u64, mut each: impl FnMut(Entry) -> bool) -> io::Result<u64> {
+            loop {
+                let mut input = [0u32; 10];
+                for (i, wide) in [(0, from), (8, self.id)] {
+                    input[i] = wide as u32;
+                    input[i + 1] = (wide >> 32) as u32;
+                }
+                // Every reason to write an entry.
+                input[2] = u32::MAX;
+                let len = ioctl(self.reader.file(), FSCTL_READ_USN_JOURNAL, &input, self.buffer.as_mut())?;
+                let mut more = false;
+                let next = parse(&self.buffer.as_mut()[..len], |entry| more = each(entry));
+                let next = next.ok_or_else(malformed)?;
+                if !more || next <= from {
+                    return Ok(next.max(from));
+                }
+                from = next;
             }
         }
     }
 
-    /// Files that may have changed.
-    #[derive(Debug, Default)]
-    pub struct Changes {
-        /// In order, and each once.
-        pub records: Vec<u32>,
-        /// Those that exist, as they are now.
-        pub now: Batch,
-        /// Once these and all before them are applied, the journal counts from here.
-        pub position: Position,
-        /// Nothing more is known at the moment.
-        pub up_to_date: bool,
+    /// Where to follow from after a scan that starts now.
+    pub fn start(source: &Source) -> io::Result<Position> {
+        let mut journal = Journal::open(source)?;
+        let [first, end] = journal.ends;
+        let since = now().saturating_sub(BEFORE);
+        let mut next = None;
+        journal.read((end.saturating_sub(BEFORE_BYTES) / PAGE * PAGE).max(first), |entry| {
+            if entry.time >= since {
+                next.get_or_insert(entry.at);
+            }
+            next.is_none()
+        })?;
+        Ok(Position { journal: journal.id, next: next.unwrap_or(end) })
     }
 
     #[derive(Debug)]
     pub struct Follower {
         source: Source,
-        reader: Reader,
+        journal: Journal,
         geometry: Geometry,
-        buffer: AlignedBuf,
         position: Position,
-        /// How far back in time to go, for entries before `position`.
-        since: u64,
         /// Known to have changed, but not looked at yet, the first ones last.
         waiting: Vec<u32>,
         /// Where the journal was read up to for these.
@@ -139,50 +210,36 @@ mod live {
     }
 
     impl Follower {
-        /// Goes on from `from`. Without that it starts with what happened just
-        /// before, so open it before a scan and apply everything after it.
-        pub fn open(source: &Source, from: Option<Position>) -> Result<Self, Problem> {
-            let reader = source.open()?;
-            let geometry = Geometry::parse(&reader.read_range(0, 512)?)
+        /// Goes on from a position that [`start`] or an earlier [`Changes`] gave.
+        pub fn open(source: &Source, from: Position) -> io::Result<Self> {
+            let journal = Journal::open(source)?;
+            let [first, end] = journal.ends;
+            if from.journal != journal.id || !(first..=end).contains(&from.next) {
+                return Err(Problem::TooOld.into());
+            }
+            let geometry = Geometry::parse(&journal.reader.read_range(0, 512)?)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let mut out = vec![0; 128];
-            let len = ioctl(reader.file(), FSCTL_QUERY_USN_JOURNAL, &[], &mut out)?;
-            let field = |i| u64_at(&out[..len], i).ok_or_else(malformed);
-            let (journal, first, next) = (field(0)?, field(8)?, field(16)?);
-            let (start, since) = match from {
-                Some(p) if p.journal != journal || p.next < first || p.next > next => {
-                    return Err(Problem::TooOld);
-                }
-                Some(p) => (p.next, 0),
-                None => {
-                    let back = next.saturating_sub(BEFORE_BYTES) / PAGE * PAGE;
-                    (back.max(first), now().saturating_sub(BEFORE))
-                }
-            };
             Ok(Self {
                 source: source.clone(),
-                reader,
+                journal,
                 geometry,
-                buffer: AlignedBuf::new(BUFFER),
-                position: Position { journal, next: start },
-                since,
+                position: from,
                 waiting: Vec::new(),
-                reached: start,
+                reached: from.next,
             })
         }
 
         /// Looks at what has changed since the last time. Does not wait for
         /// changes: without any the result is empty.
-        pub fn read(&mut self) -> Result<Changes, Problem> {
+        pub fn read(&mut self) -> io::Result<Changes> {
             if self.waiting.is_empty() {
-                self.waiting = self.read_journal()?;
+                self.waiting = self.read_journal().map_err(|e| self.explain(e))?;
             }
             let rest = self.waiting.len().saturating_sub(AT_ONCE);
             let mut records = self.waiting.split_off(rest);
             records.reverse();
             if self.waiting.is_empty() {
                 self.position.next = self.reached;
-                self.since = 0;
             }
             Ok(Changes {
                 now: self.look(&records)?,
@@ -193,47 +250,36 @@ mod live {
         }
 
         /// Reads the journal to its end. Gives each record once, the lowest last.
-        fn read_journal(&mut self) -> Result<Vec<u32>, Problem> {
-            let mut read = Read { next: self.position.next, ..Read::default() };
-            loop {
-                let from = read.next;
-                let mut input = [0u32; 10];
-                for (i, wide) in [(0, from), (8, self.position.journal)] {
-                    input[i] = wide as u32;
-                    input[i + 1] = (wide >> 32) as u32;
+        fn read_journal(&mut self) -> io::Result<Vec<u32>> {
+            let mut records = Vec::new();
+            let mut most = 1 << 20;
+            self.reached = self.journal.read(self.position.next, |entry| {
+                records.extend(concerned(entry));
+                // The same files come up again and again.
+                if records.len() > most {
+                    records.sort_unstable();
+                    records.dedup();
+                    most = records.len() * 2 + (1 << 20);
                 }
-                // Every reason to write an entry.
-                input[2] = u32::MAX;
-                let len = ioctl(self.reader.file(), FSCTL_READ_USN_JOURNAL, &input, self.buffer.as_mut())
-                    .map_err(|e| self.explain(e))?;
-                let entries = read.entries;
-                parse(&self.buffer.as_mut()[..len], self.since, &mut read).ok_or_else(malformed)?;
-                read.records.sort_unstable();
-                read.records.dedup();
-                if read.entries == entries || read.next <= from {
-                    break;
-                }
-            }
-            self.reached = read.next;
-            if !read.records.is_empty() {
+                true
+            })?;
+            if !records.is_empty() {
                 // The file system changes its own files without telling. The MFT grows, for example.
-                read.records.extend(0..FIRST_USER_RECORD);
-                read.records.sort_unstable();
-                read.records.dedup();
-                read.records.reverse();
+                records.extend(0..FIRST_USER_RECORD);
             }
-            Ok(read.records)
+            records.sort_unstable_by(|a, b| b.cmp(a));
+            records.dedup();
+            Ok(records)
         }
 
         /// Windows only says that a parameter is wrong if the journal is another one.
-        fn explain(&self, e: io::Error) -> Problem {
-            const ERROR_INVALID_PARAMETER: i32 = 87;
-            if e.raw_os_error() != Some(ERROR_INVALID_PARAMETER) {
-                return e.into();
-            }
-            match Self::open(&self.source, Some(self.position)) {
-                Err(problem) => problem,
-                Ok(_) => Problem::Other(e),
+        fn explain(&self, e: io::Error) -> io::Error {
+            match Journal::open(&self.source) {
+                Ok(now) if now.id != self.position.journal || now.ends[0] > self.position.next => {
+                    Problem::TooOld.into()
+                }
+                Err(new) if Problem::of(&new).is_some() => new,
+                _ => e,
             }
         }
 
@@ -267,7 +313,7 @@ mod live {
                         }
                     });
                 }
-                if let Err(e) = work(&self.reader) {
+                if let Err(e) = work(&self.journal.reader) {
                     *all.lock().unwrap() = Err(e);
                 }
             });
@@ -368,15 +414,14 @@ mod tests {
 
     #[test]
     fn tells_which_files_and_folders_changed() {
-        let read = |since| {
-            let mut out = Read::default();
-            parse(&sample(), since, &mut out).unwrap();
-            assert_eq!((out.next, out.entries), (8192, 3));
-            out.records
-        };
-        assert_eq!(read(0), [70, 71, 80, 73, 82]);
-        assert_eq!(read(20), [71, 80, 73, 82]);
-        assert_eq!(read(31), []);
+        let (mut times, mut records) = (Vec::new(), Vec::new());
+        let next = parse(&sample(), |entry| {
+            times.push((entry.at, entry.time));
+            records.extend(concerned(entry));
+        });
+        assert_eq!(next, Some(8192));
+        assert_eq!(times, [(4096, 10), (4096, 20), (4096, 30)]);
+        assert_eq!(records, [70, 71, 80, 73, 82]);
     }
 
     #[test]
@@ -392,7 +437,7 @@ mod tests {
         let whole: Vec<usize> = whole.flatten().collect();
         assert_eq!(whole.len(), 4);
         for len in 0..full.len() {
-            let result = parse(&full[..len], 0, &mut Read::default());
+            let result = parse(&full[..len], |_| {});
             assert_eq!(result.is_some(), whole.contains(&len), "length {len}");
         }
     }

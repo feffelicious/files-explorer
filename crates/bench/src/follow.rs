@@ -4,7 +4,7 @@ use crate::Result;
 use crate::stir::{Probes, Stir};
 use fx_index::{Live, NONE, Tree};
 use fx_volume::Source;
-use fx_volume::journal::{Follower, Position, Problem};
+use fx_volume::journal::{self, Follower, Position, Problem};
 use fx_volume::mft::{Mft, Options};
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,11 +23,11 @@ struct Followed {
     changes: usize,
 }
 
-fn why(problem: Problem) -> String {
-    match problem {
-        Problem::NoJournal => "Windows keeps no journal of this drive".into(),
-        Problem::TooOld => "the journal does not go back that far".into(),
-        Problem::Other(e) => format!("cannot read the journal: {e}"),
+fn why(e: std::io::Error) -> String {
+    match Problem::of(&e) {
+        Some(Problem::NoJournal) => "Windows keeps no journal of this drive".into(),
+        Some(Problem::TooOld) => "the journal does not go back that far".into(),
+        None => format!("cannot follow the journal: {e}"),
     }
 }
 
@@ -80,21 +80,23 @@ fn watch(source: &Source, seconds: u64) -> Result<()> {
 }
 
 fn start(source: &Source, probes: &Probes) -> Result<(Follower, Followed)> {
-    let mut follower = Follower::open(source, None).map_err(why)?;
     let begin = Instant::now();
+    let position = journal::start(source).map_err(why)?;
+    let noted = begin.elapsed();
     let tree = scan(source)?;
     let scanned = begin.elapsed();
     let begin = Instant::now();
     let live = Live::new(&tree);
     let ready = begin.elapsed();
-    let mut followed =
-        Followed { tree, live, position: Position::default(), applying: Duration::ZERO, changes: 0 };
+    let mut followed = Followed { tree, live, position, applying: Duration::ZERO, changes: 0 };
     let begin = Instant::now();
+    let mut follower = Follower::open(source, position).map_err(why)?;
     followed.catch_up(&mut follower, probes)?;
     println!(
-        "Scanned {} names in {:.0} ms. Ready to follow after {:.0} ms more. Around the scan {} files changed: {:.0} ms",
+        "Scanned {} names in {:.0} ms, {:.0} of them to look into the journal. Ready to follow after {:.0} ms more. Around the scan {} files changed: {:.0} ms",
         followed.tree.len(),
         scanned.as_secs_f64() * 1e3,
+        noted.as_secs_f64() * 1e3,
         ready.as_secs_f64() * 1e3,
         followed.changes,
         begin.elapsed().as_secs_f64() * 1e3,
@@ -138,7 +140,7 @@ fn check(drive: &str, source: &Source, stir: &mut Stir, files: u32, seconds: u64
     println!("Created {files} files in {:.1} s", begin.elapsed().as_secs_f32());
     let (changes, applying) = (followed.changes, followed.applying);
     let begin = Instant::now();
-    let mut follower = Follower::open(source, Some(followed.position)).map_err(why)?;
+    let mut follower = Follower::open(source, followed.position).map_err(why)?;
     followed.catch_up(&mut follower, &probes)?;
     println!(
         "Caught up with {} changes in {:.0} ms, {:.0} of them to apply them",

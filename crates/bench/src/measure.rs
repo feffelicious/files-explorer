@@ -82,7 +82,7 @@ pub fn raw(source: &Source, options: impl Fn(&Mft) -> Options) -> io::Result<(Ru
 pub fn hand_over(batches: &[Batch]) -> io::Result<Duration> {
     let batches: std::sync::Arc<[Batch]> = batches.into();
     let all = batches.len();
-    let session = fx_ipc::Session::local(move |_, sink| {
+    let session = fx_ipc::Session::local(move |_: char, sink: fx_volume::Sink<'_>| {
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..std::thread::available_parallelism().map_or(4, usize::from) {

@@ -554,7 +554,8 @@ mod tests {
         assert!(access.helper(&Progress::default()).is_err_and(|why| why == Why::Declined));
         access.forget_no();
         assert!(matches!(*access.state.lock().unwrap(), State::NotAsked));
-        let session = Session::local(|_, _| Err(io::ErrorKind::Other.into())).unwrap();
+        let session =
+            Session::local(|_: char, _: fx_volume::Sink<'_>| Err(io::ErrorKind::Other.into())).unwrap();
         let access = Access::with(State::Granted(Arc::new(session)));
         access.forget_no();
         assert!(access.helper(&Progress::default()).is_ok());

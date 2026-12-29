@@ -264,7 +264,7 @@ mod tests {
         let mft = Mft::open(&source).unwrap();
         let direct = mft.scan(Options::suggested(&mft)).unwrap();
 
-        let session = fx_ipc::Session::local(move |drive, sink| {
+        let session = fx_ipc::Session::local(move |drive: char, sink: fx_volume::Sink<'_>| {
             let missing = Source::new("no/such/drive");
             fx_ipc::scan_volume(if drive == 'C' { &source } else { &missing }, sink)
         });

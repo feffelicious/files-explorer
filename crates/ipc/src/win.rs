@@ -135,9 +135,7 @@ pub fn helper_main(arguments: &[String]) -> io::Result<()> {
     if program_of(app)? != program_of(unsafe { GetCurrentProcessId() })? {
         return refuse("started by another program");
     }
-    crate::serve(commands, replies, |drive, sink| {
-        crate::scan_volume(&fx_volume::Source::new(&format!("{drive}:")), sink)
-    })
+    crate::serve(commands, replies, crate::helper::Local)
 }
 
 fn random_id() -> io::Result<String> {

@@ -119,9 +119,23 @@ mod live {
 
     /// Asks about a single file. Gives an empty batch if there is none with this number.
     pub fn one(reader: &Reader, record: u32) -> io::Result<Batch> {
-        let mut batch = Batch::default();
-        ask(reader, Some([record.into(); 2]), &mut AlignedBuf::new(1 << 16), &mut batch, |_, _| {})?;
-        Ok(batch)
+        const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+        const ERROR_MORE_DATA: i32 = 234;
+        let mut size = 1 << 16;
+        loop {
+            let mut batch = Batch::default();
+            match ask(reader, Some([record.into(); 2]), &mut AlignedBuf::new(size), &mut batch, |_, _| {}) {
+                Ok(()) => return Ok(batch),
+                // It has a lot of names or pieces.
+                Err(e)
+                    if matches!(e.raw_os_error(), Some(ERROR_INSUFFICIENT_BUFFER | ERROR_MORE_DATA))
+                        && size < 1 << 26 =>
+                {
+                    size *= 4;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Asks about all files, or those with numbers in a range, both ends included.

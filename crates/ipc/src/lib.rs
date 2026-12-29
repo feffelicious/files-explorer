@@ -14,8 +14,8 @@ mod message;
 #[allow(unsafe_code)]
 mod win;
 
-pub use client::Session;
-pub use helper::{scan_volume, serve};
+pub use client::{Following, Session};
+pub use helper::{Drives, News, scan_volume, serve};
 pub use message::{Command, Done};
 #[cfg(windows)]
 pub use win::{helper_main, start_helper, was_declined};
