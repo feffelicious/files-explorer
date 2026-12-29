@@ -40,8 +40,9 @@ pub struct Drive {
 pub struct Report {
     pub rows: Vec<(&'static str, usize, [f32; 4])>,
     pub setting: String,
-    /// Time from start to a window with something in it, in milliseconds.
-    pub launch: f32,
+    /// Milliseconds from the start until the graphics are ready, and until
+    /// there is a window with something in it.
+    pub launch: [f32; 2],
     /// The slowest search, in milliseconds.
     pub search: f32,
 }
@@ -112,7 +113,7 @@ impl Measure {
         Some(drive)
     }
 
-    pub fn report(&self, disk: &Disk, setting: String, launch: f32) -> Report {
+    pub fn report(&self, disk: &Disk, setting: String, launch: [f32; 2]) -> Report {
         let rows = PHASES.iter().zip(&self.frames).map(|(name, frames)| {
             let at = |of: fn(&Frame) -> f32, q: f32| {
                 let mut v: Vec<f32> = frames.iter().map(of).collect();
@@ -140,7 +141,11 @@ impl Report {
     pub const COLUMNS: [&str; 6] = ["", "Frames", "Typical", "99% within", "Slowest", "Work, 99%"];
 
     pub fn others(&self) -> String {
-        format!("Start-up: {:.0} ms. Slowest search: {:.0} ms.", self.launch, self.search)
+        let [graphics, shown] = self.launch;
+        let search = self.search;
+        format!(
+            "Start-up: {shown:.0} ms, graphics ready after {graphics:.0}. Slowest search: {search:.0} ms."
+        )
     }
 
     pub fn text(&self) -> String {

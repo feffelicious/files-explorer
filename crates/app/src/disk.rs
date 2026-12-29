@@ -14,28 +14,23 @@ pub const AGE_LABELS: [&str; AGES] =
 const AGE_DAYS: [u64; AGES - 1] = [30, 182, 365, 730, 1826];
 const DAY: u64 = 864_000_000_000;
 
-/// Bytes on disk by type and age, for one folder with everything inside it.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Totals {
-    kind: [u64; kinds::COUNT],
-    age: [u64; AGES],
-    /// The largest single file inside.
-    file: u64,
-}
+/// Numbers about one folder with everything inside it: bytes on disk by type,
+/// then by age, then what the constants say. They are plain integers because
+/// memory for those comes cleared from the system, so that folders where
+/// nothing matches cost no time.
+type Sums = [u64; WIDTH];
+/// The largest single file. All others are sums.
+const LARGEST: usize = kinds::COUNT + AGES;
+/// Length of all files.
+const LENGTH: usize = LARGEST + 1;
+/// How many files, plus [`FOLDER`] for each folder.
+const COUNTS: usize = LENGTH + 1;
+const WIDTH: usize = COUNTS + 1;
+const FOLDER: u64 = 1 << 32;
 
-impl Totals {
-    fn add(&mut self, bytes: u64, class: u8) {
-        self.kind[usize::from(class & 15)] += bytes;
-        self.age[usize::from(class >> 4)] += bytes;
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Counts {
-    /// Length of all files inside.
-    size: u64,
-    files: u32,
-    folders: u32,
+fn add(sums: &mut Sums, bytes: u64, class: u8) {
+    sums[usize::from(class & 15)] += bytes;
+    sums[kinds::COUNT + usize::from(class >> 4)] += bytes;
 }
 
 /// The filter lets it through by itself.
@@ -43,14 +38,20 @@ const MATCHES: u8 = 1;
 /// Something in this folder matches.
 const LEADS: u8 = 2;
 
+/// Marks files in `Fixed::slot`. The rest is large enough to be out of range if there is no folder.
+const FILE: u32 = 1 << 31;
+
 /// What stays the same whatever the filter.
 struct Fixed {
     /// Type in the low four bits, age group in the high four.
     class: Vec<u8>,
-    /// Numbers the folders, in the order of `folders`. [`NONE`] for files.
+    /// For a folder its place in `folders`. For a file that of the folder it
+    /// is in, plus [`FILE`]: looking it up each time would be slow.
     slot: Vec<u32>,
     /// Every folder after the one it is in.
     folders: Vec<u32>,
+    /// For each folder, the place of the one it is in. [`NONE`] for the root.
+    above: Vec<u32>,
     /// What each folder takes up itself, without what is inside.
     own: Vec<u64>,
 }
@@ -67,9 +68,8 @@ pub struct Disk {
     fixed: Arc<Fixed>,
     /// What the filter lets through: [`MATCHES`] and [`LEADS`].
     shown: Option<Vec<u8>>,
-    /// For each folder, by its number.
-    totals: Vec<Totals>,
-    counts: Vec<Counts>,
+    /// For each folder, by its place.
+    sums: Vec<Sums>,
 }
 
 fn next_id() -> u64 {
@@ -103,6 +103,11 @@ impl Disk {
         for (i, &f) in folders.iter().enumerate() {
             slot[f as usize] = i as u32;
         }
+        for n in 0..tree.len() {
+            if slot[n] & FILE != 0 {
+                slot[n] = slot.get(tree.parent[n] as usize).map_or(NONE, |&s| s | FILE);
+            }
+        }
         go_by_place(&tree, &label, &folders, &slot, &mut class);
 
         let mut own: Vec<u64> = folders.iter().map(|&f| tree.allocated[f as usize]).collect();
@@ -111,8 +116,12 @@ impl Disk {
             for (i, own) in own.chunks_mut(chunk).enumerate() {
                 let (tree, slot) = (&tree, &slot);
                 s.spawn(move || {
-                    for (n, &parent) in tree.parent.iter().enumerate() {
-                        let Some(&folder) = slot.get(parent as usize) else { continue };
+                    for (n, &s) in slot.iter().enumerate() {
+                        let folder = if s & FILE != 0 {
+                            s & !FILE
+                        } else {
+                            slot.get(tree.parent[n] as usize).copied().unwrap_or(NONE)
+                        };
                         if let Some(own) = own.get_mut((folder as usize).wrapping_sub(i * chunk)) {
                             *own = own.saturating_sub(tree.allocated[n]);
                         }
@@ -120,8 +129,10 @@ impl Disk {
                 });
             }
         });
-        let fixed = Fixed { class, slot, folders, own };
-        let (totals, counts) = add_up(&tree, &fixed, None);
+        let place = |&f: &u32| slot.get(tree.parent[f as usize] as usize).copied().unwrap_or(NONE);
+        let above = folders.iter().map(place).collect();
+        let fixed = Fixed { class, slot, folders, above, own };
+        let (sums, _) = add_up(&tree, &fixed, None);
         Self {
             id: next_id(),
             label,
@@ -129,8 +140,7 @@ impl Disk {
             capacity: None,
             fixed: Arc::new(fixed),
             shown: None,
-            totals,
-            counts,
+            sums,
         }
     }
 
@@ -138,19 +148,12 @@ impl Disk {
     pub fn filter(&self, query: &Query, stop: &AtomicBool) -> Option<Self> {
         let matches = query.matches(self, stop)?;
         let mut shown: Vec<u8> = matches.into_iter().map(|m| if m { MATCHES } else { 0 }).collect();
-        for n in 0..shown.len() {
-            if shown[n] != 0 && self.fixed.slot[n] == NONE {
-                shown[self.tree.parent[n] as usize] |= LEADS;
-            }
-        }
-        for &f in self.fixed.folders.iter().rev() {
-            if shown[f as usize] != 0 && f != self.tree.root {
-                shown[self.tree.parent[f as usize] as usize] |= LEADS;
-            }
-        }
-        let (totals, counts) = add_up(&self.tree, &self.fixed, Some(&shown));
         if stop.load(Relaxed) {
             return None;
+        }
+        let (sums, leads) = add_up(&self.tree, &self.fixed, Some(&shown));
+        for (&f, leads) in self.fixed.folders.iter().zip(leads) {
+            shown[f as usize] |= if leads { LEADS } else { 0 };
         }
         Some(Self {
             id: next_id(),
@@ -159,8 +162,7 @@ impl Disk {
             capacity: self.capacity,
             fixed: self.fixed.clone(),
             shown: Some(shown),
-            totals,
-            counts,
+            sums,
         })
     }
 
@@ -180,11 +182,11 @@ impl Disk {
 
     /// The folder's place in `folders`.
     pub fn slot(&self, folder: u32) -> Option<usize> {
-        self.fixed.slot.get(folder as usize).filter(|&&s| s != NONE).map(|&s| s as usize)
+        self.fixed.slot.get(folder as usize).filter(|&&s| s & FILE == 0).map(|&s| s as usize)
     }
 
     pub fn is_folder(&self, node: u32) -> bool {
-        self.fixed.slot[node as usize] != NONE
+        self.fixed.slot[node as usize] & FILE == 0
     }
 
     /// What is directly inside a folder.
@@ -198,7 +200,7 @@ impl Disk {
             return self.tree.allocated[node as usize];
         }
         match self.slot(node) {
-            Some(slot) => self.totals[slot].kind.iter().sum(),
+            Some(slot) => self.sums[slot][..kinds::COUNT].iter().sum(),
             None if self.is_shown(node) => self.tree.allocated[node as usize],
             None => 0,
         }
@@ -206,17 +208,17 @@ impl Disk {
 
     /// Length of the file, or of all files in a folder.
     pub fn size(&self, node: u32) -> u64 {
-        self.slot(node).map_or(self.tree.size[node as usize], |s| self.counts[s].size)
+        self.slot(node).map_or(self.tree.size[node as usize], |s| self.sums[s][LENGTH])
     }
 
     /// How many files there are in a folder.
     pub fn files(&self, node: u32) -> u32 {
-        self.slot(node).map_or(1, |s| self.counts[s].files)
+        self.slot(node).map_or(1, |s| (self.sums[s][COUNTS] % FOLDER) as u32)
     }
 
     /// How many folders there are in a folder.
     pub fn folders_in(&self, node: u32) -> u32 {
-        self.slot(node).map_or(0, |s| self.counts[s].folders)
+        self.slot(node).map_or(0, |s| (self.sums[s][COUNTS] / FOLDER) as u32)
     }
 
     pub fn kind(&self, node: u32) -> Kind {
@@ -224,37 +226,38 @@ impl Disk {
     }
 
     pub fn by_kind(&self, node: u32) -> [u64; kinds::COUNT] {
-        self.totals(node).kind
+        self.kinds_and_ages(node).0
     }
 
     pub fn by_age(&self, node: u32) -> [u64; AGES] {
-        self.totals(node).age
+        self.kinds_and_ages(node).1
     }
 
     /// Bytes by type and age of what is inside a folder, without the folder's own.
     /// `total` is how much its contents occupy.
     pub fn inside(&self, folder: u32, total: u64) -> ([u64; kinds::COUNT], [u64; AGES]) {
         let own = self.bytes(folder).saturating_sub(total);
-        let mut t = self.totals(folder);
-        t.kind[Kind::Other as usize] -= own;
-        t.age[usize::from(self.fixed.class[folder as usize] >> 4)] -= own;
-        (t.kind, t.age)
+        let (mut kinds, mut ages) = self.kinds_and_ages(folder);
+        kinds[Kind::Other as usize] -= own;
+        ages[usize::from(self.fixed.class[folder as usize] >> 4)] -= own;
+        (kinds, ages)
     }
 
     /// Size of the largest file inside a folder, or of the file itself.
     pub fn largest_file(&self, node: u32) -> u64 {
-        self.slot(node).map_or_else(|| self.bytes(node), |s| self.totals[s].file)
+        self.slot(node).map_or_else(|| self.bytes(node), |s| self.sums[s][LARGEST])
     }
 
-    fn totals(&self, node: u32) -> Totals {
-        self.slot(node).map_or_else(
+    fn kinds_and_ages(&self, node: u32) -> ([u64; kinds::COUNT], [u64; AGES]) {
+        let sums = self.slot(node).map_or_else(
             || {
-                let mut t = Totals::default();
-                t.add(self.bytes(node), self.fixed.class[node as usize]);
-                t
+                let mut sums = Sums::default();
+                add(&mut sums, self.bytes(node), self.fixed.class[node as usize]);
+                sums
             },
-            |s| self.totals[s],
-        )
+            |s| self.sums[s],
+        );
+        (std::array::from_fn(|i| sums[i]), std::array::from_fn(|i| sums[kinds::COUNT + i]))
     }
 
     pub fn name(&self, node: u32) -> String {
@@ -282,58 +285,56 @@ impl Disk {
     }
 }
 
-/// Totals for every folder, of what is `shown`.
-fn add_up(tree: &Tree, fixed: &Fixed, shown: Option<&[u8]>) -> (Vec<Totals>, Vec<Counts>) {
-    let Fixed { class, slot, folders, own } = fixed;
+/// Sums for every folder of what matches, and whether there is anything of it inside.
+fn add_up(tree: &Tree, fixed: &Fixed, shown: Option<&[u8]>) -> (Vec<Sums>, Vec<bool>) {
+    let Fixed { class, slot, folders, above, own } = fixed;
     let matches = |n: usize| shown.is_none_or(|s| s[n] & MATCHES != 0);
-    let mut totals = vec![Totals::default(); folders.len()];
-    let mut counts = vec![Counts::default(); folders.len()];
+    let mut sums = vec![[0; WIDTH]; folders.len()];
+    let mut leads = vec![false; folders.len()];
     // First only what is directly inside each folder. Every thread goes
     // through all files, but only deals with its own range of folders.
     let chunk = folders.len().div_ceil(threads()).max(1);
     std::thread::scope(|s| {
-        for (i, (totals, counts)) in totals.chunks_mut(chunk).zip(counts.chunks_mut(chunk)).enumerate() {
+        for (i, (sums, leads)) in sums.chunks_mut(chunk).zip(leads.chunks_mut(chunk)).enumerate() {
             s.spawn(move || {
-                for (n, &parent) in tree.parent.iter().enumerate() {
-                    // First, as a filter often leaves very little.
+                for (n, &folder) in slot.iter().enumerate() {
+                    if folder & FILE == 0 {
+                        continue;
+                    }
+                    let at = ((folder & !FILE) as usize).wrapping_sub(i * chunk);
+                    let Some(sums) = sums.get_mut(at) else { continue };
                     if !matches(n) {
                         continue;
                     }
-                    let Some(&folder) = slot.get(parent as usize) else { continue };
-                    let at = (folder as usize).wrapping_sub(i * chunk);
-                    let Some(t) = totals.get_mut(at) else { continue };
-                    if slot[n] != NONE {
-                        continue;
-                    }
+                    leads[at] = true;
                     let bytes = tree.allocated[n];
-                    t.add(bytes, class[n]);
-                    t.file = t.file.max(bytes);
-                    counts[at].size += tree.size[n];
-                    counts[at].files += tree.files[n];
+                    add(sums, bytes, class[n]);
+                    sums[LARGEST] = sums[LARGEST].max(bytes);
+                    sums[LENGTH] += tree.size[n];
+                    sums[COUNTS] += u64::from(tree.files[n]);
                 }
             });
         }
     });
     // Then upwards, from the last folder to the root.
     for (i, &f) in folders.iter().enumerate().rev() {
-        if shown.is_some_and(|s| s[f as usize] == 0) {
+        let itself = matches(f as usize);
+        if !itself && !leads[i] {
             continue;
         }
-        if matches(f as usize) {
-            totals[i].add(own[i], class[f as usize] & 0xF0 | Kind::Other as u8);
+        if itself && own[i] > 0 {
+            add(&mut sums[i], own[i], class[f as usize] & 0xF0 | Kind::Other as u8);
         }
-        let (t, c) = (totals[i], counts[i]);
-        if let Some(&up) = slot.get(tree.parent[f as usize] as usize) {
-            let up = up as usize;
-            totals[up].kind.iter_mut().zip(t.kind).for_each(|(a, b)| *a += b);
-            totals[up].age.iter_mut().zip(t.age).for_each(|(a, b)| *a += b);
-            totals[up].file = totals[up].file.max(t.file);
-            counts[up].size += c.size;
-            counts[up].files += c.files;
-            counts[up].folders += c.folders + 1;
+        let done = sums[i];
+        if let Some(up) = sums.get_mut(above[i] as usize) {
+            leads[above[i] as usize] = true;
+            let largest = up[LARGEST].max(done[LARGEST]);
+            up.iter_mut().zip(done).for_each(|(a, b)| *a += b);
+            up[LARGEST] = largest;
+            up[COUNTS] += FOLDER;
         }
     }
-    (totals, counts)
+    (sums, leads)
 }
 
 /// Games and programs have their own file types, which no list can cover. So
@@ -358,10 +359,10 @@ fn go_by_place(tree: &Tree, label: &str, folders: &[u32], slot: &[u32], class: &
             s.spawn(move || {
                 for (n, class) in (i * chunk..).zip(class) {
                     if *class & 15 == Kind::Other as u8
-                        && slot[n] == NONE
-                        && let Some(&folder) = slot.get(tree.parent[n] as usize)
+                        && slot[n] & FILE != 0
+                        && let Some(&place) = place.get((slot[n] & !FILE) as usize)
                     {
-                        *class = *class & 0xF0 | place[folder as usize] as u8;
+                        *class = *class & 0xF0 | place as u8;
                     }
                 }
             });
@@ -450,8 +451,8 @@ mod tests {
     fn totals_match_adding_up_every_file() {
         let disk = crate::synthetic::disk(20_000);
         for folder in disk.tree.folders_from_root() {
-            let mut expected = Totals::default();
-            let mut todo = vec![folder];
+            let mut expected = Sums::default();
+            let (mut todo, mut folders) = (vec![folder], 0);
             while let Some(n) = todo.pop() {
                 let class = disk.fixed.class[n as usize];
                 let (mut kind, mut own) = (usize::from(class & 15), disk.bytes(n));
@@ -460,13 +461,17 @@ mod tests {
                     kind = Kind::Other as usize;
                     todo.extend(disk.children(n));
                 } else {
-                    expected.file = expected.file.max(own);
+                    expected[LARGEST] = expected[LARGEST].max(own);
                 }
-                expected.kind[kind] += own;
-                expected.age[usize::from(class >> 4)] += own;
+                expected[kind] += own;
+                expected[kinds::COUNT + usize::from(class >> 4)] += own;
+                if n != folder && disk.is_folder(n) {
+                    folders += 1;
+                }
             }
-            let found = disk.totals(folder);
-            assert!(found == expected);
+            let found = disk.sums[disk.slot(folder).unwrap()];
+            assert_eq!(found[..=LARGEST], expected[..=LARGEST]);
+            assert_eq!(disk.folders_in(folder), folders);
             assert_eq!(disk.files(folder), disk.tree.files[folder as usize]);
             assert_eq!(disk.size(folder), disk.tree.size[folder as usize]);
         }

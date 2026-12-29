@@ -68,8 +68,8 @@ struct App {
     test: bool,
     frame_times: bool,
     started: Instant,
-    /// Milliseconds until the first picture was on screen.
-    launch: Option<f32>,
+    /// Milliseconds until the graphics were ready, and until the first picture was on screen.
+    launch: (f32, Option<f32>),
     gpu: String,
 }
 
@@ -110,7 +110,7 @@ impl App {
             test: arguments.test,
             frame_times: false,
             started,
-            launch: None,
+            launch: (started.elapsed().as_secs_f32() * 1000.0, None),
             gpu,
         };
         if let Some(target) = arguments.open {
@@ -581,9 +581,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if ui.ctx().cumulative_frame_nr() == 0 {
             fit(ui.ctx());
-        } else if self.launch.is_none() {
+        } else if self.launch.1.is_none() {
             // The first picture has been shown.
-            self.launch = Some(self.started.elapsed().as_secs_f32() * 1000.0);
+            self.launch.1 = Some(self.started.elapsed().as_secs_f32() * 1000.0);
         }
         self.receive();
         self.windows.iter_mut().for_each(Window::update);
@@ -601,7 +601,7 @@ impl eframe::App for App {
             match m.step(work.unwrap_or(0.0), &w.disk, w.view.location, w.tree.row_count()) {
                 Some(d) => drive = d,
                 None => {
-                    let launch = self.launch.unwrap_or_default();
+                    let launch = [self.launch.0, self.launch.1.unwrap_or_default()];
                     let report = m.report(w.whole(), setting(&self.gpu, &w.disk, &ctx), launch);
                     self.measure = None;
                     if self.test {

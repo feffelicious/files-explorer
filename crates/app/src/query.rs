@@ -2,8 +2,9 @@
 
 use crate::disk::{Disk, threads};
 use crate::kinds::{self, Kind};
-use fx_index::NONE;
+use fx_index::{NONE, Tree};
 use memchr::memmem::Finder;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Words are remembered as one bit each.
@@ -131,16 +132,11 @@ impl Query {
             if stop.load(Relaxed) {
                 return;
             }
-            let mut buffer = Vec::new();
-            for (n, (found, words)) in (i * chunk..).zip(found.iter_mut().zip(words)) {
+            for (n, found) in (i * chunk..).zip(found) {
                 *found = self.facts.iter().all(|f| f.test.holds(disk, n as u32) != f.not);
-                // What is in a folder can match even if the folder does not.
-                if !self.words.is_empty() && (*found || disk.is_folder(n as u32)) && n as u32 != tree.root {
-                    let name = lower(tree.name(n as u32), &mut buffer);
-                    for (bit, word) in self.words.iter().enumerate() {
-                        *words |= u8::from(word.pattern.is_in(name)) << bit;
-                    }
-                }
+            }
+            if !self.words.is_empty() {
+                self.look_for_words(tree, i * chunk, words);
             }
         });
         if stop.load(Relaxed) {
@@ -159,7 +155,7 @@ impl Query {
             if stop.load(Relaxed) {
                 return;
             }
-            let mut buffers = Default::default();
+            let mut buffer = Vec::new();
             for (n, found) in (i * chunk..).zip(found) {
                 if !*found {
                     continue;
@@ -170,10 +166,36 @@ impl Query {
                         .paths
                         .iter()
                         .zip(&paths)
-                        .all(|(p, trail)| trail.is_in(disk, n as u32, &mut buffers) != p.not);
+                        .all(|(p, trail)| trail.is_in(disk, n as u32, &mut buffer) != p.not);
             }
         });
         (!stop.load(Relaxed)).then_some(found)
+    }
+}
+
+impl Query {
+    /// Sets a bit for every word that is in a name. `first` is the first node.
+    fn look_for_words(&self, tree: &Tree, first: usize, marks: &mut [u8]) {
+        // Many names at once, as starting anew for each takes longer than looking.
+        const AT_ONCE: usize = 256;
+        let mut buffer = Vec::new();
+        let mut names = Vec::new();
+        for (i, marks) in marks.chunks_mut(AT_ONCE).enumerate() {
+            let first = first + i * AT_ONCE;
+            buffer.clear();
+            names.clear();
+            for n in first..first + marks.len() {
+                let start = buffer.len();
+                // The root is shown by another name than its own.
+                if n as u32 != tree.root {
+                    lower(tree.name(n as u32), &mut buffer);
+                }
+                names.push(start..buffer.len());
+            }
+            for (bit, word) in self.words.iter().enumerate() {
+                word.pattern.mark(&buffer, &names, marks, 1 << bit);
+            }
+        }
     }
 }
 
@@ -193,11 +215,32 @@ fn in_parallel<T: Send>(work: impl Iterator<Item = T> + Send, each: impl Fn(T) +
 }
 
 impl Pattern {
-    fn is_in(&self, name: &[u8]) -> bool {
+    /// `names` tells where in the text each name is, one after the other.
+    fn mark(&self, text: &[u8], names: &[Range<usize>], marks: &mut [u8], mark: u8) {
+        let mut each = |fits: &dyn Fn(&[u8]) -> bool| {
+            for (name, marks) in names.iter().zip(&mut *marks) {
+                *marks |= if fits(&text[name.clone()]) { mark } else { 0 };
+            }
+        };
         match self {
-            Self::Contains(finder) => finder.find(name).is_some(),
-            Self::Like(pattern) => like(pattern, name),
-            Self::EndsWith(end) => name.ends_with(end),
+            Self::Like(pattern) => each(&|name| like(pattern, name)),
+            Self::EndsWith(end) => each(&|name| name.ends_with(end)),
+            Self::Contains(finder) => {
+                let (mut from, mut n) = (0, 0);
+                while let Some(at) = finder.find(&text[from..]) {
+                    let at = from + at;
+                    while names[n].end <= at {
+                        n += 1;
+                    }
+                    if at + finder.needle().len() <= names[n].end {
+                        marks[n] |= mark;
+                        from = names[n].end;
+                    } else {
+                        // Half in this name and half in the next.
+                        from = at + 1;
+                    }
+                }
+            }
         }
     }
 }
@@ -237,15 +280,16 @@ fn like(pattern: &[u8], name: &[u8]) -> bool {
     pattern[p..].iter().all(|&c| c == b'*')
 }
 
-/// The name in lower case. Most are plain ASCII, which is much faster.
-fn lower<'a>(name: &[u8], buffer: &'a mut Vec<u8>) -> &'a [u8] {
-    buffer.clear();
+/// Adds the name in lower case. Most are plain ASCII, which is much faster.
+fn lower(name: &[u8], text: &mut Vec<u8>) {
+    let start = text.len();
+    text.extend_from_slice(name);
     if name.is_ascii() {
-        buffer.extend(name.iter().map(u8::to_ascii_lowercase));
+        text[start..].make_ascii_lowercase();
     } else {
-        buffer.extend_from_slice(String::from_utf8_lossy(name).to_lowercase().as_bytes());
+        text.truncate(start);
+        text.extend_from_slice(String::from_utf8_lossy(name).to_lowercase().as_bytes());
     }
-    buffer
 }
 
 /// Looks for text in whole paths without putting them all together: for each
@@ -267,7 +311,7 @@ impl Trail {
         let finder = Finder::new(text).into_owned();
         let (found, ends, lengths) = (vec![false; count], vec![0; count * width], vec![0; count]);
         let mut trail = Self { finder, found, ends, lengths, width };
-        let (mut path, mut buffer) = (Vec::new(), Vec::new());
+        let mut path = Vec::new();
         for (i, &f) in disk.folders().iter().enumerate() {
             path.clear();
             if f == disk.tree.root {
@@ -280,7 +324,7 @@ impl Trail {
                 }
                 path.extend_from_slice(trail.end(above));
                 path.push(b'\\');
-                path.extend_from_slice(lower(disk.tree.name(f), &mut buffer));
+                lower(disk.tree.name(f), &mut path);
             }
             trail.found[i] = trail.finder.find(&path).is_some();
             let end = &path[path.len().saturating_sub(width)..];
@@ -294,7 +338,7 @@ impl Trail {
         &self.ends[folder * self.width..][..usize::from(self.lengths[folder])]
     }
 
-    fn is_in(&self, disk: &Disk, node: u32, [path, buffer]: &mut [Vec<u8>; 2]) -> bool {
+    fn is_in(&self, disk: &Disk, node: u32, path: &mut Vec<u8>) -> bool {
         if let Some(slot) = disk.slot(node) {
             return self.found[slot];
         }
@@ -306,7 +350,7 @@ impl Trail {
         path.clear();
         path.extend_from_slice(self.end(above));
         path.push(b'\\');
-        path.extend_from_slice(lower(disk.tree.name(node), buffer));
+        lower(disk.tree.name(node), path);
         self.finder.find(path).is_some()
     }
 }
@@ -516,6 +560,24 @@ mod tests {
         }
         assert_eq!(range(">x", one), None);
         assert_eq!(range("", one), None);
+    }
+
+    #[test]
+    fn words_do_not_reach_into_the_next_name() {
+        let all = ["aba", "b", "", "bab", "aab", "b", "xaby"];
+        let text = all.concat();
+        let mut names = Vec::new();
+        for name in all {
+            let start = names.last().map_or(0, |r: &Range<usize>| r.end);
+            names.push(start..start + name.len());
+        }
+        for word in ["ab", "b", "a", "ba", "abb", "bb", "xaby", "babab"] {
+            let mut marks = vec![0; all.len()];
+            let pattern = Pattern::Contains(Box::new(Finder::new(word).into_owned()));
+            pattern.mark(text.as_bytes(), &names, &mut marks, 4);
+            let expected: Vec<u8> = all.iter().map(|n| if n.contains(word) { 4 } else { 0 }).collect();
+            assert_eq!(marks, expected, "{word}");
+        }
     }
 
     #[test]
