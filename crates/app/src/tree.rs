@@ -1,9 +1,9 @@
 //! The folder tree: only the rows on screen are laid out.
 
-use crate::disk::{Disk, News, count_text, date_text, size_text};
+use crate::disk::{Disk, News, count_text, date_text, fate_in_full, size_text};
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
-use crate::treemap::{clipped, text_at};
+use crate::treemap::{clipped, clipped_as, text_at};
 use crate::{Action, View};
 use eframe::egui::{self, Align2, Key, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashSet;
@@ -68,7 +68,7 @@ impl Tree {
         let (column, downwards) = self.order;
         let number = |n: u32| match column {
             Column::Name => 0,
-            Column::Bytes => disk.bytes(n),
+            Column::Bytes => disk.room(n),
             Column::Files => u64::from(disk.files(n)),
             Column::Folders => u64::from(disk.folders_in(n)),
             Column::Size => disk.size(n),
@@ -112,9 +112,17 @@ impl Tree {
 
     /// The drive has changed.
     pub fn update(&mut self, news: &News) {
-        if !news.gone.is_empty() {
-            self.expanded.retain(|n| !news.gone.contains(n));
-            if self.rows.iter().any(|r| news.gone.contains(&r.node)) {
+        if !(news.gone.is_empty() && news.replaced.is_empty()) {
+            self.expanded.retain(|n| !news.gone.contains(n) && !news.replaced.contains_key(n));
+            let mut lost = false;
+            for r in &mut self.rows {
+                if let Some(&mark) = news.replaced.get(&r.node) {
+                    r.node = mark;
+                    lost = true;
+                }
+                lost |= news.gone.contains(&r.node);
+            }
+            if lost {
                 self.pace = Pace::default();
             }
         }
@@ -418,9 +426,15 @@ fn draw_row(
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let selected = view.selected == Some(node);
     let folder = disk.is_folder(node);
+    let was = disk.was(node);
+    let ink = if was.is_some() { palette.quiet } else { palette.text };
     let name = disk.name(node);
-    let bytes = size_text(disk.bytes(node));
-    response.widget_info(|| WidgetInfo::selected(Role::TreeItem, true, selected, format!("{name}, {bytes}")));
+    let bytes = size_text(disk.bytes_then(node));
+    let label = || match was {
+        Some(was) => format!("{name}, {}", fate_in_full(was)),
+        None => format!("{name}, {bytes}"),
+    };
+    response.widget_info(|| WidgetInfo::selected(Role::TreeItem, true, selected, label()));
     let painter = ui.painter_at(rect);
     let plate = rect.shrink2(vec2(4.0, 1.0));
     if selected {
@@ -445,34 +459,51 @@ fn draw_row(
     }
     let text_x = x + 14.0;
     let font = if node == view.location { theme::strong(13.0) } else { theme::regular(13.0) };
-    let g = clipped(&painter, &name, font, palette.text, rect.left() + columns.name - text_x);
-    text_at(&painter, pos2(text_x, y), Align2::LEFT_CENTER, g, palette.text);
+    let g = clipped_as(&painter, &name, (font, was.is_some()), ink, rect.left() + columns.name - text_x);
+    text_at(&painter, pos2(text_x, y), Align2::LEFT_CENTER, g, ink);
     let put = |right: f32, text: &str| {
-        let g = clipped(&painter, text, theme::regular(13.0), palette.text, 90.0);
-        text_at(&painter, pos2(rect.left() + right, y), Align2::RIGHT_CENTER, g, palette.text);
+        let g = clipped(&painter, text, theme::regular(13.0), ink, 90.0);
+        text_at(&painter, pos2(rect.left() + right, y), Align2::RIGHT_CENTER, g, ink);
     };
     for &(column, right) in &columns.shown {
         match column {
             Column::Bytes => put(right, &bytes),
-            Column::Size => put(right, &size_text(disk.size(node))),
-            Column::Files if folder => put(right, &count_text(disk.files(node).into())),
+            Column::Size => put(right, &size_text(was.map_or_else(|| disk.size(node), |w| w.size))),
+            Column::Files if folder || was.is_some_and(|w| w.folder) => {
+                put(right, &count_text(disk.files(node).into()))
+            }
             Column::Folders if folder => put(right, &count_text(disk.folders_in(node).into())),
-            Column::Changed if !folder => {
+            Column::Changed if !folder && was.is_none_or(|w| !w.folder) => {
                 put(right, &date_text(disk.tree.modified[node as usize]).unwrap_or_default());
             }
             _ => {}
         }
     }
-    if node != disk.tree.root {
-        let whole = disk.bytes(disk.tree.parent[node as usize]).max(1);
-        let share = (disk.bytes(node) as f64 / whole as f64) as f32;
+    if let Some(was) = was {
+        let text = if was.recycled { "In bin" } else { "Deleted" };
+        let g = clipped(&painter, text, theme::regular(12.0), ink, BAR);
+        text_at(&painter, pos2(rect.left() + columns.bar, y), Align2::LEFT_CENTER, g, ink);
+    } else if node != disk.tree.root {
+        // What is deleted has its share, as in the map.
+        let whole = disk.room(disk.tree.parent[node as usize]).max(1);
         let track = egui::Rect::from_min_size(pos2(rect.left() + columns.bar, y - 2.0), vec2(BAR, 4.0));
         painter.rect_filled(track, 2.0, palette.line);
-        if share > 0.005 {
-            let bar = egui::Rect::from_min_size(track.min, vec2((BAR * share).max(2.0), 4.0));
-            painter.rect_filled(bar, 2.0, palette.bar);
+        let bar = |bytes: u64, color| {
+            let share = (bytes as f64 / whole as f64) as f32;
+            if share > 0.005 {
+                let bar = egui::Rect::from_min_size(track.min, vec2((BAR * share).max(2.0), 4.0));
+                painter.rect_filled(bar, 2.0, color);
+            }
+        };
+        if disk.bytes_gone(node) > 0 {
+            bar(disk.room(node), theme::mix(palette.line, palette.bar, 0.4));
         }
+        bar(disk.bytes(node), palette.bar);
     }
+    let response = match was {
+        Some(was) => response.on_hover_text(fate_in_full(was)),
+        None => response,
+    };
     let on_chevron = response.interact_pointer_pos().is_some_and(|p| p.x < text_x && p.x > x - 6.0);
     if response.double_clicked() && folder && !on_chevron {
         return (Some(Action::Go(node)), false);

@@ -7,7 +7,7 @@ use crate::kinds::Kind;
 use fx_index::{Applied, Live, NONE, Tree};
 use fx_volume::journal::Changes;
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// What is different now.
@@ -20,6 +20,10 @@ pub struct News {
     pub folders: HashSet<u32>,
     /// Any folder can be different, not only those.
     pub all: bool,
+    /// What is deleted or in the Recycle Bin, and what marks its place now.
+    pub replaced: HashMap<u32, u32>,
+    /// What marks a place is not the same as before.
+    pub marks: bool,
 }
 
 impl News {
@@ -41,6 +45,20 @@ pub fn apply(
     changes: &Changes,
     capacity: Option<(u64, u64)>,
 ) -> Option<News> {
+    change(whole, shown, capacity, |tree| live.apply(tree, &changes.records, &changes.now))
+}
+
+/// The same for what the user has moved to the Recycle Bin, on a drive that nobody follows.
+pub fn recycle(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, live: &mut Live, nodes: &[u32]) -> Option<News> {
+    change(whole, shown, None, |tree| live.recycle(tree, nodes))
+}
+
+fn change(
+    whole: &mut Arc<Disk>,
+    shown: &mut Arc<Disk>,
+    capacity: Option<(u64, u64)>,
+    with: impl FnOnce(&mut Tree) -> Applied,
+) -> Option<News> {
     if !shown.is_filtered() {
         *shown = Arc::default();
     }
@@ -49,10 +67,13 @@ pub fn apply(
         (part.tree, part.fixed) = Default::default();
         let news = Arc::get_mut(whole).and_then(|whole| {
             whole.capacity = capacity.or(whole.capacity);
-            follow(whole, part, live, changes)
+            follow(whole, part, with)
         });
         (part.tree, part.fixed) = (whole.tree.clone(), whole.fixed.clone());
         part.capacity = whole.capacity;
+        if part.is_filtered() && news.as_ref().is_some_and(|n| n.marks) {
+            part.add_up_gone();
+        }
         news
     });
     if !shown.is_filtered() {
@@ -61,9 +82,14 @@ pub fn apply(
     news
 }
 
-fn follow(whole: &mut Disk, part: &mut Disk, live: &mut Live, changes: &Changes) -> Option<News> {
+fn follow(whole: &mut Disk, part: &mut Disk, with: impl FnOnce(&mut Tree) -> Applied) -> Option<News> {
     let (tree, fixed) = (Arc::get_mut(&mut whole.tree)?, Arc::get_mut(&mut whole.fixed)?);
-    let applied = live.apply(tree, &changes.records, &changes.now);
+    let marked = tree.gone.len();
+    let applied = with(tree);
+    let marks = marked != tree.gone.len()
+        || !applied.replaced.is_empty()
+        || marked > 0 && applied.moved.iter().any(|&n| tree.is_dir(n))
+        || marked > 0 && applied.changed.iter().any(|&n| tree.is_gone(n));
     let mut folders = HashSet::new();
     for folder in fixed.follow(tree, &whole.label, &applied).into_iter().chain(applied.folders) {
         let mut at = folder;
@@ -85,15 +111,23 @@ fn follow(whole: &mut Disk, part: &mut Disk, live: &mut Live, changes: &Changes)
     whole.version += 1;
     if let Some(shown) = &mut part.shown {
         shown.resize(tree.len(), 0);
+        let mark = |&(was, now): &(u32, u32)| (now, if shown[was as usize] == 0 { 0 } else { MATCHES });
+        let marks: Vec<_> = applied.replaced.iter().map(mark).collect();
         for &n in applied.removed.iter().chain(&applied.added) {
             shown[n as usize] = 0;
+        }
+        for (n, mark) in marks {
+            shown[n as usize] = mark;
         }
         add_up_again(tree, fixed, &slots, Some(shown), &mut part.sums);
         part.version += 1;
     }
     let nowhere = applied.moved.iter().filter(|&&n| tree.parent[n as usize] == NONE);
     let gone = applied.removed.iter().chain(nowhere).copied().collect();
-    Some(News { gone, folders, all: false })
+    if marks {
+        whole.add_up_gone();
+    }
+    Some(News { gone, folders, all: false, replaced: applied.replaced.into_iter().collect(), marks })
 }
 
 impl Fixed {
@@ -238,21 +272,26 @@ mod tests {
 
     /// Everything that is known about every path, which ends in the number of the
     /// record, as folders can move to where there is one of the same name.
-    fn facts(disk: &Disk) -> BTreeMap<String, Facts> {
+    fn facts(disk: &Disk, only_files: bool) -> BTreeMap<String, Facts> {
         let mut all = BTreeMap::new();
         let mut todo = vec![disk.tree.root];
         while let Some(node) = todo.pop() {
             let folder = disk.slot(node).map(|s| (disk.fixed.own[s], disk.fixed.place[s]));
-            let sums = disk.slot(node).map_or([0; WIDTH], |s| disk.sums[s]);
+            let mut sums = disk.slot(node).map_or([0; WIDTH], |s| disk.sums[s]);
+            if only_files {
+                // A folder is shown, and counts, if something is only gone from there.
+                sums[COUNTS] %= FOLDER;
+            }
             let path = format!("{} {}", disk.path(node), disk.tree.record[node as usize]);
             all.insert(path, (disk.fixed.class[node as usize], sums, folder));
-            todo.extend(disk.tree.children(node));
+            todo.extend(disk.tree.children(node).filter(|&n| !disk.tree.is_gone(n)));
         }
         all
     }
 
     fn same(a: &Disk, b: &Disk, when: &str) {
-        let (a, b) = (facts(a), facts(b));
+        let gone = !(a.tree.gone.is_empty() && b.tree.gone.is_empty());
+        let [a, b] = [a, b].map(|disk| facts(disk, disk.is_filtered() && gone));
         let different = |path: &&String| a.get(*path) != b.get(*path);
         // The deepest one, as it is the reason for those above it.
         if let Some(path) = a.keys().chain(b.keys()).filter(different).max_by_key(|p| p.matches('\\').count())
@@ -289,6 +328,25 @@ mod tests {
         }
     }
 
+    /// What is gone is counted in every folder above it, and nowhere else.
+    fn check_gone(disk: &Disk) {
+        let mut inside = BTreeMap::new();
+        for (&n, was) in disk.tree.gone.iter().filter(|(n, _)| disk.is_shown(**n)) {
+            if !disk.is_there(n) {
+                // In a folder without a place.
+                continue;
+            }
+            assert!(!disk.is_folder(n) && disk.bytes(n) == 0);
+            assert_eq!((disk.bytes_then(n), disk.room(n)), (was.allocated, was.allocated));
+            for above in disk.ancestors(n).into_iter().filter(|&f| f != n) {
+                *inside.entry(above).or_insert(0) += was.allocated;
+            }
+        }
+        for (_, folder) in disk.folders() {
+            assert_eq!(disk.room(folder) - disk.bytes(folder), inside.get(&folder).copied().unwrap_or(0));
+        }
+    }
+
     /// The numbers of folders that are there must be the same as when adding up everything.
     fn check_sums(disk: &Disk) {
         let shown = disk.shown.clone();
@@ -308,6 +366,7 @@ mod tests {
             s.spawn(|| use_disk(2, None));
             s.spawn(|| use_disk(3, Some("a -ext:exe")));
             s.spawn(|| use_disk(4, Some("type:video,game")));
+            s.spawn(|| use_disk(5, None));
         });
     }
 
@@ -316,6 +375,9 @@ mod tests {
         let mut model = Model::of(&batch, synthetic::NOW - 40 * super::super::DAY, seed);
         let mut whole = Arc::new(synthetic::disk(3000));
         let mut live = Live::new(&whole.tree);
+        if seed % 2 == 1 {
+            live.keep_gone();
+        }
         let query = search.map(|text| Query::parse(text).unwrap());
         let filter = |whole: &Disk| query.as_ref().map(|q| whole.filter(q, &AtomicBool::new(false)).unwrap());
         let mut shown = filter(&whole).map_or_else(|| whole.clone(), Arc::new);
@@ -343,6 +405,11 @@ mod tests {
             check_order(&whole);
             check_sums(&whole);
             check_sums(&shown);
+            check_gone(&whole);
+            check_gone(&shown);
+            for (was, now) in &news.replaced {
+                assert!(whole.tree.is_gone(*now) && !whole.tree.is_gone(*was));
+            }
             if position == model.end() {
                 let new = Disk::new("C:".into(), model.tree(), synthetic::NOW);
                 same(&whole, &new, &format!("seed {seed}, step {step}"));
@@ -355,6 +422,7 @@ mod tests {
             }
         }
         assert!(whole.fixed.free.len() < 2000);
+        assert_eq!(whole.tree.gone.is_empty(), seed.is_multiple_of(2));
     }
 
     /// `cargo test --release -p files-explorer -- --ignored --nocapture steps_of_a_busy_drive`

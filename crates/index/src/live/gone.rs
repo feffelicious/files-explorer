@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 /// Programs make small files and delete them again all the time.
 const LARGE: u64 = if cfg!(test) { 50_000 } else { 10_000_000 };
 /// If there are more than this, the smallest are forgotten.
-const MOST: usize = 20_000;
+const MOST: usize = if cfg!(test) { 60 } else { 5000 };
 
 /// What has to be known besides [`Tree::gone`].
 #[derive(Default)]

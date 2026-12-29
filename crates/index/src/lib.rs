@@ -69,6 +69,12 @@ pub struct Gone {
     pub recycled: bool,
 }
 
+impl Gone {
+    pub fn record(&self) -> u32 {
+        self.record
+    }
+}
+
 /// A file or folder without a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lost {

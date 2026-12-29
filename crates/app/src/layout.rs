@@ -123,6 +123,7 @@ struct Earlier<'a> {
 #[derive(Clone, Copy)]
 struct Item {
     node: u32,
+    /// How much room it gets, which includes what is gone.
     bytes: u64,
 }
 
@@ -138,6 +139,8 @@ pub struct Contents {
 struct Folder {
     items: Box<[Item]>,
     total: u64,
+    /// How much of the total is there.
+    there: u64,
 }
 
 impl Contents {
@@ -153,11 +156,15 @@ impl Contents {
 
     fn of(&mut self, disk: &Disk, folder: u32) -> &Folder {
         self.folders.entry(folder).or_insert_with(|| {
-            let children = disk.children(folder).map(|node| Item { node, bytes: disk.bytes(node) });
+            let mut there = 0;
+            let children = disk.children(folder).map(|node| {
+                there += disk.bytes(node);
+                Item { node, bytes: disk.room(node) }
+            });
             let mut items: Vec<Item> = children.filter(|i| i.bytes > 0).collect();
             items.sort_unstable_by_key(|i| (Reverse(i.bytes), i.node));
             let total = items.iter().map(|i| i.bytes).sum();
-            Folder { items: items.into(), total }
+            Folder { items: items.into(), total, there }
         })
     }
 }
@@ -284,12 +291,12 @@ fn fill(disk: &Disk, contents: &mut Contents, folder: u32, area: Rect, m: &Metri
 
 /// Everything in a folder that is not `shown` on its own.
 fn rest(disk: &Disk, folder: u32, inside: &Folder, shown: &[Item]) -> What {
-    let (mut by_kind, mut by_age) = disk.inside(folder, inside.total);
+    let (mut by_kind, mut by_age) = disk.inside(folder, inside.there);
     for i in shown {
         by_kind.iter_mut().zip(disk.by_kind(i.node)).for_each(|(a, b)| *a -= b);
         by_age.iter_mut().zip(disk.by_age(i.node)).for_each(|(a, b)| *a -= b);
     }
-    let bytes = inside.total - shown.iter().map(|i| i.bytes).sum::<u64>();
+    let bytes = inside.there - shown.iter().map(|i| disk.bytes(i.node)).sum::<u64>();
     What::Smaller { count: (inside.items.len() - shown.len()) as u32, bytes, by_kind, by_age }
 }
 
@@ -322,7 +329,7 @@ fn refill(
             continue;
         }
         let there = disk.tree.parent[b.node as usize] == folder;
-        let bytes = if there { disk.bytes(b.node) } else { 0 };
+        let bytes = if there { disk.room(b.node) } else { 0 };
         let stays = bytes > 0 && bytes >= least / 2;
         drift += (if stays { share(bytes) } else { 0.0 } - f64::from(b.share)).abs();
         if stays {
@@ -523,10 +530,19 @@ mod tests {
 
     #[test]
     fn a_drive_in_use_keeps_its_arrangement() {
+        for keep in [false, true] {
+            use_drive(keep);
+        }
+    }
+
+    fn use_drive(keep: bool) {
         const SIZE: (f32, f32) = (1200.0, 800.0);
         let mut busy = crate::synthetic::Busy::new(30_000);
         let mut disk = std::sync::Arc::new(crate::synthetic::disk(30_000));
         let mut live = fx_index::Live::new(&disk.tree);
+        if keep {
+            live.keep_gone();
+        }
         let mut shown = disk.clone();
         let (m, root) = (Metrics { gap: 0.0, ..Metrics::new(1.0) }, disk.tree.root);
         let mut contents = Contents::default();
@@ -543,9 +559,9 @@ mod tests {
             };
             let (before, after) = (top(&layout), top(&next));
             // Everything on the drive has its share of the picture.
-            let total: u64 = disk.children(root).map(|c| disk.bytes(c)).sum();
+            let total: u64 = disk.children(root).map(|c| disk.room(c)).sum();
             for (node, rect) in after.iter().filter(|(_, r)| r.area() > 5000.0) {
-                let share = disk.bytes(*node) as f32 / total as f32;
+                let share = disk.room(*node) as f32 / total as f32;
                 let drawn = rect.area() / (SIZE.0 * SIZE.1);
                 assert!((drawn / share - 1.0).abs() < 0.05, "{} {share} {drawn} {rect:?}", disk.name(*node));
             }
@@ -562,6 +578,10 @@ mod tests {
             appeared && moved == 0 && arranged <= 3,
             "{appeared}, {moved} moved, {arranged} times arranged"
         );
+        // Deleted folders are still there, but nothing is in them.
+        let gone = |b: &&Block| disk.was(b.node).is_some_and(|w| w.folder);
+        let gone: Vec<_> = layout.blocks.iter().filter(gone).collect();
+        assert!(gone.iter().all(|b| b.what == What::Item) && gone.is_empty() != keep);
         // Without any changes nothing changes.
         let again = layout.again(&disk, &mut contents, &m);
         let same = |(a, b): (&Block, &Block)| (a.node, a.rect) == (b.node, b.rect);

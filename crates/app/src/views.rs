@@ -1,14 +1,14 @@
 //! The largest files, and the types of files, as lists in place of the treemap.
 
-use crate::disk::{Disk, News, count_text, date_text, size_text, threads};
+use crate::disk::{Disk, News, count_text, date_text, fate_in_full, size_text, threads};
 use crate::kinds::Kind;
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::tree::offset_for;
-use crate::treemap::{clipped, percent, text_at};
+use crate::treemap::{clipped, clipped_as, percent, text_at};
 use crate::window::{Action, View};
 use eframe::egui::{self, Align2, Key, Modifiers, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -110,8 +110,13 @@ impl Lists {
     pub fn update(&mut self, news: &News) {
         self.files.update(news);
         self.types.update(news);
-        if let Some(files) = self.files.value.as_mut().filter(|_| !news.gone.is_empty()) {
-            files.retain(|n| !news.gone.contains(n));
+        if let Some(files) = &mut self.files.value {
+            if !news.replaced.is_empty() {
+                files.iter_mut().for_each(|n| *n = news.replaced.get(n).copied().unwrap_or(*n));
+            }
+            if !news.gone.is_empty() {
+                files.retain(|n| !news.gone.contains(n));
+            }
         }
     }
 
@@ -123,7 +128,7 @@ impl Lists {
         match pane {
             Pane::Map => None,
             Pane::Files => {
-                let work = move || crate::summary::largest_files(&shared, location, FILES);
+                let work = move || with_gone(&shared, location, FILES);
                 let rows = self.files.get(ui.ctx(), key, work)?;
                 files(ui, disk, view, rows, &mut self.offset, palette)
             }
@@ -196,36 +201,65 @@ fn files(
     }
     let out = list.show_rows(ui, ROW, rows.len(), |ui, range| {
         for &node in &rows[range] {
-            let (name, bytes) = (disk.name(node), size_text(disk.bytes(node)));
+            let was = disk.was(node);
+            let ink = if was.is_some() { palette.quiet } else { palette.text };
+            let (name, bytes) = (disk.name(node), size_text(disk.bytes_then(node)));
             let parent = disk.tree.parent[node as usize];
             let selected = view.selected == Some(node);
             let (rect, response) = row(ui, selected, format!("{name}, {bytes}"), palette);
-            swatch(ui, rect, disk.kind(node), palette);
+            if was.is_none() {
+                swatch(ui, rect, disk.kind(node), palette);
+            }
             let painter = ui.painter_at(rect);
             let y = rect.center().y;
             let put = |x: f32, align, text: &str, color, width| {
                 let g = clipped(&painter, text, theme::regular(13.0), color, width);
                 text_at(&painter, pos2(rect.left() + x, y), align, g, color);
             };
-            put(34.0, Align2::LEFT_CENTER, &name, palette.text, names - 12.0);
+            let g = clipped_as(&painter, &name, (theme::regular(13.0), was.is_some()), ink, names - 12.0);
+            text_at(&painter, pos2(rect.left() + 34.0, y), Align2::LEFT_CENTER, g, ink);
             if folders {
                 put(folder, Align2::LEFT_CENTER, &disk.path(parent), palette.quiet, room - names - 12.0);
             }
-            put(size, Align2::RIGHT_CENTER, &bytes, palette.text, 90.0);
+            put(size, Align2::RIGHT_CENTER, &bytes, ink, 90.0);
             if dates {
                 let date = date_text(disk.tree.modified[node as usize]).unwrap_or_default();
-                put(changed, Align2::RIGHT_CENTER, &date, palette.text, 90.0);
+                let state = was.map(|w| if w.recycled { "In bin" } else { "Deleted" });
+                put(changed, Align2::RIGHT_CENTER, state.unwrap_or(&date), ink, 90.0);
             }
             if response.double_clicked() {
                 wish = Some(Wish::Do(Action::Go(parent)));
             } else if response.clicked() {
                 wish = Some(Wish::Do(Action::Select(node)));
             }
-            response.on_hover_text(disk.path(node));
+            response.on_hover_ui(|ui| {
+                if let Some(was) = was {
+                    ui.label(fate_in_full(was));
+                }
+                ui.label(disk.path(node));
+            });
         }
     });
     *offset = out.state.clamped_offset().y;
     wish
+}
+
+/// The largest files, also those that are gone.
+fn with_gone(disk: &Disk, location: u32, count: usize) -> Vec<u32> {
+    let mut files = crate::summary::largest_files(disk, location, count);
+    let gone: Vec<_> = disk.gone_from(location).filter(|(_, was)| !was.folder).collect();
+    if gone.is_empty() {
+        return files;
+    }
+    // One in the Recycle Bin is listed only once, by the name that it had.
+    let bin = disk.recycle_bin();
+    let twice: HashSet<u32> = gone.iter().filter(|(_, w)| w.recycled).map(|(_, w)| w.record()).collect();
+    let in_bin = |n: u32| bin.is_some() && disk.ancestors(n).get(1).copied() == bin;
+    files.retain(|&n| !twice.contains(&disk.tree.record[n as usize]) || !in_bin(n));
+    files.extend(gone.iter().map(|(n, _)| *n));
+    files.sort_by_key(|&n| std::cmp::Reverse(disk.bytes_then(n)));
+    files.truncate(count);
+    files
 }
 
 /// The row that the arrow keys ask for.

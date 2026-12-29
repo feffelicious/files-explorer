@@ -2,13 +2,13 @@
 
 use crate::kinds::{self, Kind};
 use crate::query::Query;
-use fx_index::{NONE, Tree};
-use std::collections::BTreeSet;
+use fx_index::{Gone, NONE, Tree};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 mod live;
-pub use live::{News, apply};
+pub use live::{News, apply, recycle};
 
 /// Age groups by last change, newest first.
 pub const AGES: usize = 6;
@@ -83,11 +83,27 @@ pub struct Disk {
     shown: Option<Vec<u8>>,
     /// For each folder, by its place.
     sums: Vec<Sums>,
+    /// What everything took up that is gone from a folder, however deep inside.
+    gone: HashMap<u32, u64>,
 }
 
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Relaxed)
+}
+
+/// What has become of something that is gone.
+pub fn fate(was: &Gone) -> &'static str {
+    if was.recycled { "In the Recycle Bin" } else { "Deleted" }
+}
+
+pub fn fate_in_full(was: &Gone) -> String {
+    let size = size_text(was.allocated);
+    match (was.recycled, was.allocated) {
+        (true, 1..) => format!("In the Recycle Bin, where it still takes up {size}"),
+        (false, 1..) => format!("Deleted. It took up {size}."),
+        _ => fate(was).to_owned(),
+    }
 }
 
 pub fn threads() -> usize {
@@ -154,6 +170,7 @@ impl Disk {
             fixed: Arc::new(fixed),
             shown: None,
             sums,
+            gone: HashMap::new(),
         }
     }
 
@@ -168,7 +185,7 @@ impl Disk {
         for (slot, f) in self.folders() {
             shown[f as usize] |= if leads[slot] { LEADS } else { 0 };
         }
-        Some(Self {
+        let mut part = Self {
             id: next_id(),
             version: 0,
             label: self.label.clone(),
@@ -177,11 +194,31 @@ impl Disk {
             fixed: self.fixed.clone(),
             shown: Some(shown),
             sums,
-        })
+            gone: HashMap::new(),
+        };
+        part.add_up_gone();
+        Some(part)
+    }
+
+    fn add_up_gone(&mut self) {
+        self.gone.clear();
+        for (&node, was) in &self.tree.gone {
+            let mut at = if self.is_shown(node) { self.tree.parent[node as usize] } else { NONE };
+            while at != NONE {
+                *self.gone.entry(at).or_default() += was.allocated;
+                at = self.tree.parent[at as usize];
+            }
+        }
     }
 
     pub fn is_filtered(&self) -> bool {
         self.shown.is_some()
+    }
+
+    /// The folder with what was deleted in Explorer.
+    pub fn recycle_bin(&self) -> Option<u32> {
+        let is_it = |&n: &u32| self.tree.name(n).eq_ignore_ascii_case(b"$Recycle.Bin");
+        self.tree.children(self.tree.root).find(is_it)
     }
 
     /// Whether the filter lets it through, or something inside it.
@@ -230,6 +267,39 @@ impl Disk {
         }
     }
 
+    /// What it was, if it is gone and this only marks its place.
+    pub fn was(&self, node: u32) -> Option<&Gone> {
+        self.tree.is_gone(node).then(|| self.tree.gone.get(&node)).flatten()
+    }
+
+    /// What was deleted from a folder took up so much.
+    pub fn bytes_gone(&self, folder: u32) -> u64 {
+        self.gone.get(&folder).copied().unwrap_or(0)
+    }
+
+    /// Size on disk, also of what is gone.
+    pub fn bytes_then(&self, node: u32) -> u64 {
+        self.was(node).map_or_else(|| self.bytes(node), |was| was.allocated)
+    }
+
+    /// Size on disk together with everything that is gone from there, so that
+    /// nothing has to move when something is deleted.
+    pub fn room(&self, node: u32) -> u64 {
+        if self.tree.gone.is_empty() {
+            return self.bytes(node);
+        }
+        self.bytes_then(node) + self.bytes_gone(node)
+    }
+
+    /// Everything that is gone from a folder, however deep inside.
+    pub fn gone_from(&self, folder: u32) -> impl Iterator<Item = (u32, &Gone)> {
+        let all = self.tree.gone.iter().map(|(&n, was)| (n, was));
+        all.filter(move |&(n, _)| {
+            let above = |&f: &u32| Some(self.tree.parent[f as usize]).filter(|&p| p != NONE);
+            self.is_shown(n) && std::iter::successors(Some(n), above).any(|f| f == folder)
+        })
+    }
+
     /// Length of the file, or of all files in a folder.
     pub fn size(&self, node: u32) -> u64 {
         self.slot(node).map_or(self.tree.size[node as usize], |s| self.sums[s][LENGTH])
@@ -237,7 +307,10 @@ impl Disk {
 
     /// How many files there are in a folder.
     pub fn files(&self, node: u32) -> u32 {
-        self.slot(node).map_or(1, |s| (self.sums[s][COUNTS] % FOLDER) as u32)
+        self.slot(node).map_or_else(
+            || self.was(node).map_or(1, |was| was.files),
+            |s| (self.sums[s][COUNTS] % FOLDER) as u32,
+        )
     }
 
     /// How many folders there are in a folder.

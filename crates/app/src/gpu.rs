@@ -11,9 +11,15 @@ use wgpu::util::DeviceExt as _;
 pub struct Instance {
     pub rect: [f32; 4],
     pub color: [u8; 4],
-    /// Corner radius in pixels, then 1 for stripes.
+    /// Corner radius in pixels, then one of the looks below.
     pub style: [f32; 2],
 }
+
+pub const PLAIN: f32 = 0.0;
+/// Diagonal stripes.
+pub const STRIPES: f32 = 1.0;
+/// Only an outline, crossed out.
+pub const EMPTY: f32 = 2.0;
 
 /// Blocks ready to draw. The id tells whether they are already on the GPU.
 pub struct Mesh {

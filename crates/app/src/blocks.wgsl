@@ -17,7 +17,7 @@ struct Vertex {
     @location(0) color: vec4<f32>,
     @location(1) from_centre: vec2<f32>,
     @location(2) @interpolate(flat) half_size: vec2<f32>,
-    // Corner radius, and 1 for hatched blocks.
+    // Corner radius, then 1 for stripes or 2 for blocks that are only an outline.
     @location(3) @interpolate(flat) style: vec2<f32>,
 }
 
@@ -53,7 +53,18 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
         cover = clamp(0.5 - (length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius), 0.0, 1.0);
     }
     var color = in.color.rgb;
-    if in.style.y > 0.0 {
+    if in.style.y > 1.5 {
+        // An outline and a cross, both one pixel and a half wide.
+        let away = in.half_size - abs(in.from_centre);
+        let q = max(vec2<f32>(radius) - away, vec2<f32>(0.0));
+        let edge = select(min(away.x, away.y), radius - length(q), q.x > 0.0 && q.y > 0.0);
+        let across = normalize(vec2<f32>(in.half_size.y, -in.half_size.x));
+        let cross = abs(dot(abs(in.from_centre), across));
+        let width = 0.75 * view.pixel;
+        let line = max(1.0 - smoothstep(2.0 * width - 0.5, 2.0 * width + 0.5, edge),
+            0.45 * (1.0 - smoothstep(width - 0.5, width + 0.5, cross)));
+        color = mix(color, vec3<f32>(0.5), 0.75 * line);
+    } else if in.style.y > 0.0 {
         // Diagonal stripes, 7 pixels apart.
         let period = 7.0 * view.pixel;
         let d = abs(fract((in.position.x + in.position.y) / period) - 0.5) * period;

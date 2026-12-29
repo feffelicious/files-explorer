@@ -359,12 +359,11 @@ impl Test {
     fn holds(&self, disk: &Disk, node: u32) -> bool {
         let n = node as usize;
         match self {
-            Self::Modified(from, to) => {
-                (*from..=*to).contains(&disk.tree.modified[n]) && !disk.is_folder(node)
-            }
-            _ if disk.is_folder(node) => false,
+            // Dates of folders say little.
+            _ if disk.is_folder(node) || disk.was(node).is_some_and(|was| was.folder) => false,
+            Self::Modified(from, to) => (*from..=*to).contains(&disk.tree.modified[n]),
             Self::Kinds(kinds) => kinds >> disk.kind(node) as u8 & 1 == 1,
-            Self::Size(from, to) => (*from..=*to).contains(&disk.tree.allocated[n]),
+            Self::Size(from, to) => (*from..=*to).contains(&disk.bytes_then(node)),
             Self::Extensions(all) => {
                 let name = disk.tree.name(node);
                 let dot = name.iter().rposition(|&b| b == b'.');

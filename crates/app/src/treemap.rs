@@ -68,7 +68,8 @@ struct Label {
     /// Points.
     width: f32,
     text: String,
-    font: FontId,
+    /// And whether it is crossed out.
+    style: (FontId, bool),
     color: Color32,
     right: bool,
 }
@@ -77,9 +78,18 @@ impl Treemap {
     /// The drive has changed.
     pub fn update(&mut self, news: &News) {
         self.contents.forget(news);
-        let Some(scene) = &self.current else { return };
+        let Some(scene) = &mut self.current else { return };
         self.outdated |= news.is_about(scene.layout.location);
-        if !news.gone.is_empty() && scene.layout.blocks.iter().any(|b| news.gone.contains(&b.node)) {
+        let mut lost = false;
+        for b in &mut scene.layout.blocks {
+            if let Some(&mark) = news.replaced.get(&b.node) {
+                // It stays where it is, only marked.
+                (b.node, b.what) = (mark, What::Item);
+                lost = true;
+            }
+            lost |= news.gone.contains(&b.node);
+        }
+        if lost {
             // Nobody should click on something that is not there.
             self.pace = Pace::default();
         }
@@ -258,7 +268,7 @@ fn draw_labels(painter: &egui::Painter, scene: &Scene, place: Placement, ppp: f3
         return;
     }
     for label in &scene.labels {
-        let galley = clipped(painter, &label.text, label.font.clone(), Color32::PLACEHOLDER, label.width);
+        let galley = clipped_as(painter, &label.text, label.style.clone(), Color32::PLACEHOLDER, label.width);
         let mut x = (label.x * place.scale[0] + place.offset[0]) / ppp;
         let y = (label.y * place.scale[1] + place.offset[1]) / ppp;
         if label.right {
@@ -285,7 +295,21 @@ pub fn clipped(
     color: Color32,
     width: f32,
 ) -> Arc<egui::Galley> {
+    clipped_as(painter, text, (font, false), color, width)
+}
+
+/// The same, crossed out if that is asked for, which is how deleted files look.
+pub fn clipped_as(
+    painter: &egui::Painter,
+    text: &str,
+    (font, struck): (FontId, bool),
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    if struck {
+        job.sections[0].format.strikethrough = Stroke::new(1.0, color);
+    }
     // Finished text is kept from frame to frame, but only for the same width.
     // While resizing the width changes all the time, and most text fits anyway.
     let whole = painter.layout_job(job.clone());
@@ -356,20 +380,36 @@ fn fill(disk: &Disk, layout: &Layout, b: &Block, look: Look, palette: &Palette) 
         let d = usize::from(b.depth);
         return palette.frames[if d < 3 { d } else { 2 + d % 2 }];
     }
+    if is_gone(disk, b) {
+        return palette.ground;
+    }
     let category = category(disk, layout, b, look);
     let color = color(palette, look.by, category);
     if look.highlight.is_some_and(|h| h != category) { mix(palette.window, color, 0.14) } else { color }
+}
+
+/// Whether nothing of what the block stands for is there any more.
+fn is_gone(disk: &Disk, b: &Block) -> bool {
+    match b.what {
+        What::Folder { .. } => false,
+        What::Item => disk.was(b.node).is_some(),
+        What::Smaller { bytes, .. } => bytes == 0,
+    }
 }
 
 fn mesh(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palette) -> Arc<Mesh> {
     let instances = layout.blocks.iter().map(|b| {
         let side = b.rect.w.min(b.rect.h) / scale;
         let radius = if side < 10.0 { 0.0 } else { (side / 14.0).clamp(1.5, 4.0) * scale };
-        let stripes = matches!(b.what, What::Smaller { .. }) && side >= 6.0;
+        let style = match b.what {
+            _ if is_gone(disk, b) => gpu::EMPTY,
+            What::Smaller { .. } if side >= 6.0 => gpu::STRIPES,
+            _ => gpu::PLAIN,
+        };
         Instance {
             rect: [b.rect.x, b.rect.y, b.rect.w, b.rect.h],
             color: fill(disk, layout, b, look, palette).to_array(),
-            style: [radius, f32::from(u8::from(stripes))],
+            style: [radius, style],
         }
     });
     Arc::new(Mesh::new(instances.collect()))
@@ -382,19 +422,25 @@ fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palett
         if w < 44.0 || h < 17.0 {
             continue;
         }
-        let ink = theme::ink_on(fill(disk, layout, b, look, palette));
-        let mut add =
-            |dx: f32, dy: f32, width: f32, text: String, font: FontId, color: Color32, right: bool| {
-                out.push(Label {
-                    x: b.rect.x + dx * scale,
-                    y: b.rect.y + dy * scale,
-                    width,
-                    text,
-                    font,
-                    color,
-                    right,
-                });
-            };
+        let struck = is_gone(disk, b);
+        let ink = if struck { palette.quiet } else { theme::ink_on(fill(disk, layout, b, look, palette)) };
+        let mut add = |dx: f32,
+                       dy: f32,
+                       width: f32,
+                       text: String,
+                       style: (FontId, bool),
+                       color: Color32,
+                       right: bool| {
+            out.push(Label {
+                x: b.rect.x + dx * scale,
+                y: b.rect.y + dy * scale,
+                width,
+                text,
+                style,
+                color,
+                right,
+            });
+        };
         if let What::Folder { inner, header } = b.what {
             if header == 0.0 {
                 continue;
@@ -423,14 +469,14 @@ fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palett
             // A long name in slightly smaller letters says more than a cut one.
             let fits = |name: &str| fits(name, width);
             let size = (size.min(fits(&name).max(smallest)) * 2.0).floor() / 2.0;
-            add(pad, height / 2.0, width, name, theme::strong(size), palette.text, false);
+            add(pad, height / 2.0, width, name, (theme::strong(size), false), palette.text, false);
             if show {
                 add(
                     w - pad,
                     height / 2.0,
                     bytes_width * 1.5,
                     bytes,
-                    theme::regular(small),
+                    (theme::regular(small), false),
                     palette.quiet,
                     true,
                 );
@@ -438,11 +484,8 @@ fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palett
             continue;
         }
         let (name, bytes) = match b.what {
-            What::Smaller { count: 1, bytes, .. } => ("1 smaller item".to_owned(), bytes),
-            What::Smaller { count, bytes, .. } => {
-                (format!("{} smaller items", count_text(u64::from(count))), bytes)
-            }
-            _ => (disk.name(b.node), disk.bytes(b.node)),
+            What::Smaller { count, bytes, .. } => (smaller_items(count, bytes), bytes),
+            _ => (disk.name(b.node), disk.bytes_then(b.node)),
         };
         if w < if matches!(b.what, What::Smaller { .. }) { 110.0 } else { 58.0 } {
             continue;
@@ -451,16 +494,33 @@ fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palett
         let (size, pad, line): (f32, f32, f32) = if large { (15.0, 9.0, 20.0) } else { (11.5, 5.0, 15.0) };
         let font = if large { theme::strong(size) } else { theme::regular(size) };
         let top = pad.min((h - line) / 2.0) + line / 2.0;
-        add(pad, top, w - 2.0 * pad, name, font, ink, false);
-        if h >= pad + 2.0 * line {
+        let was = disk.was(b.node).filter(|_| b.what == What::Item);
+        add(pad, top, w - 2.0 * pad, name, (font, was.is_some()), ink, false);
+        if h >= pad + 2.0 * line && (bytes > 0 || was.is_some()) {
             let below = if large { 13.0 } else { 11.0 };
-            let text = size_text(bytes);
-            if text.len() as f32 * below * 0.6 <= w - 2.0 * pad {
-                add(pad, top + line, w - 2.0 * pad, text, theme::regular(below), ink, false);
+            let size = size_text(bytes);
+            let fate = was.map(disk::fate);
+            let fits = |t: &str| t.len() as f32 * below * 0.6 <= w - 2.0 * pad;
+            let texts = match fate {
+                None => vec![size],
+                Some(fate) if fits(&format!("{fate}, {size}")) => vec![format!("{fate}, {size}")],
+                Some(fate) => vec![fate.to_owned(), size],
+            };
+            let lines = ((h - pad - line) / line) as usize;
+            for (i, text) in texts.into_iter().filter(|t| fits(t)).take(lines).enumerate() {
+                let y = top + line * (i + 1) as f32;
+                add(pad, y, w - 2.0 * pad, text, (theme::regular(below), false), ink, false);
             }
         }
     }
     out
+}
+
+/// What a block for everything that is too small on its own says.
+fn smaller_items(count: u32, bytes: u64) -> String {
+    let items = if count == 1 { "item" } else { "items" };
+    let kind = if bytes == 0 { "deleted" } else { "smaller" };
+    format!("{} {kind} {items}", count_text(count.into()))
 }
 
 /// `Users › Anna` for folders that share a frame.
@@ -490,23 +550,31 @@ fn tooltip(ui: &mut Ui, disk: &Disk, location: u32, b: &Block) {
     ui.spacing_mut().item_spacing.y = 3.0;
     let place = disk.name(location);
     if let What::Smaller { count, bytes, .. } = b.what {
-        let items = if count == 1 { "item" } else { "items" };
-        ui.label(
-            egui::RichText::new(format!("{} smaller {items}", count_text(count.into())))
-                .font(theme::strong(13.0)),
-        );
-        line(
-            ui,
-            format!("{} together, {} of {place}", size_text(bytes), percent(bytes, disk.bytes(location))),
-            false,
-        );
+        ui.label(egui::RichText::new(smaller_items(count, bytes)).font(theme::strong(13.0)));
+        if bytes > 0 {
+            let share = percent(bytes, disk.bytes(location));
+            line(ui, format!("{} together, {share} of {place}", size_text(bytes)), false);
+        }
         line(ui, format!("In {}. Double-click to look closer.", disk.path(b.node)), true);
         return;
     }
     let node = if let What::Folder { inner, .. } = b.what { inner } else { b.node };
     let bytes = disk.bytes(node);
+    if let Some(was) = disk.was(node) {
+        let name = egui::RichText::new(disk.name(node)).font(theme::strong(13.0));
+        ui.label(name.color(palette.quiet).strikethrough());
+        line(ui, disk::fate_in_full(was), false);
+        if was.folder {
+            line(ui, format!("It had {} files", count_text(was.files.into())), false);
+        }
+        line(ui, disk.path(node), true);
+        return;
+    }
     ui.label(egui::RichText::new(disk.name(node)).font(theme::strong(13.0)));
     line(ui, format!("{}, {} of {place}", size_text(bytes), percent(bytes, disk.bytes(location))), false);
+    if disk.bytes_gone(node) > 0 {
+        line(ui, format!("Deleted from it: {}", size_text(disk.bytes_gone(node))), false);
+    }
     if disk.is_folder(node) {
         let files = u64::from(disk.files(node));
         line(

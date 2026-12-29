@@ -223,7 +223,14 @@ impl Window {
         };
         let tree = self.whole.tree.clone();
         // If it does not work, the drive is read again the next time.
-        std::thread::spawn(move || store.save(&about, &tree));
+        std::thread::spawn(move || {
+            if tree.gone.is_empty() {
+                return store.save(&about, &tree);
+            }
+            let there = tree.without_gone();
+            drop(tree);
+            store.save(&about, &there)
+        });
     }
 
     /// Call once per frame.
@@ -254,6 +261,7 @@ impl Window {
         while start.elapsed() < AT_ONCE {
             let Some(fresh) = follow.next() else { break };
             let way = self.disk.ancestors(self.view.location);
+            let chosen = self.view.selected.map(|n| self.disk.ancestors(n));
             let changes = &fresh.changes;
             let (up_to_date, position) = (changes.up_to_date, changes.position);
             let news = if changes.records.is_empty() && fresh.capacity.is_none() {
@@ -271,10 +279,12 @@ impl Window {
             follow.position = Some(position);
             if up_to_date {
                 follow.state = State::Live;
+                // From here on, what is deleted stays visible.
+                follow.live.keep_gone();
                 self.as_of = SystemTime::now();
             }
             self.outdated |= any;
-            self.keep_place(&news, &way);
+            self.keep_place(&news, &way, chosen.as_deref());
             self.tell(&news);
         }
         if any {
@@ -291,15 +301,27 @@ impl Window {
         self.lists.update(news);
     }
 
-    /// Leaves a folder that is gone, and nothing selected that is. `way` leads to
-    /// the folder that was shown before.
-    fn keep_place(&mut self, news: &News, way: &[u32]) {
-        let there = |n: &u32| !news.gone.contains(n) && self.disk.is_there(*n);
+    /// Leaves a folder that is gone, and nothing selected that is, but rather
+    /// what marks its place. `way` leads to the folder that was shown before, and
+    /// `chosen` to what was selected.
+    fn keep_place(&mut self, news: &News, way: &[u32], chosen: Option<&[u32]>) {
+        let there = |n: &u32| {
+            let there = !news.gone.contains(n) && self.disk.is_there(*n);
+            // In the Recycle Bin is not there.
+            there
+                && (news.replaced.is_empty()
+                    || !self.disk.ancestors(*n).iter().any(|a| news.replaced.contains_key(a)))
+        };
+        let mark = |way: &[u32]| way.iter().rev().find_map(|n| news.replaced.get(n).copied());
+        let selected = match chosen {
+            Some(way) if !way.last().is_some_and(there) => mark(way),
+            _ => self.view.selected,
+        };
         if !there(&self.view.location) {
             let last = way.iter().rev().copied().find(|n| there(n) && self.disk.is_folder(*n));
             self.view.location = last.unwrap_or(self.disk.tree.root);
         }
-        self.view.selected = self.view.selected.filter(there);
+        self.view.selected = selected;
     }
 
     /// The folder with this path below the root. Upper and lower case do not matter.
@@ -537,7 +559,14 @@ mod tests {
         assert_eq!(w.view.location, folder);
         run(&mut w, &|w| w.view.location != folder);
         assert_eq!(w.whole().path(w.view.location), "C:\\Users\\Anna");
-        assert!(w.view.selected.is_none_or(|n| w.whole().is_there(n)));
+        // What marks its place is selected instead.
+        let mark = w.view.selected.unwrap();
+        let was = *w.whole().was(mark).unwrap();
+        assert!(w.whole().name(mark).starts_with("Export") && was.folder && was.files == 8);
+        assert!(!w.whole().is_folder(mark) && w.whole().bytes(mark) == 0);
+        assert_eq!(w.whole().gone_from(w.view.location).filter(|(_, was)| was.folder).count(), 1);
+        let parent = w.view.location;
+        assert!(w.whole().room(parent) >= w.whole().bytes(parent) + was.allocated);
 
         // A search finds what was not there when it began.
         w.search_for("clip type:video".into(), &ctx);

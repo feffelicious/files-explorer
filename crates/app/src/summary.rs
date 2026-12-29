@@ -133,8 +133,7 @@ impl Summary {
                 format!("{} of the drive, {} free", percent(here, capacity), size_text(free))
             },
         );
-        let bin = |&n: &u32| disk.tree.name(n).eq_ignore_ascii_case(b"$Recycle.Bin");
-        let bin = disk.children(disk.tree.root).find(bin).map_or(0, |n| disk.bytes(n));
+        let bin = disk.recycle_bin().map_or(0, |n| disk.bytes(n));
         // An empty one still has folders.
         if whole_drive && bin >= 1 << 20 {
             quiet(ui, format!("{} in the Recycle Bin", size_text(bin)));
@@ -240,7 +239,12 @@ impl Summary {
             let parent = disk.tree.parent[n as usize];
             // Say where it is, unless that is right here.
             let direct = parent == self.location || parent == fx_index::NONE;
-            let place = if direct { String::new() } else { disk.name(parent) };
+            let place = match disk.ancestors(n).get(1) {
+                _ if direct => String::new(),
+                // The folder has the number of the account as its name.
+                Some(&top) if Some(top) == disk.recycle_bin() => "Recycle Bin".to_owned(),
+                _ => disk.name(parent),
+            };
             let selected = view.selected == Some(n);
             let response =
                 entry(ui, palette, &disk.name(n), &place, &size_text(disk.bytes(n)), None, selected, false);

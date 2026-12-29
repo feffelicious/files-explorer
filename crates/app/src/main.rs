@@ -438,9 +438,12 @@ impl App {
             } else {
                 ui.label(text(format!(
                     "{} files and folders",
-                    count_text(w.disk.tree.len() as u64 - u64::from(w.disk.tree.dead))
+                    count_text(
+                        (w.disk.tree.len() - w.disk.tree.gone.len()) as u64 - u64::from(w.disk.tree.dead)
+                    )
                 )));
             }
+            deleted(ui, &w.disk, &text);
             if w.how == How::MadeUp {
                 ui.label(text("Made-up drive, for trying out the design".into()));
             } else if w.complete {
@@ -622,6 +625,29 @@ fn live(ui: &mut Ui, state: &State) {
         ui.label(text);
     });
     row.response.on_hover_text(hint);
+}
+
+/// What is gone since the scan.
+fn deleted(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
+    let (mut count, mut bytes, mut recycled) = (0, 0, 0);
+    for (_, was) in disk.gone_from(disk.tree.root) {
+        count += 1;
+        bytes += was.allocated;
+        recycled += if was.recycled { was.allocated } else { 0 };
+    }
+    if count == 0 {
+        return;
+    }
+    ui.label(text(format!("{} deleted, {}", count_text(count), size_text(bytes)))).on_hover_ui(|ui| {
+        ui.set_max_width(320.0);
+        ui.label("Everything deleted since the scan stays visible, crossed out, until you scan again (F5).");
+        if recycled > 0 {
+            ui.label(format!(
+                "{} of it is in the Recycle Bin and still takes up space.",
+                size_text(recycled)
+            ));
+        }
+    });
 }
 
 fn took(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
