@@ -41,6 +41,8 @@ pub struct Run {
     pub parse_thread_ms: f64,
     /// Records caught mid-write that were right at a second look.
     pub reread: u64,
+    /// Files that a walk had to ask about one by one.
+    pub asked: u64,
 }
 
 impl Run {
@@ -53,6 +55,7 @@ impl Run {
             read_thread_ms: ms(scan.reading),
             parse_thread_ms: ms(scan.parsing),
             reread: scan.reread,
+            asked: scan.asked,
         }
     }
 }
@@ -101,6 +104,18 @@ pub struct WalkComparison {
     /// Of files in both: bytes on disk that the walk reports too much, and too little.
     pub allocated_over: u64,
     pub allocated_under: u64,
+    /// What the files with too little have in common.
+    pub under: Vec<Under>,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Under {
+    /// Of the attributes only "sparse", "reparse point" and "compressed".
+    pub attributes: u32,
+    /// The walk found nothing on disk at all.
+    pub nothing: bool,
+    pub files: u64,
+    pub bytes: u64,
 }
 
 pub fn compare_walk(mft: &Tree, walk: &Tree) -> WalkComparison {
@@ -136,6 +151,16 @@ pub fn compare_walk(mft: &Tree, walk: &Tree) -> WalkComparison {
                     c.allocated_differs += u64::from(p != q);
                     c.allocated_over += q.saturating_sub(p);
                     c.allocated_under += p.saturating_sub(q);
+                    if p > q {
+                        let key = (mft.attributes[x as usize] & 0xE00, q == 0);
+                        let at = c.under.iter().position(|u| (u.attributes, u.nothing) == key);
+                        let at = at.unwrap_or_else(|| {
+                            c.under.push(Under { attributes: key.0, nothing: key.1, ..Under::default() });
+                            c.under.len() - 1
+                        });
+                        c.under[at].files += 1;
+                        c.under[at].bytes += p - q;
+                    }
                 }
                 (Some(x), None) => {
                     c.only_in_mft += 1;
@@ -145,6 +170,7 @@ pub fn compare_walk(mft: &Tree, walk: &Tree) -> WalkComparison {
             }
         }
     }
+    c.under.sort_unstable_by_key(|u| std::cmp::Reverse(u.bytes));
     c
 }
 
@@ -332,6 +358,7 @@ mod tests {
             only_in_walk: 1,
             allocated_differs: 1,
             allocated_under: 30,
+            under: vec![Under { attributes: 0, nothing: false, files: 1, bytes: 30 }],
             ..Default::default()
         };
         assert_eq!(compare_walk(&a, &b), expected);

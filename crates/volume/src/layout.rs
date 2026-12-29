@@ -193,6 +193,7 @@ mod live {
             elapsed: start.elapsed(),
             reading: Duration::from_nanos(asking.into_inner()),
             parsing: Duration::from_nanos(parsing.into_inner()),
+            ..Scan::default()
         })
     }
 }

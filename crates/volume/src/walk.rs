@@ -21,7 +21,9 @@ pub(crate) struct Entry<'a> {
     pub attributes: u32,
     pub modified: u64,
     pub size: u64,
-    pub allocated: u64,
+    /// Missing if the listing gives nothing although the file has contents. Then it is
+    /// either empty space throughout, or compressed by Windows and kept out of sight.
+    pub allocated: Option<u64>,
     /// Identifies the file within its volume. Missing if the file cannot have other names.
     pub id: Option<u128>,
     /// A folder that is really there, and not a reference to another place.
@@ -40,9 +42,9 @@ pub(crate) struct Volume {
 }
 
 #[cfg(windows)]
-use crate::win::{Lister, volume};
+use crate::win::{Lister, size_on_disk, volume};
 #[cfg(unix)]
-use unix::{Lister, volume};
+use unix::{Lister, size_on_disk, volume};
 
 struct Job {
     path: PathBuf,
@@ -187,11 +189,14 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
     let mut own = Vec::new();
     // Not being able to read the starting folder is an error, unlike for any other.
     let mut lister = Lister::new(&volume);
-    list(&mut lister, &Job { path: root, record: ROOT_RECORD }, &numbers, &mut first, &mut own)??;
+    let mut asked = 0;
+    let job = Job { path: root, record: ROOT_RECORD };
+    list(&mut lister, &job, &numbers, &mut first, &mut own, &mut asked)??;
     queue.jobs.lock().unwrap().0 = own;
 
     let error = Mutex::new(None);
-    let (reading, done) = (AtomicU64::new(0), Mutex::new(vec![first]));
+    let (reading, asked) = (AtomicU64::new(0), AtomicU64::new(asked));
+    let done = Mutex::new(vec![first]);
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
@@ -199,9 +204,10 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
                 let mut batch = Batch::default();
                 let mut own: Vec<Job> = Vec::new();
                 let mut spent = Duration::ZERO;
+                let mut asked_here = 0;
                 while let Some(job) = own.pop().or_else(|| queue.take(threads)) {
                     let t = Instant::now();
-                    match list(&mut lister, &job, &numbers, &mut batch, &mut own) {
+                    match list(&mut lister, &job, &numbers, &mut batch, &mut own, &mut asked_here) {
                         // Deleted since its parent was listed.
                         Ok(Err(e)) if e.kind() == io::ErrorKind::NotFound => {}
                         Ok(Err(_)) => batch.unreadable.push(job.record),
@@ -222,6 +228,7 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
                 }
                 done.lock().unwrap().push(batch);
                 reading.fetch_add(spent.as_nanos() as u64, Relaxed);
+                asked.fetch_add(asked_here, Relaxed);
             });
         }
     });
@@ -232,6 +239,7 @@ pub fn walk(root: &Path, threads: usize) -> io::Result<Scan> {
         batches: done.into_inner().unwrap(),
         elapsed: start.elapsed(),
         reading: Duration::from_nanos(reading.into_inner()),
+        asked: asked.into_inner(),
         ..Scan::default()
     })
 }
@@ -244,6 +252,7 @@ fn list(
     numbers: &Numbers,
     out: &mut Batch,
     todo: &mut Vec<Job>,
+    asked: &mut u64,
 ) -> io::Result<io::Result<()>> {
     let mut problem = None;
     let result = lister.list(&job.path, &mut |e| {
@@ -264,6 +273,10 @@ fn list(
         }
         if new {
             out.stats.seen += 1;
+            let allocated = e.allocated.unwrap_or_else(|| {
+                *asked += 1;
+                size_on_disk(&child(&job.path, e.name))
+            });
             out.files.push(FileEntry {
                 record,
                 sequence: 0,
@@ -271,7 +284,7 @@ fn list(
                 attributes: e.attributes,
                 modified: e.modified,
                 size: if is_dir { 0 } else { e.size },
-                allocated: e.allocated,
+                allocated,
             });
         }
         out.push_link(record, job.record, 0, e.name);
@@ -323,6 +336,11 @@ mod unix {
         Ok(Volume { ntfs: false, cluster_size: 512, root: None })
     }
 
+    /// Folder listings always tell.
+    pub fn size_on_disk(_: &Path) -> u64 {
+        0
+    }
+
     pub struct Lister;
 
     impl Lister {
@@ -342,7 +360,7 @@ mod unix {
                     attributes: link | if m.is_dir() { FILE_ATTRIBUTE_DIRECTORY } else { 0x20 },
                     modified: (m.mtime() + 11_644_473_600) as u64 * 10_000_000,
                     size: m.size(),
-                    allocated: m.blocks() * 512,
+                    allocated: Some(m.blocks() * 512),
                     id: (m.nlink() > 1 && !m.is_dir()).then_some(u128::from(m.ino())),
                     enter: m.is_dir(),
                 });
@@ -402,11 +420,17 @@ pub(crate) mod listing {
                 let (size, allocated) = (u64_at(e, 40)?, u64_at(e, 48)?);
                 let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
                 let tag = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { u32_at(e, tag_at)? } else { 0 };
-                // Contents kept inside the MFT are given with their length.
-                let allocated = if allocated < cluster_size { 0 } else { allocated };
-                if !is_dir && is_cloud_tag(tag) && allocated == 0 && size > 0 {
-                    attributes |= FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-                }
+                let allocated = match allocated {
+                    0 if is_dir || size == 0 => Some(0),
+                    0 if is_cloud_tag(tag) => {
+                        attributes |= FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+                        Some(0)
+                    }
+                    0 => None,
+                    // Contents kept inside the MFT are given with their length.
+                    n if n < cluster_size => Some(0),
+                    n => Some(n),
+                };
                 let id = match form {
                     Form::Extended => Some(u128::from(u64_at(e, 72)?) | u128::from(u64_at(e, 80)?) << 64),
                     Form::Both => Some(u128::from(u64_at(e, 96)?)),
@@ -520,6 +544,27 @@ mod tests {
         }
     }
 
+    /// Windows compresses parts of itself like this, and lists those files with nothing on disk.
+    #[test]
+    #[cfg(windows)]
+    fn files_compressed_by_windows_have_a_size() {
+        let temp = Temp::new("compact");
+        let file = temp.0.join("file.bin");
+        std::fs::write(&file, vec![b'x'; 1 << 20]).unwrap();
+        let mut compact = std::process::Command::new("compact");
+        // Wine does not have it.
+        let Ok(out) = compact.args(["/c", "/exe:xpress4k"]).arg(&file).output() else { return };
+        let scan = walk(&temp.0, 1).unwrap();
+        let found = scan.batches.iter().flat_map(|b| &b.files).find(|f| f.size == 1 << 20).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            (1..1 << 20).contains(&found.allocated),
+            "{} bytes, asked {}: {text}",
+            found.allocated,
+            scan.asked
+        );
+    }
+
     #[test]
     #[cfg(windows)]
     fn names_cannot_lead_elsewhere() {
@@ -585,6 +630,7 @@ mod tests {
                 entry(form, false, ".", 0x10, 0, 0, 1),
                 entry(form, false, "file", 0x20, 0, 8192, 2),
                 entry(form, false, "tiny", 0x20, 0, 504, 3),
+                entry(form, false, "packed", 0x20, 0, 0, 7),
                 entry(form, false, "junction", 0x410, 0xA000_0003, 0, 4),
                 entry(form, false, "onedrv", 0x410, 0x9000_701A, 0, 5),
                 entry(form, true, "cloud", 0x420, 0x9000_701A, 0, 6),
@@ -603,11 +649,12 @@ mod tests {
             };
             let id = |n: u128| (form != Form::Full).then_some(n);
             let expected = [
-                ("file", 8192, false, false, id(2)),
-                ("tiny", 0, false, false, id(3)),
-                ("junction", 0, false, false, id(4)),
-                ("onedrv", 0, true, false, id(5)),
-                ("cloud", 0, false, true, id(6)),
+                ("file", Some(8192), false, false, id(2)),
+                ("tiny", Some(0), false, false, id(3)),
+                ("packed", None, false, false, id(7)),
+                ("junction", Some(0), false, false, id(4)),
+                ("onedrv", Some(0), true, false, id(5)),
+                ("cloud", Some(0), false, true, id(6)),
             ];
             let found = read(&buf).unwrap();
             assert!(found.iter().map(|f| (&f.0[..], f.1, f.2, f.3, f.4)).eq(expected), "{form:?} {found:?}");

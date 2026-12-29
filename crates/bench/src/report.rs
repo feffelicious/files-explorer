@@ -120,6 +120,7 @@ struct Walks {
     files: u64,
     folders: u64,
     unreadable: usize,
+    asked: u64,
     allocated_bytes: u64,
     against_mft: WalkComparison,
 }
@@ -135,12 +136,14 @@ fn walks(target: &str, mft: &Tree, problems: &mut Vec<String>) -> Option<Walks> 
     counts.retain(|&c| c <= default_threads * 4);
     let mut runs = Vec::new();
     let mut last = None;
+    let mut asked = 0;
     for threads in counts {
         let mut best = f64::MAX;
         for _ in 0..2 {
             match measure::walk(root, threads) {
                 Ok((run, tree)) => {
                     best = best.min(run.total_ms);
+                    asked = run.asked;
                     last = Some(tree);
                 }
                 Err(e) => {
@@ -153,6 +156,7 @@ fn walks(target: &str, mft: &Tree, problems: &mut Vec<String>) -> Option<Walks> 
         runs.push((threads, best));
     }
     let tree = last?;
+    println!("  {asked} files had to be asked about one by one");
     let c = measure::compare_walk(mft, &tree);
     let on_disk = tree.allocated.get(tree.root as usize).copied().unwrap_or(0);
     println!(
@@ -174,12 +178,17 @@ fn walks(target: &str, mft: &Tree, problems: &mut Vec<String>) -> Option<Walks> 
         gb(c.allocated_over),
         gb(c.allocated_under)
     );
+    for u in &c.under {
+        let nothing = if u.nothing { ", nothing found" } else { "" };
+        println!("    {:.3} GB in {} files, attributes {:#x}{nothing}", gb(u.bytes), u.files, u.attributes);
+    }
     Some(Walks {
         default_threads,
         runs,
         files: tree.totals.files,
         folders: tree.totals.folders,
         unreadable: tree.unreadable.len(),
+        asked,
         allocated_bytes: on_disk,
         against_mft: c,
     })

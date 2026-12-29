@@ -166,6 +166,18 @@ fn folder_id(folder: &File) -> io::Result<u128> {
     Ok(u128::from(info.nFileIndexHigh) << 32 | u128::from(info.nFileIndexLow))
 }
 
+/// Asks about one file, which takes much longer than listing it. This includes
+/// contents that Windows has compressed and keeps in a separate stream.
+pub(crate) fn size_on_disk(file: &Path) -> u64 {
+    let path = wide(file.as_os_str());
+    let mut high = 0u32;
+    // SAFETY: `path` ends in a zero, and `high` is valid for writing.
+    let low = unsafe { fs::GetCompressedFileSizeW(path.as_ptr(), &mut high) };
+    // Also a possible size, if there is no error.
+    let failed = low == u32::MAX && io::Error::last_os_error().raw_os_error() != Some(0);
+    if failed { 0 } else { u64::from(high) << 32 | u64::from(low) }
+}
+
 /// Lists folders, reusing one buffer.
 pub(crate) struct Lister {
     buf: AlignedBuf,

@@ -61,6 +61,9 @@ pub struct Scan {
     pub bytes_read: u64,
     /// Records caught mid-write that a second look got right.
     pub reread: u64,
+    /// Files that a walk had to ask about one by one, because their folder's
+    /// listing does not tell their size on disk.
+    pub asked: u64,
     pub elapsed: Duration,
     /// Summed over all reader threads.
     pub reading: Duration,
@@ -432,6 +435,7 @@ impl Mft {
             elapsed: start.elapsed(),
             reading: Duration::from_nanos(reading.into_inner()),
             parsing: Duration::from_nanos(parsing.into_inner()),
+            ..Scan::default()
         })
     }
 }

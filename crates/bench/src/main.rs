@@ -144,6 +144,9 @@ fn run() -> Result<()> {
                 run.total_ms,
                 tree.allocated[root] as f64 / 1e9
             );
+            if run.asked > 0 {
+                println!("{} files had to be asked about one by one", run.asked);
+            }
             if !tree.unreadable.is_empty() {
                 println!("{} folders could not be read", tree.unreadable.len());
             }
