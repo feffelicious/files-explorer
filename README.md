@@ -2,7 +2,10 @@
 
 A fast disk space overview for Windows. Working name, early days: see the [spec](docs/SPEC.md).
 
-Milestone M0 is in progress. What exists so far is `fxbench`, a command-line tool that measures how fast an NTFS drive can be scanned.
+Milestone M0 is in progress. Two things exist so far:
+
+- `fxbench`, a command-line tool that measures how fast an NTFS drive can be scanned.
+- `fxmap`, a prototype window with the treemap, folder tree and summary, to judge how it looks and feels.
 
 ## Running the benchmark
 
@@ -30,6 +33,18 @@ Leave out `--wiztree` if it is not installed. It takes around a minute, prints a
 | first | The first run of each method, before repeated runs have warmed up any caches |
 | Whole programs | Launch to exit for our scan and for WizTree, measured the same way |
 | Not accounted for | Space Windows reports as used that the scan did not find |
+
+## Trying the prototype
+
+Get `fxmap.exe` from the same place (artifact `fxmap-windows-x64`) and start it. It opens with a made-up drive of three million files.
+
+- **Scan drive C:** starts it again as administrator and shows your real drive. It only reads.
+- Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
+- Click a file type or age on the right to pick it out in the treemap.
+- Arrow keys and Enter work in the folder tree.
+- **Test smoothness** moves things around for 16 seconds and times every frame.
+
+Search, file actions and live updates are not in it yet.
 
 ## Tests
 

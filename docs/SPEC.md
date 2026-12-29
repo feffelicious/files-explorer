@@ -129,10 +129,10 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 
 ### 5.3 Treemap
 
-- **U10** Nested squarified layout with folder headers, so the hierarchy can be read without hovering.
-- **U11** Double-click zooms in with a short animation. Breadcrumbs, Backspace and the mouse back button go out again.
+- **U10** Nested squarified layout with folder headers, so the hierarchy can be read without hovering. Header text is larger for larger folders, as on a map. Folders that hold nothing but one other folder share its header (`Users › Anna`).
+- **U11** Double-click zooms in with a short animation. Breadcrumbs, Backspace and the mouse back button go out again. The mouse wheel goes one level in or out.
 - **U12** Items too small to draw are merged into one marked "smaller items" block with its total. Nothing disappears silently.
-- **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes.
+- **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. Clicking a type or age in the summary fades everything else.
 - **U14** Live updates change sizes in place but keep the arrangement. A new arrangement is computed only on navigation, on request, or when sizes have drifted enough to mislead (starting point: 10% of the visible area). Blocks must not jump around while someone is reading them.
 
 ### 5.4 Search and filters
@@ -253,7 +253,8 @@ The main number is **size on disk**, because that is what deleting frees. File s
 - `eframe`/`egui` with the `wgpu` renderer. It repaints only on input, animation or new data, so an idle window uses no CPU.
 - The treemap is a custom GPU-drawn widget. Layout stops at blocks smaller than a few pixels, so its cost depends on window size and not on file count.
 - Screen reader support comes through AccessKit, which egui includes.
-- Known risk: egui does not look like a native Windows app, and tidy typography takes work. M0 includes a visual prototype to settle this early.
+- Known risk: egui does not look like a native Windows app, and tidy typography takes work. M0 includes a visual prototype (`crates/app`) to settle this early.
+- Measured in the prototype with 3 million files on a 4-core cloud machine without a graphics card: arranging a 3000 × 2000 pixel treemap takes 2 to 8 ms, and an idle window uses no CPU. Smoothness on real hardware (P8) is still to be measured.
 
 ### 6.8 Code layout
 

@@ -1,0 +1,315 @@
+//! What uses the space in the current location.
+
+use crate::disk::{AGE_LABELS, Disk, count_text, size_text};
+use crate::kinds;
+use crate::theme::{self, Palette};
+use crate::treemap::{self, BRANCHES, clipped, percent, text_at};
+use crate::{Action, ColorBy, View};
+use eframe::egui::{self, Align2, Color32, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use std::collections::BinaryHeap;
+
+const LISTED: usize = 6;
+
+pub struct Summary {
+    location: u32,
+    /// The location's own children, largest first.
+    branches: Vec<u32>,
+    folders: Vec<u32>,
+    files: Vec<u32>,
+}
+
+impl Summary {
+    pub fn new(disk: &Disk, location: u32) -> Self {
+        let inside = crate::layout::follow(disk, location);
+        let mut branches: Vec<u32> = disk.tree.children(inside).collect();
+        branches.sort_unstable_by_key(|&n| (std::cmp::Reverse(disk.bytes(n)), n));
+        let folders = branches.iter().filter(|&&n| disk.is_folder(n) && disk.bytes(n) > 0).take(LISTED);
+        let folders = folders.map(|&n| pass_through(disk, n)).collect();
+        Self { location, folders, files: largest_files(disk, location, LISTED), branches }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &mut View) -> Option<Action> {
+        if self.location != view.location {
+            *self = Self::new(disk, view.location);
+        }
+        let palette = theme::palette(ui.visuals().dark_mode);
+        let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+        let shown = scroll.show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.usage(ui, disk, palette);
+                ui.add_space(20.0);
+                self.legend(ui, disk, view, palette);
+                let folder = self.list(ui, disk, view, palette, "Largest folders", &self.folders);
+                self.list(ui, disk, view, palette, "Largest files", &self.files).or(folder)
+            })
+        });
+        shown.inner.inner
+    }
+
+    fn usage(&self, ui: &mut Ui, disk: &Disk, palette: &Palette) {
+        let here = disk.bytes(self.location);
+        let whole_drive = self.location == disk.tree.root;
+        let width = ui.available_width();
+        let name = if whole_drive {
+            format!("Drive {}", disk.name(self.location))
+        } else {
+            disk.name(self.location)
+        };
+        let g = clipped(ui.painter(), &name, theme::strong(20.0), palette.text, width);
+        ui.label(g);
+        ui.add_space(4.0);
+        let files = count_text(disk.tree.files[self.location as usize].into());
+        let quiet = |ui: &mut Ui, text: String| ui.label(egui::RichText::new(text).color(palette.quiet));
+        quiet(ui, format!("{} in {files} files", size_text(here)));
+        let Some((capacity, used)) = disk.capacity else { return };
+        ui.add_space(12.0);
+        // The whole drive, with the part you are looking at picked out.
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 3.0, theme::mix(palette.window, palette.text, 0.10));
+        let part = |bytes: u64| rect.width() * (bytes as f64 / capacity.max(1) as f64).min(1.0) as f32;
+        let bar = |width: f32, color: Color32| {
+            painter.rect_filled(egui::Rect::from_min_size(rect.min, vec2(width.max(2.0), 10.0)), 3.0, color);
+        };
+        bar(part(used), theme::mix(palette.window, palette.text, if whole_drive { 0.75 } else { 0.32 }));
+        if !whole_drive {
+            bar(part(here), palette.text);
+        }
+        ui.add_space(6.0);
+        let free = capacity.saturating_sub(used);
+        quiet(
+            ui,
+            if whole_drive {
+                format!("{} free of {}", size_text(free), size_text(capacity))
+            } else {
+                format!("{} of the drive, {} free", percent(here, capacity), size_text(free))
+            },
+        );
+    }
+
+    /// Doubles as the key to the treemap's colours. Click a row to pick it out.
+    fn legend(&self, ui: &mut Ui, disk: &Disk, view: &mut View, palette: &Palette) {
+        // A fixed height, so that the text lines up with the buttons after it.
+        let row = vec2(ui.available_width(), 28.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(egui::RichText::new("Colour by").color(palette.quiet));
+            ui.add_space(4.0);
+            for (by, label) in [(ColorBy::Type, "Type"), (ColorBy::Age, "Age"), (ColorBy::Folder, "Folder")] {
+                let on = view.color_by == by;
+                let mut text = egui::RichText::new(label);
+                if on {
+                    text = text.font(theme::strong(13.0));
+                }
+                let button = egui::Button::selectable(on, text).corner_radius(4.0);
+                if ui.add(button).clicked() {
+                    view.color_by = by;
+                    view.highlight = None;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let mut rows: Vec<(usize, String, u64)> = match view.color_by {
+            ColorBy::Type => {
+                let t = disk.by_kind(self.location);
+                kinds::ALL.iter().map(|&k| (k as usize, k.label().to_owned(), t[k as usize])).collect()
+            }
+            ColorBy::Age => {
+                let t = disk.by_age(self.location);
+                AGE_LABELS.iter().enumerate().map(|(i, l)| (i, (*l).to_owned(), t[i])).collect()
+            }
+            ColorBy::Folder => {
+                let own = self.branches.iter().take(BRANCHES).enumerate();
+                let rest = self.branches.iter().skip(BRANCHES).map(|&n| disk.bytes(n)).sum();
+                own.map(|(i, &n)| (i, disk.name(n), disk.bytes(n)))
+                    .chain([(BRANCHES, "Everything else".to_owned(), rest)])
+                    .collect()
+            }
+        };
+        rows.retain(|(_, _, bytes)| *bytes > 0);
+        if view.color_by == ColorBy::Type {
+            // Colours belong to types, so sorting does not change them.
+            rows.sort_by_key(|(i, _, bytes)| (*i == kinds::Kind::Other as usize, std::cmp::Reverse(*bytes)));
+        }
+        let total: u64 = rows.iter().map(|r| r.2).sum();
+        self.stack(ui, view, palette, &rows, total);
+        ui.add_space(6.0);
+        for (category, label, bytes) in rows {
+            let on = view.highlight == Some(category);
+            let faded = view.highlight.is_some() && !on;
+            let color = treemap::color(palette, view.color_by, category);
+            let response = entry(ui, palette, &label, "", &size_text(bytes), Some(color), on, faded);
+            if response.clicked() {
+                view.highlight = if on { None } else { Some(category) };
+            }
+        }
+    }
+
+    fn stack(&self, ui: &mut Ui, view: &View, palette: &Palette, rows: &[(usize, String, u64)], total: u64) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+        let gap = 2.0;
+        let shown: Vec<_> = rows.iter().filter(|r| r.2 as f64 / total.max(1) as f64 > 0.004).collect();
+        let sum: u64 = shown.iter().map(|r| r.2).sum();
+        let room = rect.width() - gap * (shown.len().max(1) - 1) as f32;
+        let mut x = rect.left();
+        for (category, _, bytes) in shown {
+            let width = room * (*bytes as f64 / sum.max(1) as f64) as f32;
+            let faded = view.highlight.is_some_and(|h| h != *category);
+            let color = treemap::color(palette, view.color_by, *category);
+            let color = if faded { theme::mix(palette.window, color, 0.2) } else { color };
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(pos2(x, rect.top()), vec2(width, 12.0)),
+                2.0,
+                color,
+            );
+            x += width + gap;
+        }
+    }
+
+    fn list(
+        &self,
+        ui: &mut Ui,
+        disk: &Disk,
+        view: &View,
+        palette: &Palette,
+        title: &str,
+        nodes: &[u32],
+    ) -> Option<Action> {
+        if nodes.is_empty() {
+            return None;
+        }
+        ui.add_space(20.0);
+        ui.label(egui::RichText::new(title).font(theme::strong(14.0)));
+        ui.add_space(4.0);
+        let mut action = None;
+        for &n in nodes {
+            let parent = disk.tree.parent[n as usize];
+            // Say where it is, unless that is right here.
+            let direct = parent == self.location || parent == fx_index::NONE;
+            let place = if direct { String::new() } else { disk.name(parent) };
+            let selected = view.selected == Some(n);
+            let response =
+                entry(ui, palette, &disk.name(n), &place, &size_text(disk.bytes(n)), None, selected, false);
+            let response = response.on_hover_text(disk.path(n));
+            if response.double_clicked() {
+                action = Some(Action::Go(if disk.is_folder(n) { n } else { parent }));
+            } else if response.clicked() {
+                action = Some(Action::Select(n));
+            }
+        }
+        action
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn entry(
+    ui: &mut Ui,
+    palette: &Palette,
+    name: &str,
+    place: &str,
+    size: &str,
+    color: Option<Color32>,
+    on: bool,
+    faded: bool,
+) -> egui::Response {
+    let width = ui.available_width() + 12.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(Role::ListBoxOption, true, on, format!("{name} {place}, {size}"))
+    });
+    let plate =
+        egui::Rect::from_min_size(rect.min - vec2(6.0, 0.0), vec2(width, 24.0)).shrink2(vec2(0.0, 1.0));
+    let painter = ui.painter();
+    if on || response.hovered() || response.has_focus() {
+        painter.rect_filled(plate, 4.0, if on { palette.selected } else { palette.hover });
+    }
+    if response.has_focus() {
+        painter.rect_stroke(plate, 4.0, Stroke::new(1.0, palette.accent), StrokeKind::Inside);
+    }
+    let ink = if faded { palette.quiet } else { palette.text };
+    let mut x = rect.left();
+    if let Some(color) = color {
+        let swatch = egui::Rect::from_center_size(pos2(x + 5.0, rect.center().y), vec2(10.0, 10.0));
+        painter.rect_filled(swatch, 2.0, if faded { theme::mix(palette.window, color, 0.35) } else { color });
+        x += 18.0;
+    }
+    let y = rect.center().y;
+    let g = clipped(painter, size, theme::regular(13.0), ink, 100.0);
+    let left = rect.right() - g.size().x;
+    text_at(painter, pos2(rect.right(), y), Align2::RIGHT_CENTER, g, ink);
+    let g = clipped(painter, name, theme::regular(13.0), ink, left - x - 10.0);
+    let end = x + g.size().x + 7.0;
+    text_at(painter, pos2(x, y), Align2::LEFT_CENTER, g, ink);
+    if !place.is_empty() && left - end > 40.0 {
+        let g = clipped(painter, place, theme::regular(12.0), palette.quiet, left - end - 10.0);
+        text_at(painter, pos2(end, y + 0.5), Align2::LEFT_CENTER, g, palette.quiet);
+    }
+    response
+}
+
+/// Follows a folder down for as long as one folder inside holds nearly all of it.
+fn pass_through(disk: &Disk, mut folder: u32) -> u32 {
+    let least = 0.9 * disk.bytes(folder) as f64;
+    loop {
+        let big = disk.tree.children(folder).filter(|&c| disk.is_folder(c)).max_by_key(|&c| disk.bytes(c));
+        match big {
+            Some(c) if disk.bytes(c) as f64 >= least => folder = c,
+            _ => return folder,
+        }
+    }
+}
+
+/// Goes straight down to the largest files, as every folder knows how large its largest one is.
+fn largest_files(disk: &Disk, folder: u32, count: usize) -> Vec<u32> {
+    let mut todo = BinaryHeap::from([(disk.largest_file(folder), folder)]);
+    let mut out = Vec::new();
+    while let Some((bytes, node)) = todo.pop() {
+        if bytes == 0 || out.len() == count {
+            break;
+        }
+        if disk.is_folder(node) {
+            todo.extend(disk.tree.children(node).map(|c| (disk.largest_file(c), c)));
+        } else {
+            out.push(node);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn largest_files_match_a_full_sort() {
+        let disk = crate::synthetic::disk(40_000);
+        let folders = disk.tree.folders_from_root();
+        for &folder in folders.iter().take(40).chain(folders.iter().step_by(500)) {
+            let mut all: Vec<u64> = Vec::new();
+            let mut todo = vec![folder];
+            while let Some(n) = todo.pop() {
+                for c in disk.tree.children(n) {
+                    if disk.is_folder(c) { todo.push(c) } else { all.push(disk.bytes(c)) }
+                }
+            }
+            all.retain(|&b| b > 0);
+            all.sort_unstable_by(|a, b| b.cmp(a));
+            all.truncate(6);
+            let found: Vec<u64> = largest_files(&disk, folder, 6).iter().map(|&n| disk.bytes(n)).collect();
+            assert_eq!(found, all, "{}", disk.path(folder));
+        }
+    }
+
+    #[test]
+    fn top_folders_skip_the_ones_that_only_lead_on() {
+        let disk = crate::synthetic::disk(40_000);
+        let names: Vec<String> =
+            Summary::new(&disk, disk.tree.root).folders.iter().map(|&n| disk.name(n)).collect();
+        assert!(
+            names.contains(&"Game Library".to_owned()) && names.contains(&"Anna".to_owned()),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"Users".to_owned()));
+    }
+}

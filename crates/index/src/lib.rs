@@ -166,7 +166,7 @@ impl Tree {
     }
 
     /// Folders in an order where every parent comes before its children.
-    fn folders_from_root(&self) -> Vec<u32> {
+    pub fn folders_from_root(&self) -> Vec<u32> {
         let mut order = Vec::new();
         if self.root != NONE {
             order.push(self.root);

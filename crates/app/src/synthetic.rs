@@ -1,0 +1,261 @@
+//! A made-up Windows drive with a believable shape: a few huge files, many
+//! small ones, and the usual suspects. The same on every run.
+
+use crate::disk::Disk;
+use fx_index::Tree;
+use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FileEntry, Link, ROOT_RECORD};
+
+const KB: u64 = 1 << 10;
+const MB: u64 = 1 << 20;
+const GB: u64 = 1 << 30;
+
+struct Maker {
+    batch: Batch,
+    next: u32,
+    rng: u64,
+}
+
+impl Maker {
+    fn random(&mut self) -> u64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        self.rng
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.random() % n.max(1)
+    }
+
+    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+        from[self.below(from.len() as u64) as usize]
+    }
+
+    /// Sizes spread evenly over orders of magnitude, as real files roughly are.
+    fn size(&mut self, from: u64, to: u64) -> u64 {
+        let t = self.below(1 << 20) as f64 / (1u64 << 20) as f64;
+        (from as f64 * (to as f64 / from as f64).powf(t)) as u64
+    }
+
+    fn add(&mut self, parent: u32, name: &str, size: u64, dir: bool) -> u32 {
+        let record = self.next;
+        self.next += 1;
+        // Between 2015 and 2026, more of them recent.
+        let age = self.below(4000) * self.below(4000) / 4000;
+        let modified = (NOW / 864_000_000_000 - age) * 864_000_000_000 - self.below(864_000_000_000);
+        self.batch.files.push(FileEntry {
+            record,
+            sequence: 1,
+            is_dir: dir,
+            attributes: if dir { FILE_ATTRIBUTE_DIRECTORY } else { 0x20 },
+            modified,
+            size,
+            allocated: if size < 700 { 0 } else { size.next_multiple_of(4096) },
+        });
+        self.batch.links.push(Link {
+            record,
+            parent,
+            parent_sequence: 1,
+            name_len: name.len() as u16,
+            name_offset: self.batch.names.len() as u32,
+        });
+        self.batch.names.extend_from_slice(name.as_bytes());
+        record
+    }
+
+    fn dir(&mut self, parent: u32, name: &str) -> u32 {
+        self.add(parent, name, 0, true)
+    }
+
+    fn file(&mut self, parent: u32, name: &str, size: u64) {
+        self.add(parent, name, size, false);
+    }
+
+    /// `count` files spread over nested folders below `parent`.
+    fn scatter(&mut self, parent: u32, count: u64, words: &[&str], ext: &[&str], from: u64, to: u64) {
+        let mut folders = vec![parent];
+        for i in 0..count {
+            if self.below(8) == 0 {
+                // Mostly near the top, so that the tree is a handful of levels deep.
+                let len = folders.len() as u64;
+                let up = folders[(self.below(len) * self.below(len) / len) as usize];
+                let name = format!("{}{}", self.pick(words), self.below(100));
+                folders.push(self.dir(up, &name));
+                continue;
+            }
+            let recent = (folders.len() as u64).min(6);
+            let at = folders[folders.len() - 1 - self.below(recent) as usize];
+            let name = format!("{}-{i}.{}", self.pick(words), self.pick(ext));
+            let size = self.size(from, to);
+            self.file(at, &name, size);
+        }
+    }
+}
+
+/// 2026-12-29 as a FILETIME: ages stay the same whenever this runs.
+const NOW: u64 = 155_590 * 864_000_000_000;
+
+pub fn disk(target: u32) -> Disk {
+    let mut disk = Disk::new("C:".into(), tree(target), NOW);
+    let used = disk.bytes(disk.tree.root);
+    disk.capacity = Some((used + 118 * GB, used));
+    disk
+}
+
+/// About `target` files and folders, roughly 800 GB.
+fn tree(target: u32) -> Tree {
+    let mut d = Maker { batch: Batch::default(), next: ROOT_RECORD, rng: 0x9E37_79B9_7F4A_7C15 };
+    let root = d.add(ROOT_RECORD, ".", 0, true);
+    d.next = 24;
+    // Everything that comes in bulk grows with the target; the rest is fixed.
+    let n = u64::from(target);
+    let code = &["index", "utils", "core", "parser", "types", "client", "helpers", "schema", "main", "state"];
+    let dll = &["shell", "net", "crypt", "ui", "media", "kernel", "print", "input", "store", "driver"];
+
+    let windows = d.dir(root, "Windows");
+    for (name, share, from, to) in [("System32", 20, 8 * KB, 900 * KB), ("SysWOW64", 40, 8 * KB, 700 * KB)] {
+        let at = d.dir(windows, name);
+        d.scatter(at, n / share, dll, &["dll", "exe", "mui", "sys", "dat"], from, to);
+    }
+    let winsxs = d.dir(windows, "WinSxS");
+    d.scatter(winsxs, n * 22 / 100, dll, &["dll", "manifest", "mui", "cat", "dll"], 500, 180 * KB);
+    let installer = d.dir(windows, "Installer");
+    d.scatter(installer, 160, &["package", "patch"], &["msi", "msi", "cab"], MB, 400 * MB);
+    let update = d.dir(windows, "SoftwareDistribution");
+    d.scatter(update, 90, &["update", "delta"], &["cab", "esd"], MB, 900 * MB);
+
+    let programs = d.dir(root, "Program Files");
+    for (i, app) in [
+        "Photo Studio",
+        "Office Suite",
+        "Browser",
+        "Video Editor",
+        "Mail",
+        "Code Editor",
+        "3D Modeller",
+        "Music Player",
+        "Virtual Machines",
+        "Drawing Tools",
+        "Backup",
+        "Notes",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let at = d.dir(programs, app);
+        d.scatter(
+            at,
+            n / (60 + 25 * i as u64),
+            dll,
+            &["dll", "exe", "dll", "png", "json", "dat"],
+            2 * KB,
+            2 * MB,
+        );
+    }
+    let vm = d.dir(programs, "Virtual Machine Images");
+    d.file(vm, "Linux build server.vhdx", 46 * GB);
+    d.file(vm, "Windows test.vhdx", 31 * GB);
+
+    let x86 = d.dir(root, "Program Files (x86)");
+    let library = d.dir(x86, "Game Library");
+    for (game, gb) in [
+        ("Northern Rally", 78),
+        ("Deep Harbour", 52),
+        ("Castle Keeper II", 31),
+        ("Orbit Freight", 17),
+        ("Tiny Farm", 4),
+    ] {
+        let at = d.dir(library, game);
+        let content = d.dir(at, "Content");
+        let mut left = gb * GB;
+        let mut i = 0;
+        while left > gb * GB / 12 {
+            let size = (left / 5).min(12 * GB) + d.below(GB / 2);
+            d.file(content, &format!("chunk{i:02}.pak"), size);
+            left = left.saturating_sub(size);
+            i += 1;
+        }
+        let movies = d.dir(content, "Movies");
+        d.scatter(movies, 24, &["intro", "ending", "chapter"], &["mp4", "webm"], 20 * MB, 900 * MB);
+        let bin = d.dir(at, "Binaries");
+        d.scatter(bin, 120, dll, &["dll", "exe"], 50 * KB, 90 * MB);
+    }
+
+    let users = d.dir(root, "Users");
+    let user = d.dir(users, "Anna");
+    let videos = d.dir(user, "Videos");
+    for year in 2021..=2026 {
+        let at = d.dir(videos, &format!("{year}"));
+        d.scatter(
+            at,
+            34,
+            &["Holiday", "Birthday", "Skiing", "Garden", "Boat trip"],
+            &["mp4", "mov"],
+            60 * MB,
+            2 * GB,
+        );
+    }
+    let recordings = d.dir(videos, "Screen recordings");
+    d.scatter(recordings, 40, &["Recording", "Meeting"], &["mkv", "mp4"], 80 * MB, 2 * GB);
+    let pictures = d.dir(user, "Pictures");
+    for year in 2017..=2026 {
+        let at = d.dir(pictures, &format!("{year}"));
+        d.scatter(at, n / 3000, &["IMG", "DSC", "Pano"], &["jpg", "jpg", "arw", "png"], 2 * MB, 32 * MB);
+    }
+    let downloads = d.dir(user, "Downloads");
+    d.scatter(
+        downloads,
+        130,
+        &["setup", "invoice", "archive", "manual"],
+        &["zip", "exe", "pdf", "iso"],
+        100 * KB,
+        6 * GB,
+    );
+    let documents = d.dir(user, "Documents");
+    d.scatter(
+        documents,
+        n / 250,
+        &["Report", "Budget", "Letter", "Plan"],
+        &["docx", "xlsx", "pdf", "pptx"],
+        20 * KB,
+        9 * MB,
+    );
+    let music = d.dir(user, "Music");
+    d.scatter(music, n / 1200, &["Track", "Live", "Demo"], &["flac", "mp3", "m4a"], 3 * MB, 45 * MB);
+    let appdata = d.dir(user, "AppData");
+    let local = d.dir(appdata, "Local");
+    let packages = d.dir(local, "Packages");
+    d.scatter(
+        packages,
+        n * 9 / 100,
+        &["state", "cache", "data", "entry"],
+        &["dat", "bin", "json", "db", "log"],
+        400,
+        900 * KB,
+    );
+    let cache = d.dir(local, "Browser");
+    d.scatter(cache, n * 6 / 100, &["f_", "data_", "index"], &["bin", "js", "webp", "tmp"], KB, 700 * KB);
+    let temp = d.dir(local, "Temp");
+    d.scatter(temp, n / 150, &["tmp", "install", "extract"], &["tmp", "log", "cab"], KB, 9 * MB);
+
+    let repos = d.dir(user, "Projects");
+    let projects = ["web shop", "dashboard", "mobile app", "home automation", "old website", "experiments"];
+    // What the fixed parts did not use up becomes code, mostly other people's.
+    let left = n.saturating_sub(d.batch.files.len() as u64 + 40);
+    for project in projects {
+        let at = d.dir(repos, project);
+        let src = d.dir(at, "src");
+        d.scatter(src, 400.min(left / 60), code, &["tsx", "css", "json", "md"], 500, 60 * KB);
+        let modules = d.dir(at, "node_modules");
+        let count = (left / projects.len() as u64).saturating_sub(420);
+        d.scatter(modules, count, code, &["js", "js", "map", "json", "md", "tsx"], 300, 90 * KB);
+    }
+
+    let data = d.dir(root, "ProgramData");
+    d.scatter(data, n / 60, &["store", "log", "cache"], &["dat", "log", "db", "cab"], 4 * KB, 9 * MB);
+    let bin = d.dir(root, "$Recycle.Bin");
+    d.scatter(bin, 30, &["$R"], &["zip", "mp4", "docx"], MB, 2 * GB);
+    d.file(root, "pagefile.sys", 24 * GB);
+    d.file(root, "hiberfil.sys", 13 * GB);
+    Tree::build(vec![d.batch])
+}

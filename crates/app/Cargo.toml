@@ -1,0 +1,15 @@
+[package]
+name = "fxmap"
+description = "Treemap prototype for Files Explorer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fx-index.workspace = true
+fx-ntfs.workspace = true
+fx-volume.workspace = true
+bytemuck.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true

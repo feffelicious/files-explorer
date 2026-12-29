@@ -1,0 +1,465 @@
+//! The treemap pane: colours, labels, zoom animation and pointer handling.
+
+use crate::disk::{self, Disk, count_text, size_text};
+use crate::gpu::{self, Instance, Mesh, Placement};
+use crate::kinds::Kind;
+use crate::layout::{Block, Layout, Metrics, Rect, What, follow};
+use crate::theme::{self, Palette, mix};
+use crate::{Action, ColorBy, View};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const ZOOM_TIME: f32 = 0.26;
+
+/// How many of the location's folders get a colour of their own.
+pub const BRANCHES: usize = 6;
+
+#[derive(Default)]
+pub struct Treemap {
+    current: Option<Scene>,
+    zoom: Option<Zoom>,
+    meshes: u64,
+    wheel: f32,
+    /// How long the last layout took.
+    pub layout_time: Duration,
+    pub blocks: usize,
+}
+
+struct Scene {
+    layout: Layout,
+    scale: f32,
+    look: Look,
+    mesh: Arc<Mesh>,
+    labels: Vec<Label>,
+}
+
+/// Everything besides the layout that changes how blocks are drawn.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    dark: bool,
+    by: ColorBy,
+    highlight: Option<usize>,
+}
+
+struct Zoom {
+    other: Scene,
+    inwards: bool,
+    /// Where the inner picture sits in the outer one. Without it the two just cross-fade.
+    place: Option<Rect>,
+    started: Instant,
+}
+
+struct Label {
+    /// Pixels within the treemap.
+    x: f32,
+    y: f32,
+    /// Points.
+    width: f32,
+    text: String,
+    font: FontId,
+    color: Color32,
+    right: bool,
+}
+
+impl Treemap {
+    pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &View, pointer: Option<Pos2>) -> Option<Action> {
+        let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        let palette = theme::palette(ui.visuals().dark_mode);
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, palette.ground);
+        let look = Look { dark: ui.visuals().dark_mode, by: view.color_by, highlight: view.highlight };
+        self.update(disk, view.location, area, ui.pixels_per_point(), look);
+        self.draw(ui, &painter, area);
+        let scene = self.current.as_ref()?;
+
+        let ppp = ui.pixels_per_point();
+        // Match the snapping of the block picture to whole pixels.
+        let origin = (area.min.to_vec2() * ppp).round() / ppp;
+        let outline = |b: &Block, grow: f32| {
+            egui::Rect::from_min_size(
+                (origin + vec2(b.rect.x, b.rect.y) / ppp).to_pos2(),
+                vec2(b.rect.w, b.rect.h) / ppp,
+            )
+            .expand(grow)
+        };
+        let still = self.zoom.is_none();
+        if still
+            && let Some(selected) = view.selected
+            && selected != view.location
+            && let Some(b) = find(disk, &scene.layout, selected)
+        {
+            painter.rect_stroke(outline(b, 1.0), 3.0, Stroke::new(3.0, palette.ground), StrokeKind::Middle);
+            painter.rect_stroke(outline(b, 0.0), 3.0, Stroke::new(2.0, palette.text), StrokeKind::Middle);
+        }
+        let mut action = None;
+        let at = pointer.or(response.hover_pos()).filter(|_| still);
+        let hovered = at.and_then(|p| {
+            let p = (p.to_vec2() - origin) * ppp;
+            scene.layout.at(p.x, p.y)
+        });
+        if let Some(b) = hovered {
+            let faint = mix(palette.ground, palette.text, 0.8);
+            painter.rect_stroke(outline(b, 0.0), 2.0, Stroke::new(1.5, faint), StrokeKind::Inside);
+            let target = match b.what {
+                What::Folder { inner, .. } => inner,
+                What::Smaller { .. } => b.node,
+                What::Item if disk.is_folder(b.node) => b.node,
+                What::Item => disk.tree.parent[b.node as usize],
+            };
+            if response.double_clicked() {
+                action = Some(Action::Go(target));
+            } else if response.clicked() {
+                action = Some(Action::Select(b.node));
+            }
+            response.clone().on_hover_ui_at_pointer(|ui| tooltip(ui, disk, view.location, b));
+        }
+        // One step per wheel notch, towards what is under the pointer.
+        let scroll = if response.hovered() { ui.input(|i| i.smooth_scroll_delta().y) } else { 0.0 };
+        self.wheel = if scroll == 0.0 || scroll.signum() != self.wheel.signum() {
+            scroll
+        } else {
+            self.wheel + scroll
+        };
+        if still && self.wheel.abs() > 24.0 {
+            let inwards = self.wheel > 0.0;
+            self.wheel = 0.0;
+            action = if inwards {
+                let top = hovered
+                    .and_then(|b| scene.layout.blocks.iter().find(|t| t.depth == 0 && t.branch == b.branch));
+                top.filter(|t| matches!(t.what, What::Folder { .. })).map(|t| Action::Go(t.node))
+            } else {
+                Some(Action::Out)
+            };
+        }
+        action
+    }
+
+    fn update(&mut self, disk: &Disk, location: u32, area: egui::Rect, scale: f32, look: Look) {
+        let size = ((area.width() * scale).round(), (area.height() * scale).round());
+        let same = |s: &Scene| s.layout.location == location && s.layout.size == size && s.scale == scale;
+        if self.current.as_ref().is_some_and(|s| same(s) && s.look == look) {
+            return;
+        }
+        let palette = theme::palette(look.dark);
+        self.meshes += 1;
+        if let Some(scene) = self.current.as_mut().filter(|s| same(s)) {
+            // Only the colours change.
+            scene.look = look;
+            scene.mesh = mesh(self.meshes, disk, &scene.layout, scale, look, palette);
+            scene.labels = labels(disk, &scene.layout, scale, look, palette);
+            return;
+        }
+        let start = Instant::now();
+        let layout = Layout::new(disk, location, size.0, size.1, &Metrics::new(scale));
+        self.layout_time = start.elapsed();
+        self.blocks = layout.blocks.len();
+        let mesh = mesh(self.meshes, disk, &layout, scale, look, palette);
+        let labels = labels(disk, &layout, scale, look, palette);
+        let old = self.current.replace(Scene { layout, scale, look, mesh, labels });
+        let new = self.current.as_ref().expect("just set");
+        self.zoom = old.filter(|o| o.layout.location != location && o.layout.size == size).map(|other| {
+            let inwards = disk.ancestors(location).contains(&other.layout.location);
+            let (outer, inner) = if inwards { (&other, new) } else { (new, &other) };
+            let related = disk.ancestors(inner.layout.location).contains(&outer.layout.location);
+            let place = find(disk, &outer.layout, inner.layout.location).filter(|_| related).map(|b| b.rect);
+            Zoom { inwards: inwards || !related, place, started: Instant::now(), other }
+        });
+    }
+
+    fn draw(&mut self, ui: &Ui, painter: &egui::Painter, area: egui::Rect) {
+        let Some(scene) = &self.current else { return };
+        let ppp = ui.pixels_per_point();
+        let origin = (area.min.to_vec2() * ppp).round();
+        let whole = Placement { scale: [1.0; 2], offset: origin.into(), opacity: 1.0 };
+        let t = self.zoom.as_ref().map_or(1.0, |z| z.started.elapsed().as_secs_f32() / ZOOM_TIME);
+        let Some(zoom) = self.zoom.as_ref().filter(|_| t < 1.0) else {
+            self.zoom = None;
+            painter.add(gpu::paint(area, vec![(scene.mesh.clone(), whole)]));
+            draw_labels(painter, scene, whole, ppp, 1.0);
+            return;
+        };
+        ui.ctx().request_repaint();
+        let eased = 1.0 - (1.0 - t).powi(3);
+        // 0 shows all of the outer picture, 1 only the inner one.
+        let depth = if zoom.inwards { eased } else { 1.0 - eased };
+        let (outer, inner) = if zoom.inwards { (&zoom.other, scene) } else { (scene, &zoom.other) };
+        let (mut out, mut inn) = (whole, whole);
+        if let Some(place) = zoom.place {
+            let size = [scene.layout.size.0, scene.layout.size.1];
+            let (at, extent) = ([place.x, place.y], [place.w, place.h]);
+            for axis in 0..2 {
+                let end = (extent[axis] / size[axis]).clamp(1e-4, 0.9999);
+                // Equal zoom per unit of time, around the point that stays put.
+                let shown = end.powf(depth);
+                let from = at[axis] * (1.0 - shown) / (1.0 - end);
+                out.scale[axis] = 1.0 / shown;
+                out.offset[axis] = origin[axis] - from / shown;
+                inn.scale[axis] = end / shown;
+                inn.offset[axis] = at[axis] / shown + out.offset[axis];
+            }
+        }
+        inn.opacity = (depth * 1.6 - 0.2).clamp(0.0, 1.0);
+        painter.add(gpu::paint(area, vec![(outer.mesh.clone(), out), (inner.mesh.clone(), inn)]));
+        let target = if zoom.inwards { inn } else { out };
+        draw_labels(painter, scene, target, ppp, ((eased - 0.6) / 0.4).clamp(0.0, 1.0));
+    }
+}
+
+fn draw_labels(painter: &egui::Painter, scene: &Scene, place: Placement, ppp: f32, opacity: f32) {
+    if opacity <= 0.0 {
+        return;
+    }
+    for label in &scene.labels {
+        let galley = clipped(painter, &label.text, label.font.clone(), Color32::PLACEHOLDER, label.width);
+        let mut x = (label.x * place.scale[0] + place.offset[0]) / ppp;
+        let y = (label.y * place.scale[1] + place.offset[1]) / ppp;
+        if label.right {
+            x -= galley.size().x;
+        }
+        painter.galley(pos2(x, y - galley.size().y / 2.0), galley, label.color.gamma_multiply(opacity));
+    }
+}
+
+/// One line of text, shortened with an ellipsis when it does not fit.
+pub fn clipped(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: width.max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// The block that shows a node, or the closest one that contains it.
+fn find<'a>(disk: &Disk, layout: &'a Layout, node: u32) -> Option<&'a Block> {
+    let path = disk.ancestors(node);
+    let at = path.iter().position(|&n| n == layout.location)?;
+    let mut best = None;
+    for b in &layout.blocks {
+        let (from, to) = match b.what {
+            What::Folder { inner, .. } => (b.node, inner),
+            What::Item => (b.node, b.node),
+            What::Smaller { .. } => continue,
+        };
+        let on_path = |n: u32| path[at..].contains(&n);
+        if (on_path(from) || on_path(to)) && best.is_none_or(|o: &Block| o.depth < b.depth) {
+            best = Some(b);
+        }
+    }
+    let shown = best.map_or(layout.location, |b| match b.what {
+        What::Folder { inner, .. } => inner,
+        _ => b.node,
+    });
+    if path.contains(&shown) && shown != node && disk.is_folder(shown) {
+        // Drawn as part of the folder's block of smaller items.
+        let folder = follow(disk, shown);
+        let rest = layout.blocks.iter().find(|b| b.node == folder && matches!(b.what, What::Smaller { .. }));
+        return rest.or(best);
+    }
+    best
+}
+
+fn category(disk: &Disk, b: &Block, by: ColorBy) -> usize {
+    match (by, &b.what) {
+        (ColorBy::Folder, _) => (b.branch as usize).min(BRANCHES),
+        (ColorBy::Type, What::Smaller { by_kind, .. }) => disk::largest(by_kind),
+        (ColorBy::Age, What::Smaller { by_age, .. }) => disk::largest(by_age),
+        (ColorBy::Type, _) => disk::largest(&disk.by_kind(b.node)),
+        (ColorBy::Age, _) => disk::largest(&disk.by_age(b.node)),
+    }
+}
+
+pub fn color(palette: &Palette, by: ColorBy, category: usize) -> Color32 {
+    match by {
+        ColorBy::Age => palette.ages[category],
+        _ => palette.kinds[category],
+    }
+}
+
+fn fill(disk: &Disk, b: &Block, look: Look, palette: &Palette) -> Color32 {
+    if matches!(b.what, What::Folder { .. }) {
+        let d = usize::from(b.depth);
+        return palette.frames[if d < 3 { d } else { 2 + d % 2 }];
+    }
+    let category = category(disk, b, look.by);
+    let color = color(palette, look.by, category);
+    if look.highlight.is_some_and(|h| h != category) { mix(palette.window, color, 0.14) } else { color }
+}
+
+fn mesh(id: u64, disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palette) -> Arc<Mesh> {
+    let instances = layout.blocks.iter().map(|b| {
+        let side = b.rect.w.min(b.rect.h) / scale;
+        let radius = if side < 10.0 { 0.0 } else { (side / 14.0).clamp(1.5, 4.0) * scale };
+        let stripes = matches!(b.what, What::Smaller { .. }) && side >= 6.0;
+        Instance {
+            rect: [b.rect.x, b.rect.y, b.rect.w, b.rect.h],
+            color: fill(disk, b, look, palette).to_array(),
+            style: [radius, f32::from(u8::from(stripes))],
+        }
+    });
+    Arc::new(Mesh { id, instances: instances.collect() })
+}
+
+fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palette) -> Vec<Label> {
+    let mut out = Vec::new();
+    for b in &layout.blocks {
+        let (w, h) = (b.rect.w / scale, b.rect.h / scale);
+        if w < 44.0 || h < 17.0 {
+            continue;
+        }
+        let ink = theme::ink_on(fill(disk, b, look, palette));
+        let mut add =
+            |dx: f32, dy: f32, width: f32, text: String, font: FontId, color: Color32, right: bool| {
+                out.push(Label {
+                    x: b.rect.x + dx * scale,
+                    y: b.rect.y + dy * scale,
+                    width,
+                    text,
+                    font,
+                    color,
+                    right,
+                });
+            };
+        if let What::Folder { inner, header } = b.what {
+            if header == 0.0 {
+                continue;
+            }
+            let height = header / scale;
+            let (size, small, pad): (f32, f32, f32) = match height {
+                31.0.. => (18.0, 14.0, 9.0),
+                23.0.. => (13.5, 12.0, 7.0),
+                _ => (11.0, 11.0, 5.0),
+            };
+            // About how wide the size is.
+            let bytes = size_text(disk.bytes(b.node));
+            let bytes_width = bytes.len() as f32 * small * 0.6;
+            let room = w - 2.0 * pad;
+            let mut name = if inner == b.node { disk.name(inner) } else { chain(disk, b.node, inner) };
+            let smallest = if size > 14.0 { 13.5 } else { size };
+            let fits = |name: &str, width: f32| width / (name.chars().count() as f32 * 0.57);
+            if inner != b.node && fits(&name, room) < smallest {
+                name = format!("… › {}", disk.name(inner));
+            }
+            // The name goes before the size, unless it has to be cut anyway.
+            let beside = room - bytes_width - 8.0;
+            let cut = fits(&name, room) < smallest;
+            let show = room > bytes_width * 2.2 && (cut || fits(&name, beside) >= smallest);
+            let width = if show { beside } else { room };
+            // A long name in slightly smaller letters says more than a cut one.
+            let fits = |name: &str| fits(name, width);
+            let size = (size.min(fits(&name).max(smallest)) * 2.0).floor() / 2.0;
+            add(pad, height / 2.0, width, name, theme::strong(size), palette.text, false);
+            if show {
+                add(
+                    w - pad,
+                    height / 2.0,
+                    bytes_width * 1.5,
+                    bytes,
+                    theme::regular(small),
+                    palette.quiet,
+                    true,
+                );
+            }
+            continue;
+        }
+        let (name, bytes) = match b.what {
+            What::Smaller { count: 1, bytes, .. } => ("1 smaller item".to_owned(), bytes),
+            What::Smaller { count, bytes, .. } => {
+                (format!("{} smaller items", count_text(u64::from(count))), bytes)
+            }
+            _ => (disk.name(b.node), disk.bytes(b.node)),
+        };
+        if w < if matches!(b.what, What::Smaller { .. }) { 110.0 } else { 58.0 } {
+            continue;
+        }
+        let large = w >= 200.0 && h >= 90.0;
+        let (size, pad, line): (f32, f32, f32) = if large { (15.0, 9.0, 20.0) } else { (11.5, 5.0, 15.0) };
+        let font = if large { theme::strong(size) } else { theme::regular(size) };
+        let top = pad.min((h - line) / 2.0) + line / 2.0;
+        add(pad, top, w - 2.0 * pad, name, font, ink, false);
+        if h >= pad + 2.0 * line {
+            let below = if large { 13.0 } else { 11.0 };
+            let text = size_text(bytes);
+            if text.len() as f32 * below * 0.6 <= w - 2.0 * pad {
+                add(pad, top + line, w - 2.0 * pad, text, theme::regular(below), ink, false);
+            }
+        }
+    }
+    out
+}
+
+/// `Users › Anna` for folders that share a frame.
+fn chain(disk: &Disk, from: u32, to: u32) -> String {
+    let path = disk.ancestors(to);
+    let start = path.iter().position(|&n| n == from).unwrap_or(0);
+    path[start..].iter().map(|&n| disk.name(n)).collect::<Vec<_>>().join(" › ")
+}
+
+pub fn percent(part: u64, whole: u64) -> String {
+    let p = part as f64 * 100.0 / whole.max(1) as f64;
+    match p {
+        0.0 => "0%".into(),
+        ..0.1 => "under 0.1%".into(),
+        ..9.95 => format!("{p:.1}%"),
+        _ => format!("{p:.0}%"),
+    }
+}
+
+fn tooltip(ui: &mut Ui, disk: &Disk, location: u32, b: &Block) {
+    let palette = theme::palette(ui.visuals().dark_mode);
+    let line = |ui: &mut Ui, text: String, quiet: bool| {
+        let color = if quiet { palette.quiet } else { palette.text };
+        ui.label(egui::RichText::new(text).color(color));
+    };
+    ui.set_max_width(420.0);
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let place = disk.name(location);
+    if let What::Smaller { count, bytes, .. } = b.what {
+        let items = if count == 1 { "item" } else { "items" };
+        ui.label(
+            egui::RichText::new(format!("{} smaller {items}", count_text(count.into())))
+                .font(theme::strong(13.0)),
+        );
+        line(
+            ui,
+            format!("{} together, {} of {place}", size_text(bytes), percent(bytes, disk.bytes(location))),
+            false,
+        );
+        line(ui, format!("In {}. Double-click to look closer.", disk.path(b.node)), true);
+        return;
+    }
+    let node = if let What::Folder { inner, .. } = b.what { inner } else { b.node };
+    let bytes = disk.bytes(node);
+    ui.label(egui::RichText::new(disk.name(node)).font(theme::strong(13.0)));
+    line(ui, format!("{}, {} of {place}", size_text(bytes), percent(bytes, disk.bytes(location))), false);
+    if disk.is_folder(node) {
+        let files = u64::from(disk.tree.files[node as usize]);
+        line(
+            ui,
+            format!(
+                "{} files, mostly {}",
+                count_text(files),
+                Kind::from_index(disk::largest(&disk.by_kind(node)) as u8).label().to_lowercase()
+            ),
+            false,
+        );
+    } else if let Some(date) = disk::date_text(disk.tree.modified[node as usize]) {
+        line(ui, format!("Changed {date}"), false);
+    }
+    line(ui, disk.path(node), true);
+}
+
+/// Text aligned within a box, used by the lists.
+pub fn text_at(painter: &egui::Painter, pos: Pos2, align: Align2, galley: Arc<egui::Galley>, color: Color32) {
+    let rect = align.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+}
