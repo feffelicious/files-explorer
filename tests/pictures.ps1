@@ -3,14 +3,14 @@ param([string]$App)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
-function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [string]$Keys) {
+function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [string[]]$Keys) {
     $options = @{ FilePath = $App; PassThru = $true }
     if ($Arguments) { $options.ArgumentList = $Arguments }
     $process = Start-Process @options
     Start-Sleep $Seconds
-    if ($Keys) {
-        [System.Windows.Forms.SendKeys]::SendWait($Keys)
-        Start-Sleep 5
+    foreach ($some in $Keys) {
+        [System.Windows.Forms.SendKeys]::SendWait($some)
+        Start-Sleep 3
     }
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
@@ -35,3 +35,22 @@ Show 'drive' @('C:', '--dark') 25
 Show 'search' @('C:', '--light') 15 '^fgit size:>1MB'
 Show 'known' @('--light') 5
 Show 'folder' @('"C:\Program Files"', '--light') 15
+
+# Moves files to the Recycle Bin like a user does, in a folder and on a drive that is followed.
+$place = 'C:\fx pictures'
+$null = New-Item -ItemType Directory $place
+foreach ($file in @{ 'film.mp4' = 300MB; 'song.mp3' = 20MB; 'other film.mp4' = 200MB }.GetEnumerator()) {
+    $stream = [System.IO.File]::Create("$place\$($file.Key)")
+    $stream.SetLength($file.Value)
+    $stream.Close()
+}
+Show 'question' @("`"$place`"", '--dark') 5 '{DOWN}{DOWN}', '+{DOWN}', '{DELETE}'
+if ((Get-ChildItem $place).Count -ne 3) { throw 'something is gone without a yes' }
+Show 'recycled' @("`"$place`"", '--light') 5 '{DOWN}{DOWN}', '{DELETE}', '{ENTER}'
+if (Test-Path "$place\film.mp4") { throw 'the largest file is still there' }
+Show 'live' @('C:', '--dark') 25 '^fother film', '{ENTER}', '{DOWN}{DOWN}{RIGHT}{DOWN}', '{DELETE}', '{ENTER}', '{F2}'
+if (Test-Path "$place\other film.mp4") { throw 'the other film is still there' }
+$names = (New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object Name
+Write-Output "In the Recycle Bin: $($names -join ', ')"
+if (($names | Where-Object { $_ -like '*film*' }).Count -ne 2) { throw 'the films are not in the Recycle Bin' }
+Remove-Item -Recurse $place

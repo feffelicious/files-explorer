@@ -5,48 +5,79 @@
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::wgpu::{Adapter, Backends, DeviceType, Surface};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// Milliseconds since the start at which each step was reached.
+#[cfg(windows)]
+mod win;
+
+/// The steps of the start, and when each was reached.
 pub struct Launch {
     started: Instant,
-    window: OnceLock<f32>,
-    cards: OnceLock<f32>,
-    ready: OnceLock<f32>,
-    shown: OnceLock<f32>,
+    steps: Mutex<Vec<(Step, f32)>>,
+    /// The graphics cards, open ahead of time. Not needed any more once wgpu has them.
+    #[cfg(windows)]
+    ahead: Mutex<Option<std::sync::mpsc::Receiver<windows::Win32::Graphics::Direct3D12::ID3D12Device>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// All graphics cards are open.
+    Open,
+    /// The window is about to be made.
+    Window,
+    /// wgpu knows all graphics cards.
+    Cards,
+    /// Everything is there to draw with.
+    Ready,
+    /// The first picture is on the screen.
+    Shown,
 }
 
 impl Launch {
     pub fn new(started: Instant) -> Arc<Self> {
-        let [window, cards, ready, shown] = Default::default();
-        Arc::new(Self { started, window, cards, ready, shown })
+        Arc::new(Self {
+            started,
+            steps: Mutex::default(),
+            #[cfg(windows)]
+            ahead: Mutex::default(),
+        })
     }
 
-    fn mark(&self, step: &OnceLock<f32>) {
-        step.get_or_init(|| self.started.elapsed().as_secs_f32() * 1000.0);
+    /// Notes when a step was reached for the first time.
+    pub fn reached(&self, step: Step) {
+        let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        if steps.iter().all(|(s, _)| *s != step) {
+            steps.push((step, self.started.elapsed().as_secs_f32() * 1000.0));
+        }
     }
 
-    /// The window is about to be made.
-    pub fn window(&self) {
-        self.mark(&self.window);
-    }
-
-    /// Everything is there to draw with.
-    pub fn ready(&self) {
-        self.mark(&self.ready);
+    /// Opens the graphics cards in the background, which takes the longest.
+    pub fn open_cards(self: &Arc<Self>) {
+        // With the checks of a debug build, no device may be there before them.
+        #[cfg(windows)]
+        if !cfg!(debug_assertions) {
+            let launch = Arc::clone(self);
+            let ahead = win::open_all(move || launch.reached(Step::Open));
+            *self.ahead.lock().unwrap_or_else(|e| e.into_inner()) = Some(ahead);
+        }
     }
 
     /// The first picture is on the screen.
     pub fn shown(&self) {
-        self.mark(&self.shown);
+        self.reached(Step::Shown);
+        #[cfg(windows)]
+        self.ahead.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
     pub fn text(&self) -> String {
-        let [window, cards, ready, shown] = [&self.window, &self.cards, &self.ready, &self.shown]
-            .map(|step| step.get().copied().unwrap_or_default());
+        let steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        let after = |step: Step| steps.iter().find(|(s, _)| *s == step).map_or(0.0, |s| s.1);
+        let [open, window, cards, ready, shown] =
+            [Step::Open, Step::Window, Step::Cards, Step::Ready, Step::Shown].map(after);
         format!(
-            "Start-up: {shown:.0} ms. Window after {window:.0}, graphics cards found after {cards:.0}, ready after {ready:.0}."
+            "Start-up: {shown:.0} ms. Window after {window:.0}, graphics cards open after {open:.0} and found \
+             after {cards:.0}, ready after {ready:.0}."
         )
     }
 }
@@ -70,7 +101,7 @@ pub fn setup(backends: Backends, launch: &Arc<Launch>) -> WgpuConfiguration {
         let launch = Arc::clone(launch);
         // Without this, the list of cards is made again to choose from.
         new.native_adapter_selector = Some(Arc::new(move |cards, surface| {
-            launch.mark(&launch.cards);
+            launch.reached(Step::Cards);
             choose(cards, surface).ok_or_else(|| "There is nothing to draw with".to_owned())
         }));
     }

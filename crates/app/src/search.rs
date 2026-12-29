@@ -121,6 +121,10 @@ impl Search {
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             text.clear();
         }
+        if response.lost_focus() {
+            // Nor does this open what is selected.
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        }
         if let Some(problem) = &self.problem {
             let below = response.rect.left_bottom() + vec2(0.0, 4.0);
             egui::Area::new(egui::Id::unique("search problem"))

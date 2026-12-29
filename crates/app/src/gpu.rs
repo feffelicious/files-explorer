@@ -4,6 +4,7 @@ use eframe::egui;
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor, wgpu};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use wgpu::util::DeviceExt as _;
 
 #[repr(C)]
@@ -60,64 +61,86 @@ struct Gpu {
     views: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
+/// Gets everything ready in the background, as nothing needs it on the first page.
 pub fn init(state: &RenderState) {
-    let device = &state.device;
-    let shader = device.create_shader_module(wgpu::include_wgsl!("blocks.wgsl"));
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("blocks"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("blocks"),
-        bind_group_layouts: &[Some(&layout)],
-        ..Default::default()
-    });
-    let linear = f64::from(u8::from(state.target_format.is_srgb()));
-    let constants = [("linear_target", linear)];
-    let options = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("blocks"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vertex"),
-            compilation_options: options.clone(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Instance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm8x4, 2 => Float32x2],
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleStrip,
+    let (device, format) = (state.device.clone(), state.target_format);
+    let work = std::thread::spawn(move || Gpu::new(&device, format));
+    state.renderer.write().callback_resources.insert(Later { work: Some(work), gpu: None });
+}
+
+struct Later {
+    work: Option<JoinHandle<Gpu>>,
+    gpu: Option<Gpu>,
+}
+
+impl Later {
+    /// Waits until it is ready.
+    fn get(&mut self) -> Option<&mut Gpu> {
+        if let Some(work) = self.work.take() {
+            self.gpu = work.join().ok();
+        }
+        self.gpu.as_mut()
+    }
+}
+
+impl Gpu {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("blocks.wgsl"));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blocks"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blocks"),
+            bind_group_layouts: &[Some(&layout)],
             ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fragment"),
-            compilation_options: options,
-            targets: &[Some(wgpu::ColorTargetState {
-                format: state.target_format,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-    let gpu = Gpu { pipeline, layout, meshes: Vec::new(), views: Vec::new() };
-    state.renderer.write().callback_resources.insert(gpu);
+        });
+        let linear = f64::from(u8::from(format.is_srgb()));
+        let constants = [("linear_target", linear)];
+        let options = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blocks"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                compilation_options: options.clone(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Instance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm8x4, 2 => Float32x2],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: options,
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline, layout, meshes: Vec::new(), views: Vec::new() }
+    }
 }
 
 struct Draw {
@@ -138,7 +161,7 @@ impl CallbackTrait for Draw {
         _: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(gpu) = resources.get_mut::<Gpu>() else { return Vec::new() };
+        let Some(gpu) = resources.get_mut::<Later>().and_then(Later::get) else { return Vec::new() };
         gpu.meshes.retain(|(id, ..)| self.layers.iter().any(|(m, _)| m.id == *id));
         for (i, (mesh, place)) in self.layers.iter().enumerate() {
             if !gpu.meshes.iter().any(|(id, ..)| *id == mesh.id) {
@@ -181,7 +204,7 @@ impl CallbackTrait for Draw {
         pass: &mut wgpu::RenderPass<'static>,
         resources: &CallbackResources,
     ) {
-        let Some(gpu) = resources.get::<Gpu>() else { return };
+        let Some(gpu) = resources.get::<Later>().and_then(|l| l.gpu.as_ref()) else { return };
         // Positions in the shader are relative to the whole window.
         let [w, h] = info.screen_size_px;
         pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);

@@ -31,7 +31,7 @@ use disk::{Disk, count_text, size_text};
 use eframe::egui::{self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, Ui, pos2, vec2};
 use eframe::wgpu;
 use follow::State;
-use graphics::Launch;
+use graphics::{Launch, Step};
 use measure::Measure;
 use scan::{Access, Event, Found, How, Job, Target, Why};
 use std::path::{Path, PathBuf};
@@ -105,7 +105,7 @@ impl App {
             let info = state.adapter.get_info();
             gpu = format!("{} ({:?})", info.name, info.backend);
         }
-        launch.ready();
+        launch.reached(Step::Ready);
         let mut app = App {
             access: Access::new(window_handle(cc)),
             actions: Actions::default(),
@@ -991,6 +991,7 @@ fn main() -> eframe::Result {
     }
     let arguments = arguments(std::env::args().skip(1));
     let launch = Launch::new(started);
+    launch.open_cards();
     let mut result = Ok(());
     for backends in graphics::choices() {
         result = run(backends, arguments.clone(), &launch);
@@ -1011,7 +1012,7 @@ fn run(backends: wgpu::Backends, arguments: Arguments, launch: &Arc<Launch>) -> 
         centered: true,
         wgpu_options: graphics::setup(backends, launch),
         window_builder: Some(Box::new(move |builder| {
-            window.window();
+            window.reached(Step::Window);
             builder
         })),
         ..Default::default()
