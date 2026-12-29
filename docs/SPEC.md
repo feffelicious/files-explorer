@@ -186,7 +186,7 @@ Rules for the helper:
 1. Read volume geometry and the MFT's location on disk.
 2. Note the journal's current position **before** reading anything (used in step 7).
 3. Read the MFT's allocation bitmap and skip long unused stretches.
-4. Read in large chunks (start with 4 MiB), several in flight, bypassing the Windows file cache. Hard disks get a sequential pattern.
+4. Read in large chunks, bypassing the Windows file cache: eight reads of 1 MiB at a time on SSDs, one of 4 MiB after the other on hard disks.
 5. Parse chunks in parallel on all cores. Verify each record's integrity markers. Records caught mid-write are read again a moment later.
 6. Merge files whose metadata spans several records, link children to parents, then sum sizes from the bottom up.
 7. Replay the journal from slightly before the position in step 2. This picks up changes made during the scan, and recent ones not yet written to the MFT on disk.

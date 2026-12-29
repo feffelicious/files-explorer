@@ -286,7 +286,14 @@ fn list(
 fn child(folder: &Path, name: &[u8]) -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
     let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-    folder.join(std::ffi::OsString::from_wide(&units))
+    // Not `join`, which starts over at names like `C:`. Those are not allowed,
+    // but a damaged or crafted volume can hold them.
+    let mut path = folder.as_os_str().to_owned();
+    if !path.as_encoded_bytes().ends_with(b"\\") {
+        path.push("\\");
+    }
+    path.push(std::ffi::OsString::from_wide(&units));
+    path.into()
 }
 
 /// How many threads suit the drive that holds `path`.
@@ -510,6 +517,19 @@ mod tests {
             let found: BTreeMap<_, _> = found.into_iter().map(|(p, (_, size))| (p, size)).collect();
             assert!(found == expected, "{threads} threads: {found:#?}");
             assert!(scan.batches.iter().all(|b| b.unreadable.is_empty()));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn names_cannot_lead_elsewhere() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        for (folder, name, expected) in [
+            (r"\\?\D:\", "a", r"\\?\D:\a"),
+            (r"\\?\D:\a", "b c", r"\\?\D:\a\b c"),
+            (r"\\?\D:\a", "C:", r"\\?\D:\a\C:"),
+        ] {
+            assert_eq!(child(Path::new(folder), &utf16(name)).as_os_str(), expected);
         }
     }
 
