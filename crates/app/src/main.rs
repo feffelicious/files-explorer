@@ -1,171 +1,203 @@
-//! Prototype for milestone 0: does egui look and feel good enough?
-//!
-//! Shows a made-up drive with three million files, or a real one.
+//! Files Explorer: what takes up space on a drive.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod check;
 mod disk;
 mod gpu;
 mod kinds;
 mod layout;
 mod measure;
+mod scan;
+mod start;
 mod summary;
 mod synthetic;
 mod theme;
 mod tree;
 mod treemap;
+mod window;
 
-use disk::{Disk, count_text};
+use disk::{Disk, count_text, size_text};
 use eframe::egui::{self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, Ui, pos2, vec2};
 use measure::Measure;
-use std::sync::mpsc::{Receiver, channel};
-use std::time::{Instant, SystemTime};
+use scan::{Access, Event, Found, How, Job, Target, Why};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
+use window::{Action, ColorBy, View, Window, outwards};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ColorBy {
-    Type,
-    Age,
-    Folder,
-}
+const NAME: &str = "Files Explorer";
+/// How many scanned folders to keep in memory. Drives are all kept.
+const FOLDERS_KEPT: usize = 3;
 
-/// What all panes share.
-pub struct View {
-    pub location: u32,
-    pub selected: Option<u32>,
-    pub color_by: ColorBy,
-    pub highlight: Option<usize>,
-}
-
-#[derive(Clone, Copy)]
-pub enum Action {
-    Select(u32),
-    Go(u32),
-    Out,
-}
-
-/// The next folder up, skipping those that hold nothing but this one.
-pub fn outwards(disk: &Disk, location: u32) -> Option<u32> {
-    let mut at = disk.tree.parent[location as usize];
-    while at != fx_index::NONE {
-        if layout::follow(disk, at) == at || disk.tree.parent[at as usize] == fx_index::NONE {
-            return Some(at);
-        }
-        at = disk.tree.parent[at as usize];
-    }
-    None
-}
-
-#[derive(Clone)]
-enum Source {
-    MadeUp(u32),
-    Drive(String),
-}
-
-struct Loaded {
-    disk: Disk,
-    note: String,
-}
-
-struct Window {
-    disk: Disk,
-    note: String,
-    view: View,
-    tree: tree::Tree,
-    treemap: treemap::Treemap,
-    summary: summary::Summary,
+/// What the command line asks for.
+#[derive(Default)]
+struct Arguments {
+    open: Option<Target>,
+    problem: Option<String>,
+    /// Shows made-up drives, with so many files on the first.
+    made_up: Option<u32>,
+    /// Start the smoothness test by itself, write the result to a file and quit.
+    test: bool,
+    theme: Option<egui::Theme>,
 }
 
 struct App {
-    loading: Option<(Source, Receiver<Result<Loaded, String>>)>,
-    problem: Option<String>,
-    window: Option<Window>,
+    access: Arc<Access>,
+    drives: start::Drives,
+    windows: Vec<Window>,
+    /// What is on the screen. Nothing means the start page.
+    showing: Option<Target>,
+    job: Option<Job>,
+    problem: Option<(Target, String)>,
+    /// The dialog to choose a folder is open.
+    picking: Option<Receiver<Option<PathBuf>>>,
+    /// Something typed or dropped that cannot be opened.
+    complaint: Option<String>,
+    title: String,
     measure: Option<Measure>,
     report: Option<measure::Report>,
-    /// Start the smoothness test by itself, write the result to a file and quit.
     test: bool,
+    frame_times: bool,
     gpu: String,
 }
 
-fn load(source: &Source) -> Result<Loaded, String> {
-    let start = Instant::now();
-    match source {
-        Source::MadeUp(files) => Ok(Loaded {
-            disk: synthetic::disk(*files),
-            note: "Made-up drive, for trying out the design".into(),
-        }),
-        Source::Drive(name) => {
-            let failed = |e: std::io::Error| {
-                if e.kind() == std::io::ErrorKind::PermissionDenied {
-                    format!(
-                        "Windows only lets administrators read {name} directly. Use 'Scan drive C:' and choose Yes."
-                    )
-                } else {
-                    format!("Could not read {name}: {e}")
-                }
-            };
-            let source = fx_volume::Source::new(name);
-            let mft = fx_volume::mft::Mft::open(&source).map_err(failed)?;
-            let scan = mft.scan(fx_volume::mft::Options::suggested(&mft)).map_err(failed)?;
-            let tree = fx_index::Tree::build(scan.batches);
-            // FILETIME counts from 1601 in steps of 100 ns.
-            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-            let now = (now.as_nanos() / 100) as u64 + 116_444_736_000_000_000;
-            let mut disk = Disk::new(name.clone(), tree, now);
-            if disk.tree.is_empty() || disk.tree.root == fx_index::NONE {
-                return Err(format!("{name} has no root folder. Is it an NTFS drive?"));
-            }
-            disk.capacity = mft.used_bytes().ok().map(|used| (mft.geometry.volume_bytes(), used));
-            Ok(Loaded { disk, note: format!("Scanned in {:.2} s", start.elapsed().as_secs_f32()) })
-        }
-    }
+/// What a button above the panes asks for.
+#[derive(Clone, Copy)]
+enum Wish {
+    Stop,
+    ScanAgain,
+    /// Ask for administrator rights once more, and scan again.
+    AskAgain,
+    Hide,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, source: Source, test: bool) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, arguments: Arguments) -> Self {
         theme::apply(&cc.egui_ctx);
+        if let Some(theme) = arguments.theme {
+            cc.egui_ctx.set_theme(theme);
+        }
         let mut gpu = "unknown graphics".to_owned();
         if let Some(state) = &cc.wgpu_render_state {
             gpu::init(state);
             let info = state.adapter.get_info();
             gpu = format!("{} ({:?})", info.name, info.backend);
         }
-        let mut app =
-            App { loading: None, problem: None, window: None, measure: None, report: None, test, gpu };
-        app.start(&cc.egui_ctx, source);
+        let mut app = App {
+            access: Access::new(window_handle(cc)),
+            drives: start::Drives::new(arguments.made_up),
+            windows: Vec::new(),
+            showing: None,
+            job: None,
+            problem: None,
+            picking: None,
+            complaint: arguments.problem,
+            title: String::new(),
+            measure: None,
+            report: None,
+            test: arguments.test,
+            frame_times: false,
+            gpu,
+        };
+        if let Some(target) = arguments.open {
+            app.open(&cc.egui_ctx, target);
+        }
         app
     }
 
-    fn start(&mut self, ctx: &egui::Context, source: Source) {
-        let (send, receive) = channel();
-        let (ctx, job) = (ctx.clone(), source.clone());
-        std::thread::spawn(move || {
-            let _ = send.send(load(&job));
-            ctx.request_repaint();
-        });
-        self.loading = Some((source, receive));
+    fn window(&self) -> Option<&Window> {
+        self.windows.iter().find(|w| Some(&w.target) == self.showing.as_ref())
+    }
+
+    fn window_mut(&mut self) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|w| Some(&w.target) == self.showing.as_ref())
+    }
+
+    /// Shows a drive or folder, and scans it only if that is necessary.
+    fn open(&mut self, ctx: &egui::Context, target: Target) {
+        self.complaint = None;
+        if let Target::Folder(path) = &target
+            && let Some((letter, names)) = scan::below_drive(path)
+        {
+            let drive = Target::Drive(letter);
+            let whole = self.windows.iter_mut().find(|w| w.target == drive && w.complete);
+            if let Some((w, node)) = whole.and_then(|w| w.find(&names).map(|node| (w, node))) {
+                w.act(Action::Go(node));
+                self.showing = Some(drive);
+                return;
+            }
+        }
+        self.showing = Some(target.clone());
+        let known = self.window().is_some() || self.job.as_ref().is_some_and(|j| j.target == target);
+        if !known {
+            self.scan(ctx, target);
+        }
+    }
+
+    fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
+        match Target::from_path(path) {
+            Ok(target) => self.open(ctx, target),
+            Err(e) => self.complaint = Some(format!("{} cannot be opened: {e}", path.display())),
+        }
+    }
+
+    /// Stops the scan that is running, if any.
+    fn scan(&mut self, ctx: &egui::Context, target: Target) {
+        self.problem = None;
+        let ctx = ctx.clone();
+        self.job = Some(Job::start(target, self.access.clone(), move || ctx.request_repaint()));
     }
 
     fn receive(&mut self) {
-        let Some((_, receive)) = &self.loading else { return };
-        let Ok(result) = receive.try_recv() else { return };
-        self.loading = None;
-        match result {
-            Ok(Loaded { disk, note }) => {
-                let root = disk.tree.root;
-                let view = View { location: root, selected: None, color_by: ColorBy::Type, highlight: None };
-                let tree = tree::Tree::new(&disk);
-                let summary = summary::Summary::new(&disk, root);
-                self.window = Some(Window { disk, note, view, tree, treemap: Default::default(), summary });
-                if self.test {
-                    self.start_test();
+        while let Some((event, target)) = self.job.as_ref().and_then(|j| Some((j.event()?, j.target.clone())))
+        {
+            if !matches!(event, Event::SoFar(_)) {
+                self.job = None;
+            }
+            match event {
+                Event::SoFar(found) => self.place(target, *found),
+                Event::Done(found) => {
+                    self.place(target, *found);
+                    if self.test {
+                        self.start_test();
+                    }
+                }
+                Event::Failed(why) => self.problem = Some((target, why)),
+                Event::Stopped => {
+                    if self.window().is_none() {
+                        self.showing = None;
+                    }
                 }
             }
-            Err(problem) => self.problem = Some(problem),
+        }
+    }
+
+    fn place(&mut self, target: Target, found: Found) {
+        let old = self.windows.iter().position(|w| w.target == target);
+        // Rather all of an earlier scan than a part of this one.
+        if !found.complete && old.is_some_and(|i| self.windows[i].complete) {
+            return;
+        }
+        let mut new = Window::new(target, found);
+        if let Some(i) = old {
+            new.continue_from(&self.windows[i]);
+            self.windows[i] = new;
+            return;
+        }
+        self.windows.push(new);
+        let folders = |w: &Window| matches!(w.target, Target::Folder(_));
+        if self.windows.iter().filter(|w| folders(w)).count() > FOLDERS_KEPT
+            && let Some(oldest) = self.windows.iter().position(folders)
+        {
+            self.windows.remove(oldest);
         }
     }
 
     fn start_test(&mut self) {
-        if let Some(w) = &mut self.window {
+        if let Some(w) = self.window_mut() {
             w.tree.expand(&w.disk, scroll_test_folders(&w.disk));
             self.measure = Some(Measure::new());
         }
@@ -173,59 +205,173 @@ impl App {
 
     fn setting(&self, ctx: &egui::Context) -> String {
         let size = ctx.content_rect().size() * ctx.pixels_per_point();
-        let items = self.window.as_ref().map_or(0, |w| w.disk.tree.len() as u64);
+        let items = self.window().map_or(0, |w| w.disk.tree.len() as u64);
         format!("{}, {} x {} pixels, {} files and folders", self.gpu, size.x, size.y, count_text(items))
     }
 
     fn top(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            if let Some(w) = &mut self.window {
-                w.breadcrumbs(ui);
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if self.showing.is_some() {
+                let text = RichText::new("Drives").font(theme::regular(14.0));
+                if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() {
+                    self.showing = None;
+                    self.drives.refresh();
+                }
+                if let Some(w) = self.window_mut() {
+                    w.breadcrumbs(ui);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let dark = ui.visuals().dark_mode;
-                if ui.button(if dark { "Light" } else { "Dark" }).clicked() {
-                    ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
-                    let frame = if dark { egui::SystemTheme::Light } else { egui::SystemTheme::Dark };
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::SetTheme(frame));
-                }
-                if cfg!(windows) && ui.button("Scan drive C:").clicked() {
-                    self.scan_drive(ui.ctx());
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.menu_button("More", |ui| self.more(ui));
+                if self.job.is_none() && self.window().is_some() {
+                    let again = ui.button("Scan again").on_hover_text("F5");
+                    if again.clicked() {
+                        self.scan_again(ui.ctx());
+                    }
                 }
                 if let Some(m) = &self.measure {
                     ui.label(format!("{}, please wait", m.progress()));
-                } else if self.window.is_some() {
-                    let hint = "Zooms, scrolls and resizes by itself for 16 seconds and times every frame.";
-                    if ui.button("Test smoothness").on_hover_text(hint).clicked() {
-                        self.start_test();
-                    }
                 }
             });
         });
     }
 
-    #[cfg(windows)]
-    fn scan_drive(&mut self, ctx: &egui::Context) {
-        // Declining the prompt leaves everything as it was.
-        if fx_volume::win::run_as_admin("C:").is_ok() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    fn more(&mut self, ui: &mut Ui) {
+        ui.set_min_width(180.0);
+        let dark = ui.visuals().dark_mode;
+        if ui.button(if dark { "Use light colours" } else { "Use dark colours" }).clicked() {
+            ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
+            let frame = if dark { egui::SystemTheme::Light } else { egui::SystemTheme::Dark };
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::SetTheme(frame));
+        }
+        ui.checkbox(&mut self.frame_times, "Show frame times");
+        if self.window().is_some() && self.measure.is_none() {
+            let hint = "Zooms, scrolls and resizes by itself for 16 seconds and times every frame.";
+            if ui.button("Test smoothness").on_hover_text(hint).clicked() {
+                self.start_test();
+            }
         }
     }
 
-    #[cfg(not(windows))]
-    fn scan_drive(&mut self, _: &egui::Context) {}
+    fn scan_again(&mut self, ctx: &egui::Context) {
+        if let Some(target) = self.showing.clone() {
+            self.scan(ctx, target);
+        }
+    }
 
-    fn status(&mut self, ui: &mut Ui, work: Option<f32>) {
+    /// What there is to say about the scan on the screen, above the panes.
+    fn notice(&self, ui: &mut Ui) -> Option<Wish> {
+        let palette = theme::palette(ui.visuals().dark_mode);
+        let mut wish = None;
+        ui.horizontal_centered(|ui| {
+            let say = |ui: &mut Ui, text: &str| {
+                ui.label(RichText::new(text).font(theme::regular(13.0)).color(palette.text));
+            };
+            let buttons = |ui: &mut Ui, all: &[(&str, Wish)]| {
+                let layout = Layout::right_to_left(Align::Center);
+                let press = |ui: &mut Ui| all.iter().find_map(|&(t, w)| ui.button(t).clicked().then_some(w));
+                ui.with_layout(layout, press).inner
+            };
+            if let Some((_, why)) = self.problem.as_ref().filter(|(t, _)| Some(t) == self.showing.as_ref()) {
+                say(ui, &format!("It could not be read again, so this is the earlier scan. {why}"));
+                wish = buttons(ui, &[("Hide", Wish::Hide), ("Try again", Wish::ScanAgain)]);
+            } else if let Some(job) = self.running() {
+                say(ui, &format!("Reading {}", job.target.name()));
+                ui.add_space(8.0);
+                if let Some(fraction) = job.status().fraction {
+                    start::progress_bar(ui, 200.0, fraction);
+                    ui.add_space(8.0);
+                }
+                ui.label(RichText::new(start::so_far(job)).font(theme::regular(13.0)).color(palette.quiet));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Stop").clicked() {
+                        wish = Some(Wish::Stop);
+                    }
+                });
+            } else if let Some(w) = self.window() {
+                match &w.how {
+                    _ if !w.complete => {
+                        say(ui, "The scan was stopped, so this is not everything.");
+                        wish = buttons(ui, &[("Hide", Wish::Hide)]);
+                    }
+                    How::FolderByFolder(Why::Declined) => {
+                        say(ui, "Read without administrator rights: slower, and without protected folders.");
+                        wish =
+                            buttons(ui, &[("Hide", Wish::Hide), ("Scan as administrator", Wish::AskAgain)]);
+                    }
+                    How::FolderByFolder(Why::Failed(e)) => {
+                        let text =
+                            "The whole drive could not be read at once, so it was read folder by folder.";
+                        say(ui, text);
+                        ui.label(RichText::new("Why?").color(palette.quiet)).on_hover_text(e);
+                        wish = buttons(ui, &[("Hide", Wish::Hide), ("Try again", Wish::AskAgain)]);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        wish
+    }
+
+    /// The scan of what is on the screen, if it is still going on.
+    fn running(&self) -> Option<&Job> {
+        self.job.as_ref().filter(|j| Some(&j.target) == self.showing.as_ref())
+    }
+
+    fn has_notice(&self) -> bool {
+        let Some(w) = self.window() else { return false };
+        let failed = self.problem.as_ref().is_some_and(|(t, _)| *t == w.target);
+        let limited = !matches!(w.how, How::FolderByFolder(Why::NoOtherWay) | How::WholeDrive | How::MadeUp);
+        failed || self.running().is_some() || ((limited || !w.complete) && !w.notice_hidden)
+    }
+
+    fn grant(&mut self, ctx: &egui::Context, wish: Wish) {
+        match wish {
+            Wish::Stop => {
+                if let Some(job) = &self.job {
+                    job.stop();
+                }
+            }
+            Wish::ScanAgain => self.scan_again(ctx),
+            Wish::AskAgain => {
+                self.access.forget_no();
+                self.scan_again(ctx);
+            }
+            Wish::Hide => {
+                self.problem = None;
+                if let Some(w) = self.window_mut() {
+                    w.notice_hidden = true;
+                }
+            }
+        }
+    }
+
+    fn status(&self, ui: &mut Ui, work: Option<f32>) {
         let quiet = theme::palette(ui.visuals().dark_mode).quiet;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 24.0;
             let text = |s: String| RichText::new(s).font(theme::regular(12.0)).color(quiet);
-            if let Some(w) = &self.window {
-                ui.label(text(format!("{} files and folders", count_text(w.disk.tree.len() as u64))));
-                ui.label(text(w.note.clone()));
+            let Some(w) = self.window() else {
+                if let Some(complaint) = &self.complaint {
+                    ui.label(text(complaint.clone()));
+                }
+                return;
+            };
+            ui.label(text(format!("{} files and folders", count_text(w.disk.tree.len() as u64))));
+            if w.how == How::MadeUp {
+                ui.label(text("Made-up drive, for trying out the design".into()));
+            } else if w.complete {
+                ui.label(text(format!("Scanned in {:.1} s", w.took.as_secs_f32())))
+                    .on_hover_text(start::ago(w.finished.elapsed()));
+                accuracy(ui, w, &text);
+            }
+            if !w.disk.tree.unreadable.is_empty() {
+                unreadable(ui, &w.disk, &text);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let (Some(work), Some(w)) = (work, &self.window) {
+                if let Some(work) = work.filter(|_| self.frame_times) {
                     ui.label(text(format!("Last frame took {:.1} ms", work * 1000.0))).on_hover_text(
                         format!(
                             "{} blocks, arranged in {:.1} ms",
@@ -274,53 +420,140 @@ impl App {
             self.report = None;
         }
     }
+
+    /// Everything that is not about one scan's result: choosing, waiting, failing.
+    fn pages(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let Some(target) = self.showing.clone() else {
+            match self.drives.ui(ui, &self.windows, self.job.as_ref()) {
+                Some(start::Choice::Open(target)) => self.open(&ctx, target),
+                Some(start::Choice::PickFolder) => self.pick_folder(&ctx, frame),
+                None => {}
+            }
+            return;
+        };
+        if let Some(job) = self.running() {
+            if start::waiting(ui, job) {
+                self.job = None;
+                self.showing = None;
+            }
+        } else if let Some((_, why)) = self.problem.as_ref().filter(|(t, _)| *t == target) {
+            match start::failed(ui, &target, why) {
+                Some(start::After::Again) => self.scan(&ctx, target),
+                Some(start::After::Back) => self.showing = None,
+                None => {}
+            }
+        } else {
+            // Another scan took its place.
+            self.showing = None;
+            ctx.request_repaint();
+        }
+    }
+
+    #[cfg(windows)]
+    fn pick_folder(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.picking.is_some() {
+            return;
+        }
+        let dialog = rfd::FileDialog::new().set_parent(frame).set_title("Choose a folder");
+        let (send, receive) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(dialog.pick_folder());
+            ctx.request_repaint();
+        });
+        self.picking = Some(receive);
+    }
+
+    #[cfg(not(windows))]
+    fn pick_folder(&mut self, _: &egui::Context, _: &eframe::Frame) {
+        let (_, receive) = channel();
+        self.picking = Some(receive);
+    }
+
+    /// Folders that arrive from outside: dropped on the window, or chosen in the dialog.
+    fn arrivals(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        let chosen = match self.picking.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => None,
+            Some(Ok(path)) => {
+                self.picking = None;
+                path
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.picking = None;
+                None
+            }
+        };
+        if let Some(path) = dropped.or(chosen) {
+            self.open_path(ctx, &path);
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop"));
+            let painter = ctx.layer_painter(layer);
+            let palette = theme::palette(ctx.global_style().visuals.dark_mode);
+            let area = ctx.content_rect();
+            painter.rect_filled(area, 0.0, palette.window.gamma_multiply(0.85));
+            let font = theme::strong(20.0);
+            painter.text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                "Drop it to look inside",
+                font,
+                palette.text,
+            );
+        }
+    }
+
+    fn set_title(&mut self, ctx: &egui::Context) {
+        let title = match &self.showing {
+            Some(target) => format!("{} - {NAME}", target.name()),
+            None => NAME.to_owned(),
+        };
+        if self.title != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
 }
 
-impl Window {
-    fn act(&mut self, action: Action) {
-        match action {
-            Action::Select(node) => self.view.selected = Some(node),
-            Action::Go(node) if self.disk.is_folder(node) => {
-                if node != self.view.location {
-                    self.view.location = node;
-                    if self.view.color_by == ColorBy::Folder {
-                        self.view.highlight = None;
-                    }
-                    self.view.selected = (node != self.disk.tree.root).then_some(node);
-                    self.tree.expand(&self.disk, self.disk.ancestors(node));
-                }
-            }
-            Action::Go(_) => {}
-            Action::Out => {
-                if let Some(node) = outwards(&self.disk, self.view.location) {
-                    let from = self.view.location;
-                    self.act(Action::Go(node));
-                    self.view.selected = Some(from);
-                }
-            }
-        }
+/// How far to trust the numbers.
+fn accuracy(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
+    let Some(rest) = w.unaccounted() else { return };
+    let amount = size_text(rest.unsigned_abs());
+    if w.how == How::WholeDrive {
+        ui.label(text(format!("{amount} not accounted for"))).on_hover_text(
+            "In use according to Windows, but not by any file found. Files change during a scan, so a \
+             little is normal.",
+        );
+        return;
     }
+    let compared = if rest >= 0 {
+        format!("They add up to {amount} less than what is in use on the drive.")
+    } else {
+        format!("They add up to {amount} more than what is in use on the drive.")
+    };
+    ui.label(text("Sizes are estimates".into()))
+        .on_hover_text(format!("Folder listings do not tell everything about a file. {compared}"));
+}
 
-    fn breadcrumbs(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let palette = theme::palette(ui.visuals().dark_mode);
-        let path = self.disk.ancestors(self.view.location);
-        let mut go = None;
-        for (i, &node) in path.iter().enumerate() {
-            if i > 0 {
-                ui.label(RichText::new("›").color(palette.quiet));
-            }
-            let last = i + 1 == path.len();
-            let font = if last { theme::strong(14.0) } else { theme::regular(14.0) };
-            let text = RichText::new(self.disk.name(node)).font(font).color(palette.text);
-            if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() && !last {
-                go = Some(node);
-            }
+fn unreadable(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
+    const LISTED: usize = 12;
+    let all = &disk.tree.unreadable;
+    let count = all.len();
+    let label = if count == 1 {
+        "1 folder could not be read".to_owned()
+    } else {
+        format!("{} folders could not be read", count_text(count as u64))
+    };
+    ui.label(text(label)).on_hover_ui(|ui| {
+        for &folder in all.iter().take(LISTED) {
+            ui.label(disk.path(folder));
         }
-        if let Some(node) = go {
-            self.act(Action::Go(node));
+        if count > LISTED {
+            ui.label(format!("and {} more", count_text((count - LISTED) as u64)));
         }
-    }
+    });
 }
 
 impl eframe::App for App {
@@ -328,22 +561,31 @@ impl eframe::App for App {
         self.receive();
         let work = frame.info().cpu_usage;
         let ctx = ui.ctx().clone();
+        self.arrivals(&ctx);
+        self.set_title(&ctx);
+        if self.job.is_some() {
+            // The numbers go up.
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         let mut drive = measure::Drive::default();
-        if let (Some(m), Some(w)) = (&mut self.measure, &mut self.window) {
+        let shown = self.windows.iter_mut().find(|w| Some(&w.target) == self.showing.as_ref());
+        if let (Some(m), Some(w)) = (&mut self.measure, shown) {
             match m.step(work.unwrap_or(0.0), &w.disk, w.view.location, w.tree.row_count()) {
                 Some(d) => drive = d,
                 None => {
                     let report = self.measure.take().expect("checked").report(self.setting(&ctx));
                     if self.test {
-                        let _ = std::fs::write("fxmap-test.txt", report.text());
+                        let _ = std::fs::write("files-explorer-test.txt", report.text());
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     self.report = Some(report);
                 }
             }
             ctx.request_repaint();
+        } else {
+            self.measure = None;
         }
-        if let (Some(w), Some(node)) = (&mut self.window, drive.go) {
+        if let (Some(w), Some(node)) = (self.window_mut(), drive.go) {
             w.act(Action::Go(node));
         }
         let palette = theme::palette(ui.visuals().dark_mode);
@@ -352,56 +594,71 @@ impl eframe::App for App {
             .exact_size(48.0)
             .frame(bare.inner_margin(Margin::symmetric(8, 0)))
             .show(ui, |ui| self.top(ui));
+        if self.has_notice() {
+            let fill = theme::mix(palette.window, palette.accent, 0.12);
+            let wish = Panel::top("notice")
+                .exact_size(40.0)
+                .frame(Frame::new().fill(fill).inner_margin(Margin::symmetric(16, 0)))
+                .show(ui, |ui| self.notice(ui));
+            if let Some(wish) = wish.inner {
+                self.grant(&ctx, wish);
+            }
+        }
         Panel::bottom("status")
             .exact_size(30.0)
-            .frame(bare.inner_margin(Margin::symmetric(12, 0)))
+            .frame(bare.inner_margin(Margin::symmetric(16, 0)))
             .show(ui, |ui| self.status(ui, work));
-        let Some(w) = &mut self.window else {
-            CentralPanel::default().frame(bare).show(ui, |ui| {
-                ui.centered_and_justified(|ui| {
-                    let text = match (&self.problem, &self.loading) {
-                        (Some(problem), _) => problem.clone(),
-                        (_, Some((Source::Drive(name), _))) => format!("Reading {name}"),
-                        _ => "Making up three million files".to_owned(),
-                    };
-                    ui.label(RichText::new(text).font(theme::regular(14.0)));
-                });
-            });
-            return;
-        };
-        let mut action = None;
-        let total = ui.available_width();
-        Panel::left("folders")
-            .default_size((total * 0.27).clamp(300.0, 460.0))
-            .size_range(240.0..=760.0)
-            .frame(bare)
-            .show(ui, |ui| action = w.tree.ui(ui, &w.disk, &w.view, drive.scroll));
-        Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
-            action = w.summary.ui(ui, &w.disk, &mut w.view).or(action.take());
-        });
-        CentralPanel::default().frame(Frame::new().fill(palette.ground)).show(ui, |ui| {
-            let mut area = ui.available_rect_before_wrap();
-            if let Some(width) = drive.width {
-                area.set_width(area.width() * width);
+        if ctx.input(|i| i.key_pressed(Key::F5)) && self.job.is_none() {
+            if self.window().is_some() {
+                self.scan_again(&ctx);
+            } else {
+                self.drives.refresh();
             }
-            let pointer = drive
-                .pointer
-                .map(|(x, y)| pos2(area.left() + area.width() * x, area.top() + area.height() * y));
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
-            action = w.treemap.ui(&mut ui, &w.disk, &w.view, pointer).or(action.take());
-        });
-        let out = ctx.input(|i| {
-            i.key_pressed(Key::Backspace) || i.pointer.button_pressed(egui::PointerButton::Extra1)
-        });
-        if out {
-            action = Some(Action::Out);
         }
-        if let Some(action) = action {
-            w.act(action);
-            // The panes drew the old state.
-            ctx.request_repaint();
+        if self.window().is_none() {
+            CentralPanel::default().frame(bare).show(ui, |ui| self.pages(ui, frame));
+            return;
+        }
+        if let Some(w) = self.window_mut() {
+            panes(ui, w, &drive);
         }
         self.results(&ctx);
+    }
+}
+
+/// The folder tree, the treemap and the summary.
+fn panes(ui: &mut Ui, w: &mut Window, drive: &measure::Drive) {
+    let palette = theme::palette(ui.visuals().dark_mode);
+    let bare = Frame::new().fill(palette.window);
+    let mut action = None;
+    let total = ui.available_width();
+    Panel::left("folders")
+        .default_size((total * 0.27).clamp(300.0, 460.0))
+        .size_range(240.0..=760.0)
+        .frame(bare)
+        .show(ui, |ui| action = w.tree.ui(ui, &w.disk, &w.view, drive.scroll));
+    Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
+        action = w.summary.ui(ui, &w.disk, &mut w.view).or(action.take());
+    });
+    CentralPanel::default().frame(Frame::new().fill(palette.ground)).show(ui, |ui| {
+        let mut area = ui.available_rect_before_wrap();
+        if let Some(width) = drive.width {
+            area.set_width(area.width() * width);
+        }
+        let pointer =
+            drive.pointer.map(|(x, y)| pos2(area.left() + area.width() * x, area.top() + area.height() * y));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        action = w.treemap.ui(&mut ui, &w.disk, &w.view, pointer).or(action.take());
+    });
+    let out =
+        ui.input(|i| i.key_pressed(Key::Backspace) || i.pointer.button_pressed(egui::PointerButton::Extra1));
+    if out {
+        action = Some(Action::Out);
+    }
+    if let Some(action) = action {
+        w.act(action);
+        // The panes drew the old state.
+        ui.ctx().request_repaint();
     }
 }
 
@@ -414,37 +671,72 @@ fn scroll_test_folders(disk: &Disk) -> Vec<u32> {
     folders
 }
 
-fn main() -> eframe::Result {
-    let mut source = Source::MadeUp(3_000_000);
-    let (mut test, mut theme) = (false, None);
-    let mut args = std::env::args().skip(1);
+#[cfg(windows)]
+fn window_handle(cc: &eframe::CreationContext<'_>) -> isize {
+    use egui_wgpu::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(window)) => window.hwnd.get(),
+        _ => 0,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_handle(_: &eframe::CreationContext<'_>) -> isize {
+    0
+}
+
+fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
+    let mut all = Arguments::default();
+    // There are no drives to list elsewhere.
+    if !cfg!(windows) {
+        all.made_up = Some(3_000_000);
+    }
     while let Some(arg) = args.next() {
+        let mut number = || args.next().and_then(|n| n.parse().ok()).unwrap_or(3_000_000);
         match arg.as_str() {
-            "--test" => test = true,
-            "--dark" => theme = Some(egui::Theme::Dark),
-            "--light" => theme = Some(egui::Theme::Light),
-            "--files" => {
-                source = Source::MadeUp(args.next().and_then(|n| n.parse().ok()).unwrap_or(3_000_000))
+            "--test" => {
+                all.test = true;
+                all.open.get_or_insert(Target::MadeUp(3_000_000));
             }
-            _ => source = Source::Drive(arg),
+            "--dark" => all.theme = Some(egui::Theme::Dark),
+            "--light" => all.theme = Some(egui::Theme::Light),
+            "--made-up" => all.made_up = Some(number()),
+            "--files" => all.open = Some(Target::MadeUp(number())),
+            "--image" => all.open = args.next().map(|path| Target::Image(path.into())),
+            path => match Target::from_path(Path::new(path)) {
+                Ok(target) => all.open = Some(target),
+                Err(e) => all.problem = Some(format!("{path} cannot be opened: {e}")),
+            },
         }
     }
+    all
+}
+
+fn main() -> eframe::Result {
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|a| a == fx_ipc::HELPER) {
+            // There is nobody to tell about an error but the app, which notices.
+            std::process::exit(fx_ipc::helper_main(&args[1..]).is_err().into());
+        }
+        if let [first, drive] = &args[..]
+            && first == "--test-scan"
+            && let Some(letter) = drive.chars().next()
+        {
+            let (report, good) = check::scan(letter);
+            let _ = std::fs::write(check::RESULT, report);
+            std::process::exit((!good).into());
+        }
+    }
+    let arguments = arguments(std::env::args().skip(1));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Files Explorer prototype")
+            .with_title(NAME)
             .with_inner_size([1440.0, 860.0])
             .with_min_inner_size([900.0, 520.0]),
         centered: true,
         ..Default::default()
     };
-    eframe::run_native(
-        "fxmap",
-        options,
-        Box::new(move |cc| {
-            if let Some(theme) = theme {
-                cc.egui_ctx.set_theme(theme);
-            }
-            Ok(Box::new(App::new(cc, source, test)))
-        }),
-    )
+    eframe::run_native("files-explorer", options, Box::new(move |cc| Ok(Box::new(App::new(cc, arguments)))))
 }

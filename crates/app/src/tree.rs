@@ -17,6 +17,8 @@ pub struct Tree {
     selected: Option<u32>,
     scroll_to: Option<usize>,
     offset: f32,
+    /// Scroll to `offset` once.
+    restore: bool,
 }
 
 struct Row {
@@ -27,7 +29,8 @@ struct Row {
 impl Tree {
     pub fn new(disk: &Disk) -> Self {
         let expanded = HashSet::from([disk.tree.root]);
-        let mut tree = Self { expanded, rows: Vec::new(), selected: None, scroll_to: None, offset: 0.0 };
+        let mut tree =
+            Self { expanded, rows: Vec::new(), selected: None, scroll_to: None, offset: 0.0, restore: false };
         tree.list(disk);
         tree
     }
@@ -54,6 +57,25 @@ impl Tree {
         if self.expanded.len() != before {
             self.list(disk);
         }
+    }
+
+    /// The open folders, in no particular order.
+    pub fn expanded(&self) -> impl Iterator<Item = u32> {
+        self.expanded.iter().copied()
+    }
+
+    /// Takes the place of `old`, which showed another scan of the same drive.
+    pub fn continue_from(
+        &mut self,
+        old: &Self,
+        disk: &Disk,
+        open: impl Iterator<Item = u32>,
+        selected: Option<u32>,
+    ) {
+        self.expand(disk, open.collect::<Vec<_>>());
+        self.selected = selected;
+        self.offset = old.offset;
+        self.restore = true;
     }
 
     pub fn row_count(&self) -> usize {
@@ -116,7 +138,9 @@ impl Tree {
         let columns = Columns::new(width - 12.0);
         self.header(ui, &columns, palette);
         let mut list = egui::ScrollArea::vertical().auto_shrink(false);
-        if let Some(offset) = scroll {
+        if std::mem::take(&mut self.restore) {
+            list = list.vertical_scroll_offset(self.offset);
+        } else if let Some(offset) = scroll {
             list = list.vertical_scroll_offset(offset);
         } else if let Some(row) = self.scroll_to.take() {
             // Only when it is not already in view.

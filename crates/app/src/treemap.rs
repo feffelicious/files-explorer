@@ -20,7 +20,6 @@ pub struct Treemap {
     current: Option<Scene>,
     zoom: Option<Zoom>,
     contents: Contents,
-    meshes: u64,
     wheel: f32,
     /// How long the last layout took.
     pub layout_time: Duration,
@@ -140,11 +139,11 @@ impl Treemap {
             return;
         }
         let palette = theme::palette(look.dark);
-        self.meshes += 1;
+
         if let Some(scene) = self.current.as_mut().filter(|s| same(s)) {
             // Only the colours change.
             scene.look = look;
-            scene.mesh = mesh(self.meshes, disk, &scene.layout, scale, look, palette);
+            scene.mesh = mesh(disk, &scene.layout, scale, look, palette);
             scene.labels = labels(disk, &scene.layout, scale, look, palette);
             return;
         }
@@ -152,7 +151,7 @@ impl Treemap {
         let layout = Layout::new(disk, &mut self.contents, location, size.0, size.1, &Metrics::new(scale));
         self.layout_time = start.elapsed();
         self.blocks = layout.blocks.len();
-        let mesh = mesh(self.meshes, disk, &layout, scale, look, palette);
+        let mesh = mesh(disk, &layout, scale, look, palette);
         let labels = labels(disk, &layout, scale, look, palette);
         let old = self.current.replace(Scene { layout, scale, look, mesh, labels });
         let new = self.current.as_ref().expect("just set");
@@ -308,7 +307,7 @@ fn fill(disk: &Disk, b: &Block, look: Look, palette: &Palette) -> Color32 {
     if look.highlight.is_some_and(|h| h != category) { mix(palette.window, color, 0.14) } else { color }
 }
 
-fn mesh(id: u64, disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palette) -> Arc<Mesh> {
+fn mesh(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palette) -> Arc<Mesh> {
     let instances = layout.blocks.iter().map(|b| {
         let side = b.rect.w.min(b.rect.h) / scale;
         let radius = if side < 10.0 { 0.0 } else { (side / 14.0).clamp(1.5, 4.0) * scale };
@@ -319,7 +318,7 @@ fn mesh(id: u64, disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: 
             style: [radius, f32::from(u8::from(stripes))],
         }
     });
-    Arc::new(Mesh { id, instances: instances.collect() })
+    Arc::new(Mesh::new(instances.collect()))
 }
 
 fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palette) -> Vec<Label> {
@@ -481,7 +480,7 @@ pub fn text_at(painter: &egui::Painter, pos: Pos2, align: Align2, galley: Arc<eg
 mod tests {
     use super::*;
 
-    /// `cargo test --release -p fxmap -- --ignored --nocapture resizing`
+    /// `cargo test --release -p files-explorer -- --ignored --nocapture resizing`
     #[test]
     #[ignore = "prints how long a frame takes while resizing with three million files"]
     fn resizing() {

@@ -1,0 +1,80 @@
+//! `--test-scan C:` checks the helper without opening a window. For CI, where
+//! nobody has to be asked for administrator rights.
+
+use fx_index::Tree;
+use fx_ipc::{Done, Session};
+use fx_volume::{Piece, Sink, Source, in_order};
+use std::fmt::Write as _;
+use std::io;
+use std::ops::ControlFlow;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const RESULT: &str = "files-explorer-scan.txt";
+
+struct Outcome {
+    took: Duration,
+    done: Done,
+    tree: Tree,
+}
+
+fn time(scan: impl FnOnce(Sink<'_>) -> io::Result<Done>) -> io::Result<Outcome> {
+    let pieces = Mutex::new(Vec::<Piece>::new());
+    let start = Instant::now();
+    let done = scan(&|piece| {
+        pieces.lock().unwrap().push(piece);
+        ControlFlow::Continue(())
+    })?;
+    let took = start.elapsed();
+    Ok(Outcome { took, done, tree: Tree::build(in_order(pieces.into_inner().unwrap())) })
+}
+
+/// Gives a report, and whether all went well.
+pub fn scan(drive: char) -> (String, bool) {
+    let mut out = String::new();
+    let result = compare(drive, &mut out);
+    if let Err(e) = &result {
+        let _ = writeln!(out, "Failed: {e}");
+    }
+    (out, result.is_ok())
+}
+
+fn compare(drive: char, out: &mut String) -> io::Result<()> {
+    let start = Instant::now();
+    let session = fx_ipc::start_helper(0)?;
+    let _ = writeln!(out, "Helper ready after {} ms", start.elapsed().as_millis());
+    stop(&session, drive, out)?;
+    // The first run finds nothing in memory, so take turns.
+    let source = Source::new(&format!("{drive}:"));
+    let mut last = Vec::new();
+    for _ in 0..2 {
+        last.clear();
+        let direct: &dyn Fn(Sink<'_>) -> io::Result<Done> = &|sink| fx_ipc::scan_volume(&source, sink);
+        let helper: &dyn Fn(Sink<'_>) -> io::Result<Done> = &|sink| session.scan(drive, sink);
+        for (name, way) in [("Direct", direct), ("Helper", helper)] {
+            let o = time(way)?;
+            let t = &o.tree.totals;
+            let (ms, folders, bytes) = (o.took.as_millis(), t.folders, t.allocated);
+            let _ = writeln!(out, "{name}: {ms} ms, {} files, {folders} folders, {bytes} bytes", t.files);
+            last.push(o);
+        }
+    }
+    // Other programs go on writing in between.
+    let [a, b] = [&last[0], &last[1]].map(|o| (o.tree.totals.files + o.tree.totals.folders) as f64);
+    if (a - b).abs() / a.max(1.0) > 0.001 || last[0].done.capacity != last[1].done.capacity {
+        return Err(io::Error::other("the results differ"));
+    }
+    Ok(())
+}
+
+fn stop(session: &Session, drive: char, out: &mut String) -> io::Result<()> {
+    let start = Instant::now();
+    match session.scan(drive, &|_| ControlFlow::Break(())) {
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+            let _ = writeln!(out, "Stopped after {} ms", start.elapsed().as_millis());
+            Ok(())
+        }
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other("stopping did not work")),
+    }
+}

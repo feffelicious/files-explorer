@@ -356,7 +356,7 @@ mod tests {
         assert!(layout.at(-1.0, 5.0).is_none());
     }
 
-    /// `cargo test --release -p fxmap -- --ignored --nocapture timing`
+    /// `cargo test --release -p files-explorer -- --ignored --nocapture timing`
     #[test]
     #[ignore = "prints how long the steps take with three million files"]
     fn timing() {

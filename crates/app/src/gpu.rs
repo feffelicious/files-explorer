@@ -3,6 +3,7 @@
 use eframe::egui;
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor, wgpu};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use wgpu::util::DeviceExt as _;
 
 #[repr(C)]
@@ -16,8 +17,15 @@ pub struct Instance {
 
 /// Blocks ready to draw. The id tells whether they are already on the GPU.
 pub struct Mesh {
-    pub id: u64,
+    id: u64,
     pub instances: Vec<Instance>,
+}
+
+impl Mesh {
+    pub fn new(instances: Vec<Instance>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), instances }
+    }
 }
 
 /// How a mesh is placed: `position * scale + offset`, in screen pixels.

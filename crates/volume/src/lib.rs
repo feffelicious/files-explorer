@@ -6,6 +6,7 @@
 //!
 //! Volumes are only ever opened for reading.
 
+pub mod drives;
 pub mod layout;
 pub mod mft;
 pub mod source;

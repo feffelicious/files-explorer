@@ -45,8 +45,8 @@ jobs:
           path: target/release/fxbench.exe
       - uses: actions/upload-artifact@v6
         with:
-          name: fxmap-windows-x64
-          path: target/release/fxmap.exe
+          name: files-explorer-windows-x64
+          path: target/release/files-explorer.exe
       # Runners have administrator rights, so this covers live volumes and the
       # Windows file layout call. The timings say little: the disk is virtual and shared.
       - name: Benchmark the runner's own drive
@@ -58,13 +58,27 @@ jobs:
           Write-Output $out
           Write-Output ("::notice title=fxbench C:::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
           exit $code
-      # No graphics card here, so Windows draws in software. This shows that the
-      # window opens and works, not how smooth it is.
-      - name: Open the prototype
+      # Here the helper starts without a question.
+      - name: Scan through the helper
         shell: pwsh
         run: |
-          $app = Start-Process target/release/fxmap.exe --test -PassThru
-          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'fxmap did not finish its test' }
-          $out = Get-Content -Raw fxmap-test.txt
+          $app = Start-Process target/release/files-explorer.exe --test-scan,C: -PassThru
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'the scan did not finish' }
+          $out = Get-Content -Raw files-explorer-scan.txt
           Write-Output $out
-          Write-Output ("::notice title=fxmap::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          Write-Output ("::notice title=helper::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          if ($app.ExitCode -ne 0) { throw 'the scan failed' }
+      # No graphics card here, so Windows draws in software. This shows that the
+      # window opens and works, not how smooth it is.
+      - name: Open the app
+        shell: pwsh
+        run: |
+          $app = Start-Process target/release/files-explorer.exe --test -PassThru
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'the app did not finish its test' }
+          $out = Get-Content -Raw files-explorer-test.txt
+          Write-Output $out
+          Write-Output ("::notice title=app::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+      # In the log, to look at from anywhere: paste it after "data:image/jpeg;base64,".
+      - name: Take pictures
+        shell: pwsh
+        run: tests/pictures.ps1 target/release/files-explorer.exe

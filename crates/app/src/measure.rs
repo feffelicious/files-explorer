@@ -119,7 +119,7 @@ impl Report {
 
     pub fn text(&self) -> String {
         let mut out = format!(
-            "fxmap {} smoothness test, milliseconds between frames\n{}\n",
+            "Files Explorer {} smoothness test, milliseconds between frames\n{}\n",
             env!("CARGO_PKG_VERSION"),
             self.setting
         );

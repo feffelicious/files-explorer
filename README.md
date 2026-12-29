@@ -2,14 +2,26 @@
 
 A fast disk space overview for Windows. Working name, early days: see the [spec](docs/SPEC.md).
 
-Milestone M0 is in progress. Two things exist so far:
+It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree and as a summary. Search, file actions and live updates are not in it yet.
 
-- `fxbench`, a command-line tool that measures how fast an NTFS drive can be scanned.
-- `fxmap`, a prototype window with the treemap, folder tree and summary, to judge how it looks and feels.
+## Using it
+
+Get `files-explorer.exe` from the newest [CI run](https://github.com/feffelicious/files-explorer/actions/workflows/ci.yml) (artifact `files-explorer-windows-x64`, requires being signed in to GitHub), or build it with [Rust](https://rustup.rs): `cargo build --release`. The program is not signed, so Windows may warn about it.
+
+Choose a drive, choose a folder, or drop a folder on the window.
+
+- **For NTFS drives, Windows asks for administrator rights**, once each time you start the program. With them the whole drive is read in seconds. If you say no, it is read folder by folder: slower, and without protected folders.
+- Only a small helper gets those rights. It can do nothing but read which files there are, and it ends with the program. Nothing on the drive is changed.
+- Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
+- Click a file type or age on the right to pick it out in the treemap.
+- Arrow keys and Enter work in the folder tree. F5 scans again and keeps your place.
+- **More** has light and dark colours, and a smoothness test that moves things around for 16 seconds and times every frame.
+
+`files-explorer.exe --made-up` shows drives that do not exist, for trying it out.
 
 ## Running the benchmark
 
-Get `fxbench.exe` from the newest [CI run](https://github.com/feffelicious/files-explorer/actions/workflows/ci.yml) (artifact `fxbench-windows-x64`, requires being signed in to GitHub), or build it with [Rust](https://rustup.rs): `cargo build --release`.
+`fxbench` is a command-line tool that measures how fast an NTFS drive can be scanned. Get `fxbench.exe` from the same place (artifact `fxbench-windows-x64`).
 
 Close programs that use the disk heavily, then open Terminal **as administrator** and run:
 
@@ -27,7 +39,6 @@ To compare scans without administrator rights, which list every folder instead, 
 
 - The drive is opened for reading only. The only files written are the report and WizTree's empty export, which is deleted afterwards.
 - The report contains timings, counts, and the names of the Windows version, processor and disk model. It contains no file names.
-- The program is not signed, so Windows may warn about it.
 
 ### Reading the report
 
@@ -38,19 +49,8 @@ To compare scans without administrator rights, which list every folder instead, 
 | Windows call | The same result through `FSCTL_QUERY_FILE_LAYOUT`, where Windows does the parsing. It can beat the disk floor when Windows already has the MFT in memory |
 | first | The first run of each method, before repeated runs have warmed up any caches |
 | Whole programs | Launch to exit for our scan and for WizTree, measured the same way |
+| Passing the results | From the helper with administrator rights to the app, which adds this in part, as it happens while reading |
 | Not accounted for | Space Windows reports as used that the scan did not find |
-
-## Trying the prototype
-
-Get `fxmap.exe` from the same place (artifact `fxmap-windows-x64`) and start it. It opens with a made-up drive of three million files.
-
-- **Scan drive C:** starts it again as administrator and shows your real drive. It only reads.
-- Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
-- Click a file type or age on the right to pick it out in the treemap.
-- Arrow keys and Enter work in the folder tree.
-- **Test smoothness**, top right, moves things around for 16 seconds and times every frame.
-
-Search, file actions and live updates are not in it yet.
 
 ## Tests
 

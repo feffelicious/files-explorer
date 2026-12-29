@@ -63,6 +63,54 @@ pub fn disk(file: &File) -> io::Result<(String, String)> {
     Ok((model.trim().to_owned(), bus))
 }
 
+pub(crate) fn drive_letters() -> Vec<(char, crate::drives::Kind)> {
+    use crate::drives::Kind;
+    // SAFETY: takes no arguments.
+    let present = unsafe { fs::GetLogicalDrives() };
+    let there = (b'A'..=b'Z').filter(|l| present & 1 << (l - b'A') != 0).map(char::from);
+    let kind = |letter| {
+        let root = wide(format!(r"{letter}:\").as_ref());
+        // SAFETY: `root` ends in a zero.
+        Some(match unsafe { fs::GetDriveTypeW(root.as_ptr()) } {
+            2 => Kind::Removable,
+            3 => Kind::Fixed,
+            4 => Kind::Network,
+            5 => Kind::Optical,
+            6 => Kind::Memory,
+            _ => return None,
+        })
+    };
+    there.filter_map(|letter| Some((letter, kind(letter)?))).collect()
+}
+
+pub(crate) fn describe_volume(letter: char) -> io::Result<crate::drives::Volume> {
+    use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+    // Or Windows would ask the user to insert a disk.
+    // SAFETY: the old mode is not wanted, so its pointer may be null.
+    unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, std::ptr::null_mut()) };
+    let root = wide(format!(r"{letter}:\").as_ref());
+    let (mut label, mut file_system) = ([0u16; 64], [0u16; 64]);
+    let null = std::ptr::null_mut::<u32>();
+    // SAFETY: `root` ends in a zero, both buffers are valid for the lengths given, and the rest may be null.
+    check(unsafe {
+        fs::GetVolumeInformationW(
+            root.as_ptr(),
+            label.as_mut_ptr(),
+            label.len() as u32,
+            null,
+            null,
+            null,
+            file_system.as_mut_ptr(),
+            file_system.len() as u32,
+        )
+    })?;
+    let (mut capacity, mut free) = (0u64, 0u64);
+    // SAFETY: `root` ends in a zero, and both numbers are valid for writing. What this user may use is not wanted.
+    check(unsafe { fs::GetDiskFreeSpaceExW(root.as_ptr(), std::ptr::null_mut(), &mut capacity, &mut free) })?;
+    let text = |t: &[u16]| String::from_utf16_lossy(t.split(|&c| c == 0).next().unwrap_or(&[]));
+    Ok(crate::drives::Volume { label: text(&label), file_system: text(&file_system), capacity, free })
+}
+
 /// Starts this program again with administrator rights. Windows asks the user first.
 pub fn run_as_admin(arguments: &str) -> io::Result<()> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;

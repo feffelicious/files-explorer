@@ -51,10 +51,12 @@ impl Summary {
         let here = disk.bytes(self.location);
         let whole_drive = self.location == disk.tree.root;
         let width = ui.available_width();
-        let name = if whole_drive {
-            format!("Drive {}", disk.name(self.location))
-        } else {
-            disk.name(self.location)
+        let name = disk.name(self.location);
+        // A folder that was scanned on its own is known by its full path, which is too long here.
+        let name = match name.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next() {
+            Some(last) if last.ends_with(':') && whole_drive => format!("Drive {last}"),
+            Some(last) if whole_drive => last.to_owned(),
+            _ => name,
         };
         let g = clipped(ui.painter(), &name, theme::strong(20.0), palette.text, width);
         ui.label(g);

@@ -23,6 +23,9 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND, SECURITY_IDENTIFICATION,
 };
+use windows_sys::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
@@ -266,8 +269,18 @@ fn run_as_admin(window: isize, arguments: &str) -> io::Result<OwnedHandle> {
         nShow: SW_HIDE,
         ..Default::default()
     };
+    // Windows may use COM to do it, and wants to have it ready on this thread.
+    // SAFETY: the first argument has to be null. Undone below.
+    let com = unsafe {
+        CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32)
+    };
     // SAFETY: the structure is complete, and its strings end in a zero and outlive the call.
-    check(unsafe { ShellExecuteExW(&mut info) })?;
+    let started = check(unsafe { ShellExecuteExW(&mut info) });
+    if com >= 0 {
+        // SAFETY: goes with the successful call above, on the same thread.
+        unsafe { CoUninitialize() };
+    }
+    started?;
     if info.hProcess.is_null() {
         return Err(io::Error::other("Windows did not start the helper"));
     }
