@@ -312,7 +312,7 @@ M1 is under way. Working: MFT scan, directory walk, index, and all size rules of
 
 M2 is built, and waits for measurements on the reference machine. Working: start page, helper, scans in the background with partial results for walks, treemap, tree with sortable columns, largest files, file types, search and filters. On the 4-core cloud machine P9 is met (at most 31 ms for 1 million files), and the window has its first content after about 90 ms (P11). Both are now part of the smoothness test, to be confirmed on the reference machine together with P8. With 3 million files the app uses 398 MB, and 452 MB during a search that matches nearly all of them, where P10 allows 455.
 
-On GitHub's Windows machines the first scan waits about 1.4 s longer than later ones. The time goes into the first reads of the MFT, not into opening the drive or starting the helper, and a second program does not have to wait again. Windows may be writing out its own changes to the MFT first, but that is not confirmed. To be checked on the reference machine.
+On GitHub's Windows machines a scan can wait before its first data arrives. Finding the MFT, which takes a few small reads, took 1.4 and 4.6 s at first and 0.06 and 1.8 s right after. Opening the drive takes no time, and the pauses in our own code add up to at most 17 ms per record. In the slowest run a single sector already took 145 ms, so the likely cause is a disk still busy writing the build that has just finished. Not proven, and to be checked on the reference machine.
 
 ## 9. Risks
 
