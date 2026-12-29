@@ -64,6 +64,10 @@ pub struct Batch {
     pub parts: Vec<Part>,
     /// File names as WTF-8: UTF-8 that also allows the unpaired surrogates NTFS permits.
     pub names: Vec<u8>,
+    /// Records caught mid-write, to be read again.
+    pub torn: Vec<u32>,
+    /// Folders whose contents could not be read.
+    pub unreadable: Vec<u32>,
     pub stats: Stats,
 }
 
@@ -74,7 +78,7 @@ impl Batch {
             links: Vec::with_capacity(records),
             parts: Vec::new(),
             names: Vec::with_capacity(records * 24),
-            stats: Stats::default(),
+            ..Self::default()
         }
     }
 
@@ -91,6 +95,18 @@ impl Batch {
         };
         self.links.push(Link { record, parent, parent_sequence, name_len, name_offset });
         true
+    }
+}
+
+impl Batch {
+    /// Adds the files of another, small batch. Its statistics are not added.
+    pub fn append(&mut self, o: &Batch) {
+        let base = self.names.len() as u32;
+        assert!(self.names.len() + o.names.len() <= u32::MAX as usize, "batch is full");
+        self.files.extend_from_slice(&o.files);
+        self.links.extend(o.links.iter().map(|l| Link { name_offset: base + l.name_offset, ..*l }));
+        self.parts.extend_from_slice(&o.parts);
+        self.names.extend_from_slice(&o.names);
     }
 }
 
@@ -140,6 +156,19 @@ mod tests {
         for s in ["readme.txt", "Räksmörgås", "日本語", "🎬 film.mkv", "", "aé漢🎬z"] {
             assert_eq!(convert(&s.encode_utf16().collect::<Vec<_>>()), s.as_bytes());
         }
+    }
+
+    #[test]
+    fn appending_moves_names_along() {
+        let file = |record| FileEntry { record, ..Default::default() };
+        let mut a = Batch { files: vec![file(1)], ..Default::default() };
+        a.push_link(1, 5, 1, b"a\0b\0");
+        let mut b = Batch { files: vec![file(2)], ..Default::default() };
+        b.push_link(2, 5, 1, b"c\0");
+        a.append(&b);
+        assert_eq!(a.files.iter().map(|f| f.record).collect::<Vec<_>>(), [1, 2]);
+        let l = a.links[1];
+        assert_eq!((l.record, &a.names[l.name_offset as usize..]), (2, &b"c"[..]));
     }
 
     #[test]

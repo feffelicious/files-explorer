@@ -1,7 +1,10 @@
 use crate::batch::{Batch, FileEntry, Part};
 use crate::bytes::{u16_at, u32_at, u64_at};
 use crate::runs::Runs;
-use crate::{ATTR_DATA, ATTR_FILE_NAME, ATTR_STANDARD_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, Geometry};
+use crate::{
+    ATTR_DATA, ATTR_FILE_NAME, ATTR_REPARSE_POINT, ATTR_STANDARD_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, Geometry,
+};
 
 /// Fixups protect every 512 bytes, whatever the sector size.
 pub const STRIDE: usize = 512;
@@ -9,6 +12,12 @@ pub const STRIDE: usize = 512;
 const FLAG_IN_USE: u16 = 1;
 const FLAG_DIRECTORY: u16 = 2;
 const NAMESPACE_DOS: u8 = 2;
+
+/// Whether a reparse tag marks a file or folder managed by a cloud service
+/// such as OneDrive. There are 16 of these tags, for the services' own use.
+pub fn is_cloud_tag(tag: u32) -> bool {
+    tag & 0xFFFF_0FFF == 0x9000_001A
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixupError {
@@ -136,6 +145,7 @@ pub fn parse_record(rec: &mut [u8], record: u32, geo: &Geometry, out: &mut Batch
         Ok(()) => {}
         Err(FixupError::Torn) => {
             out.stats.torn += 1;
+            out.torn.push(record);
             return;
         }
         Err(FixupError::Malformed) => {
@@ -157,6 +167,7 @@ pub fn parse_record(rec: &mut [u8], record: u32, geo: &Geometry, out: &mut Batch
     let mut allocated = 0u64;
     let mut attributes = 0;
     let mut modified = 0;
+    let mut cloud = false;
 
     for attr in Attributes::new(rec) {
         let Ok(attr) = attr else {
@@ -171,6 +182,7 @@ pub fn parse_record(rec: &mut [u8], record: u32, geo: &Geometry, out: &mut Batch
                 }
                 ATTR_FILE_NAME => damaged |= !push_file_name(value, owner, out),
                 ATTR_DATA if !attr.named => size = Some(value.len() as u64),
+                ATTR_REPARSE_POINT => cloud = u32_at(value, 0).is_some_and(is_cloud_tag),
                 _ => {}
             },
             AttrBody::NonResident { lowest_vcn, size: stream_size, runs } => {
@@ -194,6 +206,8 @@ pub fn parse_record(rec: &mut [u8], record: u32, geo: &Geometry, out: &mut Batch
         let is_dir = flags & FLAG_DIRECTORY != 0;
         if is_dir {
             attributes |= FILE_ATTRIBUTE_DIRECTORY;
+        } else if cloud && allocated == 0 && size > Some(0) {
+            attributes |= FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
         }
         out.files.push(FileEntry {
             record,
@@ -389,6 +403,25 @@ mod tests {
     }
 
     #[test]
+    fn online_only_files_are_marked() {
+        let empty = non_resident(ATTR_DATA, false, 0, 420_000, &[0x01, 103, 0]);
+        let present = non_resident(ATTR_DATA, false, 0, 420_000, &[0x11, 103, 10, 0]);
+        let online = |tag: u32, data: &[u8]| {
+            let attributes = [
+                file_name(PARENT, 1, "x"),
+                data.to_vec(),
+                resident(ATTR_REPARSE_POINT, 0, &tag.to_le_bytes()),
+            ];
+            let b = parse(record(1, 1, 0, &attributes), 100);
+            b.files[0].attributes & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0
+        };
+        // OneDrive uses several of the cloud tags. The last one marks files compressed with "compact".
+        assert!(online(0x9000_001A, &empty) && online(0x9000_701A, &empty));
+        assert!(!online(0x9000_601A, &present), "the contents are on this disk as well");
+        assert!(!online(0x8000_0017, &empty));
+    }
+
+    #[test]
     fn hard_links_and_directories() {
         let b = parse(record(3, 1, 0, &[file_name(PARENT, 1, "a"), file_name(PARENT + 1, 0, "b")]), 100);
         assert!(b.files[0].is_dir);
@@ -423,7 +456,8 @@ mod tests {
         assert_eq!(parse(record(0, 1, 0, &[]), 1).stats.free, 1);
         let mut torn = ok.clone();
         torn[1022] ^= 1;
-        assert_eq!(parse(torn, 1).stats.torn, 1);
+        let b = parse(torn, 1);
+        assert_eq!((b.stats.torn, &b.torn[..]), (1, &[1][..]));
         // A run past the end of the volume must not be believed.
         let b =
             parse(record(1, 1, 0, &[non_resident(ATTR_DATA, false, 0, 1, &[0x14, 0, 0, 0, 0x7F, 1, 0])]), 1);

@@ -222,3 +222,36 @@ pub fn image(path: &Path, files: u32) -> Result<()> {
     out.flush()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fx_volume::Source;
+    use fx_volume::mft::{Mft, Options};
+
+    #[test]
+    fn records_caught_mid_write_are_noticed_and_can_be_read_later() {
+        let path = std::env::temp_dir().join(format!("fxbench-torn-{}.img", std::process::id()));
+        image(&path, 500).unwrap();
+        let options = Options { readers: 2, parsers: 2, chunk: 1 << 20, skip_unused: true };
+        let mft = Mft::open(&Source::new(path.to_str().unwrap())).unwrap();
+        let whole = mft.scan(options).unwrap();
+        assert!(whole.batches.iter().all(|b| b.torn.is_empty()));
+
+        let check = MFT_LCN * CLUSTER + 100 * RECORD as u64 + 510;
+        let write = |bytes: &[u8]| {
+            let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.seek(SeekFrom::Start(check)).unwrap();
+            f.write_all(bytes).unwrap();
+        };
+        write(&[2, 0]);
+        let scan = mft.scan(options).unwrap();
+        let count = |s: &fx_volume::mft::Scan| s.batches.iter().map(|b| b.files.len()).sum::<usize>();
+        assert_eq!(scan.batches.iter().map(|b| b.stats.torn).sum::<u64>(), 1);
+        assert_eq!((count(&scan), scan.reread), (count(&whole) - 1, 0));
+        assert!(mft.fetch(100).unwrap().is_none());
+        write(&[1, 0]);
+        assert_eq!(mft.fetch(100).unwrap().unwrap().files[0].record, 100);
+        std::fs::remove_file(&path).unwrap();
+    }
+}

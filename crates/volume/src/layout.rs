@@ -1,11 +1,15 @@
 //! Whole-volume scan through `FSCTL_QUERY_FILE_LAYOUT`, a documented call that
 //! returns names and stream sizes for every file.
 
-use fx_ntfs::{ATTR_DATA, Batch, FILE_ATTRIBUTE_DIRECTORY, FileEntry, reference, u32_at, u64_at};
+use fx_ntfs::{
+    ATTR_DATA, Batch, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FileEntry, reference, u32_at, u64_at,
+};
 
 const NAME_PRIMARY: u32 = 1;
 const NAME_DOS: u32 = 2;
 const ATTR_INDEX_ROOT: u32 = 0x90;
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
 
 /// Parses one output buffer into `out`. `None` means it is malformed.
 pub fn parse(buf: &[u8], out: &mut Batch) -> Option<()> {
@@ -40,6 +44,8 @@ fn file(entry: &[u8], out: &mut Batch) -> Option<()> {
     })?;
 
     let (mut size, mut allocated) = (0, 0u64);
+    // Compressed with "compact", which also leaves the main stream empty.
+    let mut compact = false;
     each(entry, u32_at(entry, 28)?, 4, |stream| {
         const RESIDENT_OR_EMPTY: u32 = 0x4 | 0x8;
         let kind = u32_at(stream, 36)?;
@@ -52,6 +58,7 @@ fn file(entry: &[u8], out: &mut Batch) -> Option<()> {
         if kind == ATTR_DATA && (id.is_empty() || id.starts_with(b":\0:\0")) {
             size = u64_at(stream, 24)?;
         }
+        compact |= kind == ATTR_DATA && id.windows(12).any(|w| w == b"W\0o\0f\0C\0o\0m\0");
         if kind == ATTR_INDEX_ROOT && id.windows(8).any(|w| w == b"$\0I\x003\x000\0") {
             attributes |= FILE_ATTRIBUTE_DIRECTORY;
         }
@@ -61,6 +68,11 @@ fn file(entry: &[u8], out: &mut Batch) -> Option<()> {
     let info = u32_at(entry, 32)? as usize;
     let modified = if info == 0 { 0 } else { u64_at(entry, info.checked_add(16)?)? };
     let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    // Windows does not say here which service a reparse point belongs to.
+    let elsewhere = attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE) != 0;
+    if !is_dir && elsewhere && allocated == 0 && size > 0 && !compact {
+        attributes |= FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    }
     out.files.push(FileEntry { record, sequence, is_dir, attributes, modified, size, allocated });
     Some(())
 }
@@ -177,6 +189,7 @@ mod live {
         Ok(Scan {
             batches: done.into_iter().map(|(_, b)| b).collect(),
             bytes_read: 0,
+            reread: 0,
             elapsed: start.elapsed(),
             reading: Duration::from_nanos(asking.into_inner()),
             parsing: Duration::from_nanos(parsing.into_inner()),
@@ -252,6 +265,26 @@ mod tests {
         assert_eq!((f.size, f.allocated, f.modified), (5000, 12288, 3));
         assert_eq!(out.links.len(), 1, "the DOS alias is not a link");
         assert_eq!(out.names, b"long name.txt");
+    }
+
+    #[test]
+    fn online_only_files_are_marked() {
+        let online = |attributes: u32, streams: &[Vec<u8>]| {
+            let mut b = Buf(vec![]);
+            b.u32(1).u32(16).u32(0).u32(0);
+            b.u32(1).u32(0).u32(0).u32(attributes).u64((3 << 48) | 77);
+            b.u32(0).u32(40).u32(0).u32(0);
+            b.0.extend(streams.concat());
+            let mut out = Batch::default();
+            parse(&b.0, &mut out).unwrap();
+            out.files[0].attributes & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0
+        };
+        let empty = |next| stream(next, 0, 0x80, 0, 5000, "::$DATA");
+        assert!(online(0x420, &[empty(0)]));
+        assert!(!online(0x20, &[empty(0)]), "just a sparse file");
+        assert!(!online(0x420, &[stream(0, 0, 0x80, 8192, 5000, "::$DATA")]));
+        let small = stream(0, 4, 0x80, 0, 300, ":WofCompressedData:$DATA");
+        assert!(!online(0x420, &[empty(64), small]), "compressed into the MFT record");
     }
 
     #[test]

@@ -215,8 +215,12 @@ pub fn full(target: &str, source: &Source, mft: &Mft, args: &Args) -> Result<()>
         (gap / used.max(1) as f64 * 100.0).abs()
     );
     println!("  Index: {} bytes per name", volume.index_bytes_per_node);
-    if t.stats.torn + t.stats.damaged > 0 {
-        println!("  {} records caught mid-write, {} damaged", t.stats.torn, t.stats.damaged);
+    let reread: u64 = raw.runs.iter().map(|r| r.reread).sum();
+    if reread + t.stats.torn + t.stats.damaged > 0 {
+        println!(
+            "  Records caught mid-write: {reread} read again in all runs, {} lost in the last. Damaged: {}",
+            t.stats.torn, t.stats.damaged
+        );
     }
     if let Some(c) = &raw_vs_layout {
         println!(

@@ -137,7 +137,8 @@ impl Disk {
     }
 
     pub fn path(&self, node: u32) -> String {
-        self.ancestors(node).iter().map(|&n| self.name(n)).collect::<Vec<_>>().join("\\")
+        let shown = self.ancestors(node).into_iter().filter(|&n| n == node || !self.tree.is_group(n));
+        shown.map(|n| self.name(n)).collect::<Vec<_>>().join("\\")
     }
 }
 

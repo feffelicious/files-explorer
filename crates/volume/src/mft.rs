@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 /// Metadata streams larger than this are taken as damage.
 const MAX_STREAM: u64 = 1 << 30;
 
+/// Microseconds to wait before each attempt at reading a record that may be in
+/// the middle of being written. The disk needs far less than all of them together.
+const ATTEMPTS: [u64; 7] = [0, 50, 100, 500, 1000, 5000, 10_000];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Extent {
     vcn: u64,
@@ -46,6 +50,8 @@ pub struct Options {
 pub struct Scan {
     pub batches: Vec<Batch>,
     pub bytes_read: u64,
+    /// Records caught mid-write that a second look got right.
+    pub reread: u64,
     pub elapsed: Duration,
     /// Summed over all reader threads.
     pub reading: Duration,
@@ -79,8 +85,7 @@ impl Mft {
             bitmap: Vec::new(),
         };
         let offset = geometry.mft_lcn * u64::from(geometry.cluster_size);
-        let mut base = mft.reader.read_range(offset, geometry.record_size as usize)?;
-        mft.fix(&mut base)?;
+        let base = mft.fixed(|| mft.reader.read_range(offset, geometry.record_size as usize))?;
 
         let mut bitmap = (Vec::new(), 0);
         let mut list = None;
@@ -102,8 +107,7 @@ impl Mft {
         // A very fragmented MFT describes itself in further records. Each of
         // them lies in a part of the MFT that is already mapped.
         for record in list.iter().flat_map(|l| list_records(l)) {
-            let mut rec = mft.read_record(record)?;
-            mft.fix(&mut rec)?;
+            let rec = mft.fixed(|| mft.read_record(record))?;
             mft.collect(&rec, &mut bitmap.0)?;
         }
         if mft.size == 0 || mft.extents.is_empty() {
@@ -113,11 +117,19 @@ impl Mft {
         Ok(mft)
     }
 
-    fn fix(&self, rec: &mut [u8]) -> io::Result<()> {
-        if rec.get(..4) != Some(b"FILE") {
-            return Err(damaged("$MFT record signature"));
+    /// Reads one of the file system's own records, with its fixups applied.
+    fn fixed(&self, read: impl Fn() -> io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
+        for wait in ATTEMPTS {
+            std::thread::sleep(Duration::from_micros(wait));
+            let mut rec = read()?;
+            if rec.get(..4) != Some(b"FILE") {
+                return Err(damaged("$MFT record signature"));
+            }
+            if apply_fixups(&mut rec).is_ok() {
+                return Ok(rec);
+            }
         }
-        apply_fixups(rec).map_err(|_| damaged("$MFT record fixups"))
+        Err(damaged("$MFT record fixups"))
     }
 
     /// Adds the extents of $DATA and $BITMAP found in one of $MFT's own records.
@@ -206,8 +218,7 @@ impl Mft {
 
     /// Bytes the volume reports as used, according to `$Bitmap`.
     pub fn used_bytes(&self) -> io::Result<u64> {
-        let mut rec = self.read_record(VOLUME_BITMAP_RECORD)?;
-        self.fix(&mut rec)?;
+        let rec = self.fixed(|| self.read_record(VOLUME_BITMAP_RECORD))?;
         for attr in Attributes::new(&rec) {
             let attr = attr.map_err(|()| damaged("$Bitmap record"))?;
             if let (ATTR_DATA, false, AttrBody::NonResident { size, runs, .. }) =
@@ -275,7 +286,35 @@ impl Mft {
 
     /// Reads and parses every record.
     pub fn scan(&self, options: Options) -> io::Result<Scan> {
-        self.run(options, true)
+        let mut scan = self.run(options, true)?;
+        let start = Instant::now();
+        for batch in &mut scan.batches {
+            for record in std::mem::take(&mut batch.torn) {
+                match self.fetch(record)? {
+                    Some(good) => {
+                        scan.reread += 1;
+                        batch.stats.torn -= 1;
+                        batch.append(&good);
+                    }
+                    None => batch.torn.push(record),
+                }
+            }
+        }
+        scan.elapsed += start.elapsed();
+        Ok(scan)
+    }
+
+    /// Reads and parses one record. Gives nothing if it is being written all the time.
+    pub fn fetch(&self, record: u32) -> io::Result<Option<Batch>> {
+        for wait in ATTEMPTS {
+            std::thread::sleep(Duration::from_micros(wait));
+            let mut out = Batch::default();
+            parse_record(&mut self.read_record(record)?, record, &self.geometry, &mut out);
+            if out.stats.torn == 0 {
+                return Ok(Some(out));
+            }
+        }
+        Ok(None)
     }
 
     fn run(&self, options: Options, parse: bool) -> io::Result<Scan> {
@@ -370,6 +409,7 @@ impl Mft {
         Ok(Scan {
             batches: done.into_iter().map(|(_, b)| b).collect(),
             bytes_read: jobs.iter().map(|j| j.len as u64).sum(),
+            reread: 0,
             elapsed: start.elapsed(),
             reading: Duration::from_nanos(reading.into_inner()),
             parsing: Duration::from_nanos(parsing.into_inner()),

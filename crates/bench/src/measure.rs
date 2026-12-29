@@ -25,6 +25,8 @@ pub struct Run {
     pub read_thread_ms: f64,
     /// Time spent parsing, summed over threads.
     pub parse_thread_ms: f64,
+    /// Records caught mid-write that were right at a second look.
+    pub reread: u64,
 }
 
 impl Run {
@@ -36,6 +38,7 @@ impl Run {
             tree_ms: ms(tree),
             read_thread_ms: ms(scan.reading),
             parse_thread_ms: ms(scan.parsing),
+            reread: scan.reread,
         }
     }
 }
@@ -157,14 +160,18 @@ pub fn list(mft: &Mft) -> io::Result<()> {
             break;
         }
         let i = node as usize;
-        let kind = if tree.is_dir(node) { "d" } else { "f" };
-        write!(out, "{kind}\t{}\t{}\t", tree.size[i], tree.allocated[i])?;
-        out.write_all(if path.is_empty() { b"/" } else { &path })?;
-        out.write_all(b"\n")?;
+        if !tree.is_group(node) {
+            let kind = if tree.is_dir(node) { "d" } else { "f" };
+            write!(out, "{kind}\t{}\t{}\t", tree.size[i], tree.allocated[i])?;
+            out.write_all(if path.is_empty() { b"/" } else { &path })?;
+            out.write_all(b"\n")?;
+        }
         for c in tree.children(node) {
             let mut p = path.clone();
-            p.push(b'/');
-            p.extend_from_slice(tree.name(c));
+            if !tree.is_group(c) {
+                p.push(b'/');
+                p.extend_from_slice(tree.name(c));
+            }
             stack.push((c, p));
         }
     }
