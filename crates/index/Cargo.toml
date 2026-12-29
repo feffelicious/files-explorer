@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 fx-ntfs.workspace = true
+bytemuck.workspace = true
+lz4_flex.workspace = true
 
 [features]
 # A made-up file system for tests and demonstrations.

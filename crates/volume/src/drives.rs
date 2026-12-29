@@ -24,6 +24,8 @@ pub struct Volume {
     pub label: String,
     /// `NTFS`, `ReFS`, `exFAT` and so on.
     pub file_system: String,
+    /// A number it got when it was formatted.
+    pub serial: u32,
     pub capacity: u64,
     pub free: u64,
 }

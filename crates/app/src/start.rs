@@ -1,9 +1,10 @@
 //! What to scan, and the wait for it.
 
-use crate::disk::{Disk, count_text, size_text};
+use crate::disk::{count_text, size_text};
 use crate::follow::State;
 use crate::kinds::{ALL, COUNT, Kind};
 use crate::scan::{Job, Step, Target};
+use crate::stored::{About, Store};
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, text_at};
 use crate::window::Window;
@@ -23,15 +24,19 @@ struct Known {
     kind: DriveKind,
     /// Nothing inside means that there is no disk in it, or that it does not answer.
     volume: Option<Option<Volume>>,
+    /// What was found the last time.
+    about: Option<About>,
 }
+
+type News = (char, Option<Volume>, Option<About>);
 
 pub struct Drives {
     made_up: Option<u32>,
     known: Vec<Known>,
     /// Slow drives must not be asked again and again.
     waiting: HashSet<char>,
-    send: Sender<(char, Option<Volume>)>,
-    receive: Receiver<(char, Option<Volume>)>,
+    send: Sender<News>,
+    receive: Receiver<News>,
     looked: Option<Instant>,
 }
 
@@ -53,10 +58,10 @@ impl Drives {
     }
 
     fn update(&mut self, ctx: &egui::Context) {
-        for (letter, volume) in self.receive.try_iter() {
+        for (letter, volume, about) in self.receive.try_iter() {
             self.waiting.remove(&letter);
             if let Some(known) = self.known.iter_mut().find(|k| k.letter == letter) {
-                known.volume = Some(volume);
+                (known.volume, known.about) = (Some(volume), about);
             }
         }
         ctx.request_repaint_after(LOOK_AGAIN);
@@ -70,7 +75,7 @@ impl Drives {
         for (letter, kind) in letters {
             let new = !self.known.iter().any(|k| k.letter == letter);
             if new {
-                self.known.push(Known { letter, kind, volume: None });
+                self.known.push(Known { letter, kind, volume: None, about: None });
             }
             // A card reader keeps its letter when a card is put in, so ask those every time.
             let changes = matches!(kind, DriveKind::Removable | DriveKind::Optical);
@@ -78,7 +83,9 @@ impl Drives {
                 let (send, ctx, made_up) = (self.send.clone(), ctx.clone(), self.made_up.is_some());
                 std::thread::spawn(move || {
                     let volume = if made_up { made_up::volume(letter) } else { real::volume(letter) };
-                    let _ = send.send((letter, volume));
+                    let store = Store::new().filter(|_| !made_up);
+                    let about = store.zip(volume.as_ref()).and_then(|(store, volume)| store.about(volume));
+                    let _ = send.send((letter, volume, about));
                     ctx.request_repaint();
                 });
             }
@@ -231,8 +238,10 @@ fn drive_row(
     painter.rect_filled(track, 3.0, theme::mix(palette.window, palette.text, 0.14));
     let share = (used as f64 / volume.capacity.max(1) as f64).min(1.0) as f32;
     let filled = track.with_max_x(track.left() + track.width() * share);
-    match window {
-        Some(w) => types(painter, filled, &w.disk, palette),
+    let by_kind =
+        window.map(|w| w.disk.by_kind(w.disk.tree.root)).or(known.about.as_ref().map(|a| a.by_kind));
+    match &by_kind {
+        Some(bytes) => types(painter, filled, bytes, palette),
         None => {
             painter.rect_filled(filled, 3.0, palette.bar);
         }
@@ -242,9 +251,12 @@ fn drive_row(
     } else if let Some(w) = window {
         let when = match w.state() {
             Some(State::Live) => "Up to date".to_owned(),
-            _ => format!("Scanned {}", ago(w.finished.elapsed())),
+            _ => format!("Scanned {}", ago(w.as_of.elapsed().unwrap_or_default())),
         };
-        format!("{when}. {}", mostly(&w.disk.by_kind(w.disk.tree.root)))
+        format!("{when}. {}", mostly(&by_kind.unwrap_or_default()))
+    } else if let Some(about) = &known.about {
+        let when = ago(about.as_of.elapsed().unwrap_or_default());
+        format!("Last looked at {when}. {}", mostly(&about.by_kind))
     } else {
         "Not scanned yet".to_owned()
     };
@@ -266,8 +278,7 @@ fn mostly(bytes: &[u64; COUNT]) -> String {
 }
 
 /// What the drive holds, in the colours of the treemap.
-fn types(painter: &egui::Painter, bar: Rect, disk: &Disk, palette: &Palette) {
-    let bytes = disk.by_kind(disk.tree.root);
+fn types(painter: &egui::Painter, bar: Rect, bytes: &[u64; COUNT], palette: &Palette) {
     let total = bytes.iter().sum::<u64>().max(1) as f64;
     painter.rect_filled(bar, 3.0, palette.kinds[ALL.len() - 1]);
     let mut kinds: Vec<_> = ALL.iter().map(|&k| (bytes[k as usize], palette.kinds[k as usize])).collect();
@@ -294,7 +305,7 @@ fn folder_row(ui: &mut Ui, window: &Window, job: Option<&Job>, palette: &Palette
     let size = size_text(window.disk.bytes(window.disk.tree.root));
     let when = match job {
         Some(job) => reading(job),
-        None => format!("{size}, scanned {}", ago(window.finished.elapsed())),
+        None => format!("{size}, scanned {}", ago(window.as_of.elapsed().unwrap_or_default())),
     };
     let when = painter.layout_no_wrap(when, theme::regular(12.0), palette.quiet);
     text_at(painter, pos2(rect.right(), y), Align2::RIGHT_CENTER, when, palette.quiet);
@@ -441,7 +452,8 @@ mod made_up {
         };
         let gb = |n: u64| n << 30;
         let (label, file_system) = (label.to_owned(), file_system.to_owned());
-        Some(Volume { label, file_system, capacity: gb(capacity), free: gb(free) })
+        let serial = u32::from(letter);
+        Some(Volume { label, file_system, serial, capacity: gb(capacity), free: gb(free) })
     }
 }
 

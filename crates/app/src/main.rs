@@ -16,6 +16,7 @@ mod query;
 mod scan;
 mod search;
 mod start;
+mod stored;
 mod summary;
 mod synthetic;
 mod theme;
@@ -34,7 +35,8 @@ use scan::{Access, Event, Found, How, Job, Target, Why};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+use stored::Store;
 use views::Pane;
 use window::{Action, ColorBy, View, Window, outwards};
 
@@ -59,6 +61,7 @@ struct Arguments {
 struct App {
     access: Arc<Access>,
     drives: start::Drives,
+    store: Option<Store>,
     windows: Vec<Window>,
     /// What is on the screen. Nothing means the start page.
     showing: Option<Target>,
@@ -103,6 +106,7 @@ impl App {
         let mut app = App {
             access: Access::new(window_handle(cc)),
             drives: start::Drives::new(arguments.made_up),
+            store: Store::new(),
             windows: Vec::new(),
             showing: None,
             job: None,
@@ -148,7 +152,7 @@ impl App {
         self.showing = Some(target.clone());
         let known = self.window().is_some() || self.job.as_ref().is_some_and(|j| j.target == target);
         if !known {
-            self.scan(ctx, target);
+            self.scan(ctx, target, false);
         }
     }
 
@@ -159,20 +163,21 @@ impl App {
         }
     }
 
-    /// Stops the scan that is running, if any.
-    fn scan(&mut self, ctx: &egui::Context, target: Target) {
+    /// Stops the scan that is running, if any. What was kept from an earlier
+    /// time will do, unless `again` is set.
+    fn scan(&mut self, ctx: &egui::Context, target: Target, again: bool) {
         self.problem = None;
         let ctx = ctx.clone();
-        self.job = Some(Job::start(target, self.access.clone(), move || ctx.request_repaint()));
+        self.job = Some(Job::start(target, again, self.access.clone(), move || ctx.request_repaint()));
     }
 
-    /// Reads a drive again if more has changed than anybody kept track of.
+    /// Reads a drive again if following it is not enough.
     fn catch_up(&mut self, ctx: &egui::Context) {
         if self.job.is_none()
-            && let Some(w) = self.windows.iter_mut().find_map(|w| w.has_fallen_behind().then_some(w))
+            && let Some(w) = self.windows.iter_mut().find_map(|w| w.has_to_be_read_again().then_some(w))
         {
             let target = w.target.clone();
-            self.scan(ctx, target);
+            self.scan(ctx, target, true);
         }
     }
 
@@ -274,6 +279,7 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::SetTheme(frame));
         }
         ui.checkbox(&mut self.frame_times, "Show frame times");
+        self.keeping(ui);
         if self.window().is_some() && self.measure.is_none() {
             let hint = "Zooms, scrolls and resizes by itself for 16 seconds and times every frame.";
             if ui.button("Test smoothness").on_hover_text(hint).clicked() {
@@ -282,9 +288,30 @@ impl App {
         }
     }
 
+    /// Whether drives are kept for the next time.
+    fn keeping(&mut self, ui: &mut Ui) {
+        let Some(store) = &self.store else { return };
+        let mut on = store.is_on();
+        let hint = |ui: &mut Ui| {
+            ui.set_max_width(320.0);
+            ui.label(
+                "Drives then open at once, and only what has changed is read. What is kept includes the \
+                 names of all files. Only your Windows account can read it. Turning this off deletes it.",
+            );
+            ui.label(format!("Now {}", size_text(store.bytes())));
+        };
+        if ui.checkbox(&mut on, "Remember drives").on_hover_ui(hint).changed() {
+            if let Err(e) = store.turn(on) {
+                self.complaint = Some(format!("This could not be changed: {e}"));
+            }
+            self.windows.iter_mut().for_each(|w| w.kept = None);
+            self.drives.refresh();
+        }
+    }
+
     fn scan_again(&mut self, ctx: &egui::Context) {
         if let Some(target) = self.showing.clone() {
-            self.scan(ctx, target);
+            self.scan(ctx, target, true);
         }
     }
 
@@ -305,9 +332,11 @@ impl App {
                 say(ui, &format!("It could not be read again, so this is the earlier scan. {why}"));
                 wish = buttons(ui, &[("Hide", Wish::Hide), ("Try again", Wish::ScanAgain)]);
             } else if let Some(job) = self.running() {
-                let behind = self.window().is_some_and(|w| w.behind);
-                let why = if behind { " again, as more has changed than Windows kept track of" } else { "" };
-                say(ui, &format!("Reading {}{why}", job.target.name()));
+                let name = job.target.name();
+                match self.window().and_then(|w| w.again) {
+                    Some(why) => say(ui, &format!("Reading {name} again, {why}")),
+                    None => say(ui, &format!("Reading {name}")),
+                }
                 ui.add_space(8.0);
                 if let Some(fraction) = job.status().fraction {
                     start::progress_bar(ui, 200.0, fraction);
@@ -321,6 +350,11 @@ impl App {
                 });
             } else if let Some(w) = self.window() {
                 match &w.how {
+                    _ if w.state() == Some(&State::Declined) => {
+                        let when = start::ago(w.as_of.elapsed().unwrap_or_default());
+                        say(ui, &format!("This is how it was {when}. To see what has changed takes administrator rights."));
+                        wish = buttons(ui, &[("Hide", Wish::Hide), ("Ask again", Wish::AskAgain)]);
+                    }
                     _ if !w.complete => {
                         say(ui, "The scan was stopped, so this is not everything.");
                         wish = buttons(ui, &[("Hide", Wish::Hide)]);
@@ -353,7 +387,8 @@ impl App {
         let Some(w) = self.window() else { return false };
         let failed = self.problem.as_ref().is_some_and(|(t, _)| *t == w.target);
         let limited = !matches!(w.how, How::FolderByFolder(Why::NoOtherWay) | How::WholeDrive | How::MadeUp);
-        failed || self.running().is_some() || ((limited || !w.complete) && !w.notice_hidden)
+        let declined = w.state() == Some(&State::Declined);
+        failed || self.running().is_some() || ((limited || declined || !w.complete) && !w.notice_hidden)
     }
 
     fn grant(&mut self, ctx: &egui::Context, wish: Wish) {
@@ -366,7 +401,11 @@ impl App {
             Wish::ScanAgain => self.scan_again(ctx),
             Wish::AskAgain => {
                 self.access.forget_no();
-                self.scan_again(ctx);
+                // With the rights, there is no need to read everything again.
+                let again = self.window().is_none_or(|w| w.stored.is_none());
+                if let Some(target) = self.showing.clone() {
+                    self.scan(ctx, target, again);
+                }
             }
             Wish::Hide => {
                 self.problem = None;
@@ -405,8 +444,7 @@ impl App {
             if w.how == How::MadeUp {
                 ui.label(text("Made-up drive, for trying out the design".into()));
             } else if w.complete {
-                ui.label(text(format!("Scanned in {:.1} s", w.took.as_secs_f32())))
-                    .on_hover_text(start::ago(w.finished.elapsed()));
+                took(ui, w, &text);
                 accuracy(ui, w, &text);
             }
             if !w.disk.tree.unreadable.is_empty() {
@@ -484,7 +522,7 @@ impl App {
             }
         } else if let Some((_, why)) = self.problem.as_ref().filter(|(t, _)| *t == target) {
             match start::failed(ui, &target, why) {
-                Some(start::After::Again) => self.scan(&ctx, target),
+                Some(start::After::Again) => self.scan(&ctx, target, true),
                 Some(start::After::Back) => self.showing = None,
                 None => {}
             }
@@ -566,7 +604,8 @@ impl App {
 fn live(ui: &mut Ui, state: &State) {
     let palette = theme::palette(ui.visuals().dark_mode);
     let (label, on, hint) = match state {
-        State::CatchingUp => ("Catching up", false, "What changed during the scan is still to come."),
+        State::CatchingUp => ("Catching up", false, "What has changed since then is still to come."),
+        State::Declined => ("Not live", false, "To see what changes takes administrator rights."),
         State::Live => ("Live", true, "What changes on the drive shows up by itself."),
         State::Behind => ("Not live", false, "It has to be read again."),
         State::Ended(why) => ("Not live", false, why.as_str()),
@@ -583,6 +622,25 @@ fn live(ui: &mut Ui, state: &State) {
         ui.label(text);
     });
     row.response.on_hover_text(hint);
+}
+
+fn took(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
+    let ago = |time: SystemTime| start::ago(time.elapsed().unwrap_or_default());
+    let seconds = w.took.as_secs_f32();
+    let Some(stored) = &w.stored else {
+        ui.label(text(format!("Scanned in {seconds:.1} s"))).on_hover_text(ago(w.scanned()));
+        return;
+    };
+    let hint = format!(
+        "Opened in {seconds:.2} s from what was kept the last time. All of the drive was read {}.",
+        ago(stored.scanned)
+    );
+    let label = if w.state() == Some(&State::Live) {
+        "Kept from last time".into()
+    } else {
+        format!("As it was {}", ago(w.as_of))
+    };
+    ui.label(text(label)).on_hover_text(hint);
 }
 
 /// How far to trust the numbers.
@@ -648,7 +706,7 @@ impl eframe::App for App {
             match m.step(work.unwrap_or(0.0), &w.disk, w.view.location, w.tree.row_count()) {
                 Some(d) => drive = d,
                 None => {
-                    let scan = (w.complete && w.how != How::MadeUp).then_some(w.took);
+                    let scan = (w.complete && w.how != How::MadeUp && w.stored.is_none()).then_some(w.took);
                     let setting = setting(&self.gpu, &w.disk, &ctx);
                     let mut report = m.report(w.whole(), setting, self.launch.text(), scan);
                     if !w.slowest.is_zero() {

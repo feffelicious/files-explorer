@@ -1,17 +1,18 @@
 //! Scans in the background, so that the window never waits.
 
 use crate::disk::Disk;
-use crate::follow::Follow;
+use crate::follow::{DECLINED, Follow};
+use crate::stored::{About, Store};
 use fx_index::{NONE, Tree};
-use fx_ipc::Session;
-use fx_volume::journal::{Position, Problem};
+use fx_ipc::{Following, Session};
+use fx_volume::journal::{Changes, Position, Problem};
 use fx_volume::{Piece, drives, in_order, walk};
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// When to first show what has been found so far. Later ones come less often,
@@ -98,6 +99,10 @@ pub struct Found {
     pub complete: bool,
     /// Tells what changes from now on. Only for whole drives.
     pub follow: Option<Follow>,
+    /// Tells the drive apart from others. Only for whole drives.
+    pub serial: Option<u32>,
+    /// If this is not from now, but from an earlier time.
+    pub stored: Option<About>,
 }
 
 pub enum Event {
@@ -258,8 +263,14 @@ pub struct Job {
 }
 
 impl Job {
-    /// Calls `wake` whenever there is something new.
-    pub fn start(target: Target, access: Arc<Access>, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    /// Calls `wake` whenever there is something new. What was kept from an
+    /// earlier time will do, unless `again` is set.
+    pub fn start(
+        target: Target,
+        again: bool,
+        access: Arc<Access>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let progress = Arc::new(Progress::default());
         let (send, events) = channel();
         let work =
@@ -267,7 +278,8 @@ impl Job {
         let what = target.clone();
         std::thread::spawn(move || {
             // Whatever happens, the window must not wait forever.
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.scan(&what, &access)));
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.scan(&what, again, &access)));
             work.tell(match result {
                 Ok(Ok(found)) => Event::Done(Box::new(found)),
                 Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => Event::Stopped,
@@ -336,7 +348,7 @@ impl Work {
         (self.wake)();
     }
 
-    fn scan(&self, target: &Target, access: &Access) -> io::Result<Found> {
+    fn scan(&self, target: &Target, again: bool, access: &Arc<Access>) -> io::Result<Found> {
         match target {
             Target::MadeUp(files) => {
                 self.progress.step(Step::Arranging);
@@ -358,14 +370,17 @@ impl Work {
                 let source = fx_volume::Source::new(&path.to_string_lossy());
                 Ok(self.whole(target.name(), |sink| fx_ipc::scan_volume(&source, sink))?.0)
             }
-            Target::Drive(letter) => self.drive(*letter, access),
+            Target::Drive(letter) => self.drive(*letter, again, access),
         }
     }
 
-    fn drive(&self, letter: char, access: &Access) -> io::Result<Found> {
+    fn drive(&self, letter: char, again: bool, access: &Arc<Access>) -> io::Result<Found> {
         let volume = volume(letter);
         let mut why = Why::NoOtherWay;
-        if volume.as_ref().is_some_and(drives::Volume::is_ntfs) {
+        if let Some(volume) = volume.as_ref().filter(|v| v.is_ntfs()) {
+            if let Some(found) = (!again).then(|| self.reopen(letter, volume, access)).flatten() {
+                return Ok(found);
+            }
             why = match access.helper(&self.progress) {
                 Err(why) => why,
                 Ok(session) => match self.whole(format!("{letter}:"), |sink| session.scan(letter, sink)) {
@@ -374,8 +389,11 @@ impl Work {
                         Why::Failed(e.to_string())
                     }
                     result => {
-                        return result
-                            .map(|(found, position)| self.follow(found, letter, &session, position));
+                        return result.map(|(found, from)| Found {
+                            follow: Some(self.follow(&found.disk, letter, access, from)),
+                            serial: Some(volume.serial),
+                            ..found
+                        });
                     }
                 },
             };
@@ -388,25 +406,45 @@ impl Work {
         self.walk(Path::new(&format!(r"{letter}:\")), format!("{letter}:"), capacity, why)
     }
 
-    /// Has the helper tell what changes on the drive from now on.
-    fn follow(&self, found: Found, letter: char, session: &Arc<Session>, from: Option<Position>) -> Found {
-        let following =
-            from.ok_or_else(|| Problem::NoJournal.into()).and_then(|from| session.follow(letter, from));
-        let follow = match following.map(Arc::new) {
-            Ok(following) => {
-                let next = following.clone();
-                let capacity = move || volume(letter).as_ref().map(capacity);
-                Follow::start(
-                    &found.disk,
-                    move || next.next(),
-                    move || following.stop(),
-                    capacity,
-                    self.wake.clone(),
-                )
+    /// Shows a drive as it was when it was last looked at. What has changed
+    /// since then is still to come.
+    fn reopen(&self, letter: char, volume: &drives::Volume, access: &Arc<Access>) -> Option<Found> {
+        let (tree, about) = Store::new()?.load(volume)?;
+        let mut disk = Disk::new(format!("{letter}:"), tree, fx_volume::now());
+        disk.capacity = Some(capacity(volume));
+        let mut follow = self.follow(&disk, letter, access, Some(about.position));
+        follow.from_store = true;
+        let found = self.found(disk, How::WholeDrive);
+        Some(Found { follow: Some(follow), serial: Some(volume.serial), stored: Some(about), ..found })
+    }
+
+    /// Has the helper tell what changes on the drive from now on. If there is
+    /// no helper yet, the user is asked, and the window does not wait for that.
+    fn follow(&self, disk: &Disk, letter: char, access: &Arc<Access>, from: Option<Position>) -> Follow {
+        let Some(from) = from else { return Follow::failed(disk, &Problem::NoJournal.into()) };
+        let late = Arc::new(Late::default());
+        let (access, progress, for_next) = (access.clone(), self.progress.clone(), late.clone());
+        let next = move || {
+            let changes = for_next.next(|| {
+                let session = access.helper(&progress).map_err(|why| match why {
+                    Why::Failed(e) => io::Error::other(e),
+                    _ => io::Error::from_raw_os_error(DECLINED),
+                })?;
+                session.follow(letter, from)
+            });
+            if let Err(e) = &changes
+                && !for_next.stopped.load(SeqCst)
+                && e.raw_os_error() != Some(DECLINED)
+                && Problem::of(e).is_none()
+            {
+                access.give_up();
             }
-            Err(e) => Follow::failed(&found.disk, &e),
+            changes
         };
-        Found { follow: Some(follow), ..found }
+        let capacity = move || volume(letter).as_ref().map(capacity);
+        let mut follow = Follow::start(disk, next, move || late.stop(), capacity, self.wake.clone());
+        follow.position = Some(from);
+        follow
     }
 
     /// Reads the MFT with `scan`. Also gives where to follow the drive from.
@@ -484,7 +522,39 @@ impl Work {
     }
 
     fn found(&self, disk: Disk, how: How) -> Found {
-        Found { disk, how, took: self.started.elapsed(), complete: true, follow: None }
+        let took = self.started.elapsed();
+        Found { disk, how, took, complete: true, follow: None, serial: None, stored: None }
+    }
+}
+
+/// Follows a drive as soon as that is possible.
+#[derive(Default)]
+struct Late {
+    following: OnceLock<Following>,
+    stopped: AtomicBool,
+}
+
+impl Late {
+    fn next(&self, start: impl FnOnce() -> io::Result<Following>) -> io::Result<Changes> {
+        let following = match self.following.get() {
+            Some(following) => following,
+            None => {
+                let new = start()?;
+                self.following.get_or_init(|| new)
+            }
+        };
+        // Either this sees that it was stopped, or `stop` sees what there is to stop.
+        if self.stopped.load(SeqCst) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        following.next()
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, SeqCst);
+        if let Some(following) = self.following.get() {
+            following.stop();
+        }
     }
 }
 
@@ -564,7 +634,7 @@ mod tests {
         assert_eq!(target, Target::from_path(&sample.0.join("a/1.txt")).map(|_| target.clone()).unwrap());
         assert_eq!(Target::from_path(&sample.0.join("a/1.txt")).unwrap(), Target::Folder(sample.0.join("a")));
         assert!(Target::from_path(&sample.0.join("missing")).is_err());
-        let job = Job::start(target, Access::new(0), || {});
+        let job = Job::start(target, true, Access::new(0), || {});
         let Some(Event::Done(found)) = events(&job).pop() else { panic!("no result") };
         assert!(found.complete && found.how == How::FolderByFolder(Why::NoOtherWay));
         assert_eq!(found.disk.tree.totals.files, 30);
@@ -575,7 +645,7 @@ mod tests {
 
     #[test]
     fn a_missing_folder_is_explained() {
-        let job = Job::start(Target::Folder("/no/such/folder".into()), Access::new(0), || {});
+        let job = Job::start(Target::Folder("/no/such/folder".into()), true, Access::new(0), || {});
         let Some(Event::Failed(why)) = events(&job).pop() else { panic!("no error") };
         assert!(why.contains("cannot be found"), "{why}");
     }
@@ -587,7 +657,7 @@ mod tests {
         progress.stop.store(true, Relaxed);
         let (events, _receive) = channel();
         let work = Work { progress, events, wake: Arc::new(|| {}), started: Instant::now() };
-        match work.scan(&Target::Folder(sample.0.clone()), &Access::new(0)) {
+        match work.scan(&Target::Folder(sample.0.clone()), true, &Access::new(0)) {
             Ok(found) => assert!(!found.complete),
             Err(e) => assert_eq!(e.kind(), io::ErrorKind::Interrupted),
         }

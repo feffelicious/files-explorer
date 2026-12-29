@@ -2,11 +2,14 @@
 
 use crate::disk::Disk;
 use fx_index::Live;
-use fx_volume::journal::{Changes, Problem};
+use fx_volume::journal::{Changes, Position, Problem};
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
+
+/// What `next` fails with if the user does not give administrator rights. Windows has the same.
+pub const DECLINED: i32 = 1223;
 
 /// How often to ask how full the drive is.
 const CAPACITY: Duration = Duration::from_secs(1);
@@ -21,8 +24,10 @@ pub struct Fresh {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// What happened during the scan is still to come.
+    /// What happened since the drive was read is still to come.
     CatchingUp,
+    /// It takes administrator rights, and the user does not give them.
+    Declined,
     Live,
     /// So much has changed that it takes a new scan.
     Behind,
@@ -33,6 +38,11 @@ pub enum State {
 pub struct Follow {
     pub live: Live,
     pub state: State,
+    /// Everything up to here is applied.
+    pub position: Option<Position>,
+    /// It goes on from what was kept from an earlier time. If that does not
+    /// work for any reason, the drive has to be read again.
+    pub from_store: bool,
     news: Receiver<io::Result<Fresh>>,
     /// Already taken, but nobody could use it yet.
     waiting: Option<Fresh>,
@@ -70,6 +80,8 @@ impl Follow {
         Self {
             live: Live::new(&disk.tree),
             state: State::CatchingUp,
+            position: None,
+            from_store: false,
             news,
             waiting: None,
             stop: Box::new(stop),
@@ -81,6 +93,8 @@ impl Follow {
         let mut follow = Self {
             live: Live::new(&disk.tree),
             state: State::CatchingUp,
+            position: None,
+            from_store: false,
             news: sync_channel(0).1,
             waiting: None,
             stop: Box::new(|| {}),
@@ -94,7 +108,7 @@ impl Follow {
         if self.waiting.is_some() {
             return self.waiting.take();
         }
-        if matches!(self.state, State::Behind | State::Ended(_)) {
+        if !matches!(self.state, State::CatchingUp | State::Live) {
             return None;
         }
         match self.news.try_recv() {
@@ -118,6 +132,8 @@ impl Follow {
 
     fn end(&mut self, why: &io::Error) {
         self.state = match Problem::of(why) {
+            _ if why.raw_os_error() == Some(DECLINED) => State::Declined,
+            _ if self.from_store && self.state == State::CatchingUp => State::Behind,
             Some(Problem::TooOld) => State::Behind,
             Some(Problem::NoJournal) => {
                 State::Ended("Windows keeps no journal of this drive, so changes cannot be followed.".into())
@@ -130,5 +146,51 @@ impl Follow {
 impl Drop for Follow {
     fn drop(&mut self) {
         (self.stop)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Follows until there is nothing more, and gives the state after each step.
+    fn states(from_store: bool, news: Vec<Result<bool, i32>>) -> Vec<State> {
+        let disk = crate::synthetic::disk(1_000);
+        let mut news = news.into_iter();
+        let next = move || match news.next().expect("no more after a failure") {
+            Ok(up_to_date) => Ok(Changes { up_to_date, ..Changes::default() }),
+            Err(e) => Err(io::Error::from_raw_os_error(e)),
+        };
+        let mut follow = Follow::start(&disk, next, || {}, || None, Arc::new(|| {}));
+        follow.from_store = from_store;
+        let mut all = vec![follow.state.clone()];
+        while matches!(follow.state, State::CatchingUp | State::Live) {
+            if follow.next().is_some_and(|fresh| fresh.changes.up_to_date) {
+                follow.state = State::Live;
+            }
+            if all.last() != Some(&follow.state) {
+                all.push(follow.state.clone());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(follow.next().is_none());
+        all
+    }
+
+    #[test]
+    fn failures_have_the_right_consequences() {
+        use State::{Behind, CatchingUp, Declined, Ended, Live};
+        let raw = |p: Problem| io::Error::from(p).raw_os_error().unwrap();
+        let [too_old, no_journal] = [Problem::TooOld, Problem::NoJournal].map(raw);
+        assert_eq!(states(true, vec![Err(DECLINED)]), [CatchingUp, Declined]);
+        assert_eq!(states(true, vec![Err(too_old)]), [CatchingUp, Behind]);
+        // Without a journal nothing is known about what happened since it was kept.
+        assert_eq!(states(true, vec![Ok(false), Err(no_journal)]), [CatchingUp, Behind]);
+        assert_eq!(states(true, vec![Err(5)]), [CatchingUp, Behind]);
+        assert_eq!(states(false, vec![Ok(true), Err(too_old)]), [CatchingUp, Live, Behind]);
+        for (from_store, news) in [(false, vec![Err(no_journal)]), (true, vec![Ok(true), Err(5)])] {
+            let last = states(from_store, news).pop();
+            assert!(matches!(last, Some(Ended(_))), "{last:?}");
+        }
     }
 }

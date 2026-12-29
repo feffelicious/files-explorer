@@ -357,6 +357,32 @@ mod tests {
         assert!(whole.fixed.free.len() < 2000);
     }
 
+    /// `cargo test --release -p files-explorer -- --ignored --nocapture opening`
+    #[test]
+    #[ignore = "prints how long it takes to store three million files and to open them again"]
+    fn opening() {
+        let disk = synthetic::disk(3_000_000);
+        let path = std::env::temp_dir().join("fx-opening.index");
+        let lap = |what: &str, start: &mut std::time::Instant| {
+            println!("{what}: {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+            *start = std::time::Instant::now();
+        };
+        let start = &mut std::time::Instant::now();
+        fx_index::store::save(&path, b"note", &disk.tree).unwrap();
+        lap("save", start);
+        for _ in 0..3 {
+            let (tree, _) = fx_index::store::load(&path).unwrap();
+            lap("load", start);
+            let disk = Disk::new("C:".into(), tree, synthetic::NOW);
+            lap("sums", start);
+            Live::new(&disk.tree);
+            lap("ready to follow", start);
+        }
+        let len = std::fs::metadata(&path).unwrap().len();
+        println!("{} MB, {:.1} bytes per file", len >> 20, len as f64 / disk.tree.len() as f64);
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// `cargo test --release -p files-explorer -- --ignored --nocapture following`
     #[test]
     #[ignore = "prints how long it takes to follow changes among three million files"]

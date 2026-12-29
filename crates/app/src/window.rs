@@ -5,17 +5,28 @@ use crate::follow::{Follow, State};
 use crate::pace::Pace;
 use crate::scan::{Found, How, Target};
 use crate::search::Search;
+use crate::stored::{About, Store};
 use crate::treemap::BRANCHES;
 use crate::views::{Lists, Pane};
 use crate::{layout, summary, theme, tree, treemap};
 use eframe::egui::{self, RichText, Ui};
 use fx_index::NONE;
+use fx_volume::journal::Position;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Changes on the drive may take this long in one frame.
 const AT_ONCE: Duration = Duration::from_millis(4);
+/// Bytes of the journal between one time that a drive is kept and the next.
+/// Windows usually has room for four times as many, and going through them
+/// takes less than a tenth of a second.
+const KEEP_EVERY: u64 = 8 << 20;
+/// For how long a drive is only followed, and not read again.
+const TRUSTED: Duration = Duration::from_secs(7 * 24 * 3600);
+/// What is in use and what the files add up to may drift apart by one part in
+/// so many of the drive. If it is more, something else has written to it.
+const APART: u64 = 100;
 /// How often to search again while the drive is in use.
 const SEARCH_EVERY: Duration = Duration::from_secs(1);
 
@@ -73,14 +84,21 @@ pub struct Window {
     pace: Pace,
     /// Tells what changes on the drive.
     follow: Option<Follow>,
-    /// Being read again, as more has changed than Windows kept track of.
-    pub behind: bool,
+    /// Why it has to be read again, if so.
+    pub again: Option<&'static str>,
+    /// If it was opened from what was kept from an earlier time.
+    pub stored: Option<About>,
+    /// When it was as it is shown.
+    pub as_of: SystemTime,
+    scanned: SystemTime,
+    serial: Option<u32>,
+    /// Up to where it was kept for the next time.
+    pub kept: Option<Position>,
     /// The longest time that a frame has spent on changes.
     pub slowest: Duration,
     pub how: How,
     pub complete: bool,
     pub took: Duration,
-    pub finished: Instant,
     /// The user does not want to be told how the scan went.
     pub notice_hidden: bool,
     pub view: View,
@@ -93,7 +111,7 @@ pub struct Window {
 
 impl Window {
     pub fn new(target: Target, found: Found) -> Self {
-        let Found { disk, how, took, complete, follow } = found;
+        let Found { disk, how, took, complete, follow, serial, stored } = found;
         let disk = Arc::new(disk);
         let root = disk.tree.root;
         Self {
@@ -104,9 +122,13 @@ impl Window {
             outdated: false,
             pace: Pace::default(),
             follow,
-            behind: false,
+            again: None,
+            as_of: stored.as_ref().map_or_else(SystemTime::now, |s| s.as_of),
+            scanned: stored.as_ref().map_or_else(SystemTime::now, |s| s.scanned),
+            kept: stored.as_ref().map(|s| s.position),
+            stored,
+            serial,
             slowest: Duration::ZERO,
-            finished: Instant::now(),
             notice_hidden: false,
             target,
             whole: disk.clone(),
@@ -155,12 +177,53 @@ impl Window {
         self.follow.as_ref().map(|f| &f.state)
     }
 
+    /// When all of it was read.
+    pub fn scanned(&self) -> SystemTime {
+        self.scanned
+    }
+
     /// Whether it has to be read again. Says so only once.
-    pub fn has_fallen_behind(&mut self) -> bool {
-        let Some(follow) = self.follow.as_mut().filter(|f| f.state == State::Behind) else { return false };
-        follow.state = State::Ended("More has changed than Windows kept track of.".into());
-        self.behind = true;
+    pub fn has_to_be_read_again(&mut self) -> bool {
+        let Some(state) = self.follow.as_ref().map(|f| &f.state) else { return false };
+        let apart = |s: &About| self.unaccounted().map_or(0, |now| now.abs_diff(s.unaccounted));
+        let why = match (state, &self.stored) {
+            _ if self.again.is_some() => return false,
+            (State::Behind, _) => "as more has changed than Windows kept track of",
+            (State::Live, Some(s)) if apart(s) > s.capacity / APART => {
+                "as something has changed that Windows does not know of"
+            }
+            (State::Live, Some(s)) if s.scanned.elapsed().is_ok_and(|t| t > TRUSTED) => {
+                "to be sure, as the last time was over a week ago"
+            }
+            _ => return false,
+        };
+        self.again = Some(why);
         true
+    }
+
+    /// Keeps what there is for the next time, if enough has changed since the last time.
+    fn keep(&mut self) {
+        let Some(follow) = self.follow.as_ref().filter(|f| f.state == State::Live) else { return };
+        let (Some(serial), Some(position)) = (self.serial, follow.position) else { return };
+        let recent =
+            |k: Position| k.journal == position.journal && position.next.saturating_sub(k.next) < KEEP_EVERY;
+        if self.kept.is_some_and(recent) || self.again.is_some() {
+            return;
+        }
+        self.kept = Some(position);
+        let (Some(store), Some((capacity, _))) = (Store::new(), self.whole.capacity) else { return };
+        let about = About {
+            serial,
+            capacity,
+            position,
+            as_of: SystemTime::now(),
+            scanned: self.scanned,
+            unaccounted: self.unaccounted().unwrap_or(0),
+            by_kind: self.whole.by_kind(self.whole.tree.root),
+        };
+        let tree = self.whole.tree.clone();
+        // If it does not work, the drive is read again the next time.
+        std::thread::spawn(move || store.save(&about, &tree));
     }
 
     /// Call once per frame.
@@ -192,11 +255,11 @@ impl Window {
             let Some(fresh) = follow.next() else { break };
             let way = self.disk.ancestors(self.view.location);
             let changes = &fresh.changes;
-            let up_to_date = changes.up_to_date;
-            let news = if changes.records.is_empty() {
+            let (up_to_date, position) = (changes.up_to_date, changes.position);
+            let news = if changes.records.is_empty() && fresh.capacity.is_none() {
                 Some(News::default())
             } else {
-                any = true;
+                any |= !changes.records.is_empty();
                 disk::apply(&mut self.whole, &mut self.disk, &mut follow.live, changes, fresh.capacity)
             };
             let Some(news) = news else {
@@ -205,8 +268,10 @@ impl Window {
                 ctx.request_repaint_after(Duration::from_millis(5));
                 break;
             };
+            follow.position = Some(position);
             if up_to_date {
                 follow.state = State::Live;
+                self.as_of = SystemTime::now();
             }
             self.outdated |= any;
             self.keep_place(&news, &way);
@@ -216,6 +281,7 @@ impl Window {
             self.slowest = self.slowest.max(start.elapsed());
         }
         self.follow = Some(follow);
+        self.keep();
     }
 
     fn tell(&mut self, news: &News) {
@@ -362,7 +428,15 @@ mod tests {
         let how = How::FolderByFolder(Why::NoOtherWay);
         Window::new(
             Target::MadeUp(files),
-            Found { disk, how, took: Duration::ZERO, complete: true, follow: None },
+            Found {
+                disk,
+                how,
+                took: Duration::ZERO,
+                complete: true,
+                follow: None,
+                serial: None,
+                stored: None,
+            },
         )
     }
 
@@ -392,6 +466,52 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_in_use_shows_up_everywhere() {
+        // Lets the drive go on for one step at a time.
+        let (step, wait) = std::sync::mpsc::channel::<()>();
+        let mut busy = crate::synthetic::Busy::new(20_000);
+        let mut w = window(20_000);
+        let next = move || match wait.recv() {
+            Ok(()) => Ok(busy.next()),
+            Err(_) => Err(std::io::ErrorKind::Interrupted.into()),
+        };
+        w.follow = Some(Follow::start(&w.disk, next, || {}, || Some((1 << 40, 1 << 39)), Arc::new(|| {})));
+        let ctx = egui::Context::default();
+        let run = |w: &mut Window, done: &dyn Fn(&Window) -> bool| {
+            let start = Instant::now();
+            while !done(w) {
+                assert!(start.elapsed() < Duration::from_secs(20), "it does not come");
+                let _ = step.send(());
+                w.update(&ctx);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let videos = |w: &Window| {
+            let anna = w.find(&["Users", "Anna"].map(String::from))?;
+            w.whole().children(anna).find(|&n| w.whole().name(n).starts_with("Export"))
+        };
+        assert!(w.state() == Some(&State::CatchingUp));
+        run(&mut w, &|w| videos(w).is_some());
+        assert!(w.state() == Some(&State::Live) && w.whole().capacity == Some((1 << 40, 1 << 39)));
+
+        // In a folder that disappears.
+        let folder = videos(&w).unwrap();
+        w.act(Action::Go(folder));
+        assert_eq!(w.view.location, folder);
+        run(&mut w, &|w| w.view.location != folder);
+        assert_eq!(w.whole().path(w.view.location), "C:\\Users\\Anna");
+        assert!(w.view.selected.is_none_or(|n| w.whole().is_there(n)));
+
+        // A search finds what was not there when it began.
+        w.search_for("clip type:video".into(), &ctx);
+        run(&mut w, &|w| w.disk.is_filtered());
+        let id = w.disk.id;
+        run(&mut w, &|w| w.disk.files(w.disk.tree.root) == 8);
+        assert_eq!(w.disk.id, id, "still the same search");
+        run(&mut w, &|w| w.disk.files(w.disk.tree.root) == 0);
+    }
+
+    #[test]
     fn what_is_gone_leads_to_the_folder_above() {
         let mut old = window(20_000);
         let users = old.find(&["users".into()]).unwrap();
@@ -404,7 +524,15 @@ mod tests {
         let at = tree.name_offset[anna as usize] as usize;
         tree.names[at] = b'E';
         let disk = Disk::new("C:".into(), tree, crate::synthetic::NOW);
-        let found = Found { disk, how: How::MadeUp, took: Duration::ZERO, complete: true, follow: None };
+        let found = Found {
+            disk,
+            how: How::MadeUp,
+            took: Duration::ZERO,
+            complete: true,
+            follow: None,
+            serial: None,
+            stored: None,
+        };
         let mut new = Window::new(Target::MadeUp(20_000), found);
         new.continue_from(&old);
         assert_eq!(new.view.location, users);

@@ -89,15 +89,15 @@ pub(crate) fn describe_volume(letter: char) -> io::Result<crate::drives::Volume>
     // SAFETY: the old mode is not wanted, so its pointer may be null.
     unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, std::ptr::null_mut()) };
     let root = wide(format!(r"{letter}:\").as_ref());
-    let (mut label, mut file_system) = ([0u16; 64], [0u16; 64]);
+    let (mut label, mut file_system, mut serial) = ([0u16; 64], [0u16; 64], 0);
     let null = std::ptr::null_mut::<u32>();
-    // SAFETY: `root` ends in a zero, both buffers are valid for the lengths given, and the rest may be null.
+    // SAFETY: `root` ends in a zero, both buffers are valid for the lengths given, so is the number, and the rest may be null.
     check(unsafe {
         fs::GetVolumeInformationW(
             root.as_ptr(),
             label.as_mut_ptr(),
             label.len() as u32,
-            null,
+            &mut serial,
             null,
             null,
             file_system.as_mut_ptr(),
@@ -108,7 +108,8 @@ pub(crate) fn describe_volume(letter: char) -> io::Result<crate::drives::Volume>
     // SAFETY: `root` ends in a zero, and both numbers are valid for writing. What this user may use is not wanted.
     check(unsafe { fs::GetDiskFreeSpaceExW(root.as_ptr(), std::ptr::null_mut(), &mut capacity, &mut free) })?;
     let text = |t: &[u16]| String::from_utf16_lossy(t.split(|&c| c == 0).next().unwrap_or(&[]));
-    Ok(crate::drives::Volume { label: text(&label), file_system: text(&file_system), capacity, free })
+    let (label, file_system) = (text(&label), text(&file_system));
+    Ok(crate::drives::Volume { label, file_system, serial, capacity, free })
 }
 
 /// With the zero at the end that Windows expects.

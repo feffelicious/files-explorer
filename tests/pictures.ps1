@@ -33,4 +33,5 @@ function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [string]$Keys)
 Show 'start' @('--dark') 5
 Show 'drive' @('C:', '--dark') 25
 Show 'search' @('C:', '--light') 15 '^fgit size:>1MB'
+Show 'known' @('--light') 5
 Show 'folder' @('"C:\Program Files"', '--light') 15

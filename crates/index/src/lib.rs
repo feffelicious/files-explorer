@@ -5,6 +5,7 @@ mod build;
 mod live;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
+pub mod store;
 
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, Stats};
 
