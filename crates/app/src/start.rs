@@ -1,6 +1,7 @@
 //! What to scan, and the wait for it.
 
 use crate::disk::{Disk, count_text, size_text};
+use crate::follow::State;
 use crate::kinds::{ALL, COUNT, Kind};
 use crate::scan::{Job, Step, Target};
 use crate::theme::{self, Palette};
@@ -239,7 +240,11 @@ fn drive_row(
     let state = if let Some(job) = job {
         reading(job)
     } else if let Some(w) = window {
-        format!("Scanned {}. {}", ago(w.finished.elapsed()), mostly(&w.disk.by_kind(w.disk.tree.root)))
+        let when = match w.state() {
+            Some(State::Live) => "Up to date".to_owned(),
+            _ => format!("Scanned {}", ago(w.finished.elapsed())),
+        };
+        format!("{when}. {}", mostly(&w.disk.by_kind(w.disk.tree.root)))
     } else {
         "Not scanned yet".to_owned()
     };

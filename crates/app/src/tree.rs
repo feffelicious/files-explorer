@@ -1,13 +1,17 @@
 //! The folder tree: only the rows on screen are laid out.
 
-use crate::disk::{Disk, count_text, date_text, size_text};
+use crate::disk::{Disk, News, count_text, date_text, size_text};
+use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, text_at};
 use crate::{Action, View};
 use eframe::egui::{self, Align2, Key, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 const ROW: f32 = 26.0;
+/// How often rows change places while the drive is in use.
+const EVERY: Duration = Duration::from_secs(1);
 /// Less if a name would not fit otherwise.
 const INDENT: f32 = 14.0;
 const BAR: f32 = 52.0;
@@ -26,6 +30,11 @@ pub struct Tree {
     restore: bool,
     /// The largest depth among the rows.
     deepest: u16,
+    /// The rows are from before the last change.
+    outdated: bool,
+    pace: Pace,
+    /// Under the pointer.
+    hovered: Option<u32>,
 }
 
 struct Row {
@@ -46,6 +55,9 @@ impl Tree {
             offset: 0.0,
             deepest: 0,
             restore: false,
+            outdated: false,
+            pace: Pace::default(),
+            hovered: None,
         };
         tree.list(disk);
         tree
@@ -95,6 +107,37 @@ impl Tree {
             }
             self.deepest = self.deepest.max(row.depth);
             self.rows.push(row);
+        }
+    }
+
+    /// The drive has changed.
+    pub fn update(&mut self, news: &News) {
+        if !news.gone.is_empty() {
+            self.expanded.retain(|n| !news.gone.contains(n));
+            if self.rows.iter().any(|r| news.gone.contains(&r.node)) {
+                self.pace = Pace::default();
+            }
+        }
+        self.outdated |= self.expanded.iter().any(|&n| news.is_about(n));
+    }
+
+    /// Lists everything again, without moving the row that the user looks at.
+    fn list_in_place(&mut self, disk: &Disk) {
+        let start = Instant::now();
+        let first = (self.offset / ROW).ceil() as usize;
+        let hovered = self.hovered.and_then(|n| self.rows.iter().position(|r| r.node == n));
+        let old: Vec<u32> = self.rows.iter().map(|r| r.node).collect();
+        self.list(disk);
+        self.outdated = false;
+        self.pace.done(start, EVERY);
+        let Some(from) = hovered.or((self.offset > 0.0).then_some(first)) else { return };
+        // The next one if that one is gone.
+        let new = |node: &u32| self.rows.iter().position(|r| r.node == *node);
+        if let Some((i, to)) = old.iter().enumerate().skip(from).find_map(|(i, n)| Some((i, new(n)?)))
+            && i != to
+        {
+            self.offset = (self.offset + (to as f32 - i as f32) * ROW).max(0.0);
+            self.restore = true;
         }
     }
 
@@ -185,6 +228,8 @@ impl Tree {
         let palette = theme::palette(ui.visuals().dark_mode);
         if self.disk != disk.id {
             self.list(disk);
+        } else if self.outdated && self.pace.is_due(ui.ctx()) {
+            self.list_in_place(disk);
         }
         // While typing, the keys belong to the text.
         let keys = keys && !ui.ctx().text_edit_focused();
@@ -210,9 +255,14 @@ impl Tree {
             list = list.vertical_scroll_offset(offset);
         }
         let mut toggle = None;
+        self.hovered = None;
+        let hovered = &mut self.hovered;
         let out = list.show_rows(ui, ROW, self.rows.len(), |ui, range| {
             for row in &self.rows[range] {
                 let open = self.expanded.contains(&row.node);
+                if ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(width, ROW))) {
+                    *hovered = Some(row.node);
+                }
                 let (hit, wants_toggle) = draw_row(ui, disk, view, row, open, &columns, palette);
                 action = hit.or(action);
                 toggle = wants_toggle.then_some(row.node).or(toggle);

@@ -1,8 +1,10 @@
 //! Scans in the background, so that the window never waits.
 
 use crate::disk::Disk;
+use crate::follow::Follow;
 use fx_index::{NONE, Tree};
 use fx_ipc::Session;
+use fx_volume::journal::{Position, Problem};
 use fx_volume::{Piece, drives, in_order, walk};
 use std::io;
 use std::ops::ControlFlow;
@@ -20,6 +22,8 @@ const FIRST_LOOK: Duration = Duration::from_millis(700);
 pub enum Target {
     /// So many made-up files, for trying out the design.
     MadeUp(u32),
+    /// The same, but things change all the time.
+    Busy(u32),
     Drive(char),
     Folder(PathBuf),
     /// A copy of a whole NTFS volume in a file, for development.
@@ -39,7 +43,7 @@ impl Target {
 
     pub fn name(&self) -> String {
         match self {
-            Self::MadeUp(_) => "C:".to_owned(),
+            Self::MadeUp(_) | Self::Busy(_) => "C:".to_owned(),
             Self::Drive(letter) => format!("{letter}:"),
             Self::Folder(path) | Self::Image(path) => path.display().to_string(),
         }
@@ -92,6 +96,8 @@ pub struct Found {
     pub took: Duration,
     /// False while the scan goes on, and if it was stopped.
     pub complete: bool,
+    /// Tells what changes from now on. Only for whole drives.
+    pub follow: Option<Follow>,
 }
 
 pub enum Event {
@@ -257,7 +263,7 @@ impl Job {
         let progress = Arc::new(Progress::default());
         let (send, events) = channel();
         let work =
-            Work { progress: progress.clone(), events: send, wake: Box::new(wake), started: Instant::now() };
+            Work { progress: progress.clone(), events: send, wake: Arc::new(wake), started: Instant::now() };
         let what = target.clone();
         std::thread::spawn(move || {
             // Whatever happens, the window must not wait forever.
@@ -319,7 +325,7 @@ fn explain(e: &io::Error) -> String {
 struct Work {
     progress: Arc<Progress>,
     events: Sender<Event>,
-    wake: Box<dyn Fn() + Send + Sync>,
+    wake: Arc<dyn Fn() + Send + Sync>,
     started: Instant,
 }
 
@@ -336,10 +342,21 @@ impl Work {
                 self.progress.step(Step::Arranging);
                 Ok(self.found(crate::synthetic::disk(*files), How::MadeUp))
             }
+            Target::Busy(files) => {
+                self.progress.step(Step::Arranging);
+                let found = self.found(crate::synthetic::disk(*files), How::MadeUp);
+                let mut busy = crate::synthetic::Busy::new(*files);
+                let next = move || {
+                    std::thread::sleep(Duration::from_millis(250));
+                    Ok(busy.next())
+                };
+                let follow = Follow::start(&found.disk, next, || {}, || None, self.wake.clone());
+                Ok(Found { follow: Some(follow), ..found })
+            }
             Target::Folder(path) => self.walk(path, target.name(), None, Why::NoOtherWay),
             Target::Image(path) => {
                 let source = fx_volume::Source::new(&path.to_string_lossy());
-                self.whole(target.name(), |sink| fx_ipc::scan_volume(&source, sink))
+                Ok(self.whole(target.name(), |sink| fx_ipc::scan_volume(&source, sink))?.0)
             }
             Target::Drive(letter) => self.drive(*letter, access),
         }
@@ -356,7 +373,10 @@ impl Work {
                         access.give_up();
                         Why::Failed(e.to_string())
                     }
-                    result => return result,
+                    result => {
+                        return result
+                            .map(|(found, position)| self.follow(found, letter, &session, position));
+                    }
                 },
             };
         }
@@ -364,16 +384,37 @@ impl Work {
         if self.progress.go_on().is_break() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let capacity = volume.map(|v| (v.capacity, v.capacity.saturating_sub(v.free)));
+        let capacity = volume.as_ref().map(capacity);
         self.walk(Path::new(&format!(r"{letter}:\")), format!("{letter}:"), capacity, why)
     }
 
-    /// Reads the MFT with `scan`.
+    /// Has the helper tell what changes on the drive from now on.
+    fn follow(&self, found: Found, letter: char, session: &Arc<Session>, from: Option<Position>) -> Found {
+        let following =
+            from.ok_or_else(|| Problem::NoJournal.into()).and_then(|from| session.follow(letter, from));
+        let follow = match following.map(Arc::new) {
+            Ok(following) => {
+                let next = following.clone();
+                let capacity = move || volume(letter).as_ref().map(capacity);
+                Follow::start(
+                    &found.disk,
+                    move || next.next(),
+                    move || following.stop(),
+                    capacity,
+                    self.wake.clone(),
+                )
+            }
+            Err(e) => Follow::failed(&found.disk, &e),
+        };
+        Found { follow: Some(follow), ..found }
+    }
+
+    /// Reads the MFT with `scan`. Also gives where to follow the drive from.
     fn whole(
         &self,
         label: String,
         scan: impl FnOnce(fx_volume::Sink<'_>) -> io::Result<fx_ipc::Done>,
-    ) -> io::Result<Found> {
+    ) -> io::Result<(Found, Option<Position>)> {
         self.progress.reset();
         self.progress.step(Step::Reading);
         let pieces = Mutex::new(Vec::new());
@@ -387,7 +428,7 @@ impl Work {
         let pieces = pieces.into_inner().unwrap_or_else(PoisonError::into_inner);
         let mut disk = arrange(label, pieces)?;
         disk.capacity = done.used.map(|used| (done.capacity, used));
-        Ok(self.found(disk, How::WholeDrive))
+        Ok((self.found(disk, How::WholeDrive), done.position))
     }
 
     /// Reads folder by folder, and shows what there is from time to time.
@@ -443,7 +484,7 @@ impl Work {
     }
 
     fn found(&self, disk: Disk, how: How) -> Found {
-        Found { disk, how, took: self.started.elapsed(), complete: true }
+        Found { disk, how, took: self.started.elapsed(), complete: true, follow: None }
     }
 }
 
@@ -453,6 +494,10 @@ fn arrange(label: String, pieces: Vec<Piece>) -> io::Result<Disk> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "it has no root folder"));
     }
     Ok(Disk::new(label, tree, fx_volume::now()))
+}
+
+fn capacity(volume: &drives::Volume) -> (u64, u64) {
+    (volume.capacity, volume.capacity.saturating_sub(volume.free))
 }
 
 #[cfg(windows)]
@@ -541,7 +586,7 @@ mod tests {
         let progress = Arc::new(Progress::default());
         progress.stop.store(true, Relaxed);
         let (events, _receive) = channel();
-        let work = Work { progress, events, wake: Box::new(|| {}), started: Instant::now() };
+        let work = Work { progress, events, wake: Arc::new(|| {}), started: Instant::now() };
         match work.scan(&Target::Folder(sample.0.clone()), &Access::new(0)) {
             Ok(found) => assert!(!found.complete),
             Err(e) => assert_eq!(e.kind(), io::ErrorKind::Interrupted),

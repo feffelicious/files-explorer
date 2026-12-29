@@ -1,7 +1,8 @@
 //! The largest files, and the types of files, as lists in place of the treemap.
 
-use crate::disk::{Disk, count_text, date_text, size_text, threads};
+use crate::disk::{Disk, News, count_text, date_text, size_text, threads};
 use crate::kinds::Kind;
+use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::tree::offset_for;
 use crate::treemap::{clipped, percent, text_at};
@@ -10,7 +11,10 @@ use eframe::egui::{self, Align2, Key, Modifiers, Rect, Role, Sense, Stroke, Ui, 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
+/// How often the lists change while the drive is in use.
+const EVERY: Duration = Duration::from_secs(2);
 const ROW: f32 = 26.0;
 const FILES: usize = 1000;
 const LONGEST: usize = 12;
@@ -26,12 +30,15 @@ pub enum Pane {
 struct Later<T> {
     key: Option<(u64, u32)>,
     value: Option<T>,
-    job: Option<Receiver<T>>,
+    job: Option<(Receiver<T>, Instant)>,
+    /// The drive has changed since.
+    outdated: bool,
+    pace: Pace,
 }
 
 impl<T> Default for Later<T> {
     fn default() -> Self {
-        Self { key: None, value: None, job: None }
+        Self { key: None, value: None, job: None, outdated: false, pace: Pace::default() }
     }
 }
 
@@ -43,21 +50,34 @@ impl<T: Send + 'static> Later<T> {
         key: (u64, u32),
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<&T> {
-        if self.key != Some(key) {
+        let again = self.outdated && self.job.is_none() && self.pace.is_due(ctx);
+        if self.key != Some(key) || again {
             self.key = Some(key);
+            self.outdated = false;
             let (send, receive) = channel();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let _ = send.send(work());
                 ctx.request_repaint();
             });
-            self.job = Some(receive);
+            self.job = Some((receive, Instant::now()));
         }
-        if let Some(value) = self.job.as_ref().and_then(|j| j.try_recv().ok()) {
+        self.receive();
+        self.value.as_ref()
+    }
+
+    fn receive(&mut self) {
+        if let Some((value, started)) = self.job.as_ref().and_then(|(j, s)| Some((j.try_recv().ok()?, *s))) {
             self.value = Some(value);
             self.job = None;
+            self.pace.done(started, EVERY);
         }
-        self.value.as_ref()
+    }
+
+    fn update(&mut self, news: &News) {
+        // Whatever is ready by now is from before.
+        self.receive();
+        self.outdated |= self.key.is_some_and(|(_, location)| news.is_about(location));
     }
 }
 
@@ -86,6 +106,15 @@ pub enum Wish {
 }
 
 impl Lists {
+    /// The drive has changed.
+    pub fn update(&mut self, news: &News) {
+        self.files.update(news);
+        self.types.update(news);
+        if let Some(files) = self.files.value.as_mut().filter(|_| !news.gone.is_empty()) {
+            files.retain(|n| !news.gone.contains(n));
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, disk: &Arc<Disk>, view: &View, pane: Pane) -> Option<Wish> {
         let key = (disk.id, view.location);
         let (shared, location) = (disk.clone(), view.location);

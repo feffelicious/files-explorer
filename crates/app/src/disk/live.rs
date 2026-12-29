@@ -18,6 +18,15 @@ pub struct News {
     pub gone: HashSet<u32>,
     /// Folders with anything different inside, however deep.
     pub folders: HashSet<u32>,
+    /// Any folder can be different, not only those.
+    pub all: bool,
+}
+
+impl News {
+    /// Whether anything is different in a folder.
+    pub fn is_about(&self, folder: u32) -> bool {
+        self.all || self.folders.contains(&folder)
+    }
 }
 
 /// Brings a drive up to date, and the part of it that is shown, which can be
@@ -30,6 +39,7 @@ pub fn apply(
     shown: &mut Arc<Disk>,
     live: &mut Live,
     changes: &Changes,
+    capacity: Option<(u64, u64)>,
 ) -> Option<News> {
     if !shown.is_filtered() {
         *shown = Arc::default();
@@ -37,8 +47,12 @@ pub fn apply(
     let news = Arc::get_mut(shown).and_then(|part| {
         // It shares these with the whole drive.
         (part.tree, part.fixed) = Default::default();
-        let news = Arc::get_mut(whole).and_then(|whole| follow(whole, part, live, changes));
+        let news = Arc::get_mut(whole).and_then(|whole| {
+            whole.capacity = capacity.or(whole.capacity);
+            follow(whole, part, live, changes)
+        });
         (part.tree, part.fixed) = (whole.tree.clone(), whole.fixed.clone());
+        part.capacity = whole.capacity;
         news
     });
     if !shown.is_filtered() {
@@ -79,7 +93,7 @@ fn follow(whole: &mut Disk, part: &mut Disk, live: &mut Live, changes: &Changes)
     }
     let nowhere = applied.moved.iter().filter(|&&n| tree.parent[n as usize] == NONE);
     let gone = applied.removed.iter().chain(nowhere).copied().collect();
-    Some(News { gone, folders })
+    Some(News { gone, folders, all: false })
 }
 
 impl Fixed {
@@ -220,9 +234,11 @@ mod tests {
         Changes { records, now, position: Position { journal: 1, next: 0 }, up_to_date }
     }
 
+    type Facts = (u8, Sums, Option<(u64, Kind)>);
+
     /// Everything that is known about every path, which ends in the number of the
     /// record, as folders can move to where there is one of the same name.
-    fn facts(disk: &Disk) -> BTreeMap<String, (u8, Sums, Option<(u64, Kind)>)> {
+    fn facts(disk: &Disk) -> BTreeMap<String, Facts> {
         let mut all = BTreeMap::new();
         let mut todo = vec![disk.tree.root];
         while let Some(node) = todo.pop() {
@@ -287,52 +303,58 @@ mod tests {
 
     #[test]
     fn a_disk_in_use_is_the_same_as_a_new_one() {
-        for (seed, search) in [(1, None), (2, Some("a -ext:exe")), (3, Some("type:video,game")), (4, None)] {
-            let batch = synthetic::batch(3000);
-            let mut model = Model::of(&batch, synthetic::NOW - 40 * super::super::DAY, seed);
-            let mut whole = Arc::new(synthetic::disk(3000));
-            let mut live = Live::new(&whole.tree);
-            let query = search.map(|text| Query::parse(text).unwrap());
-            let filter =
-                |whole: &Disk| query.as_ref().map(|q| whole.filter(q, &AtomicBool::new(false)).unwrap());
-            let mut shown = filter(&whole).map_or_else(|| whole.clone(), Arc::new);
-            let mut position = 0;
-            for step in 0..120 {
-                for _ in 0..model.below(if step % 30 == 0 { 300 } else { 12 }) {
-                    model.step();
-                }
-                let end = if step % 3 == 0 {
-                    model.end()
-                } else {
-                    position + model.below(model.end() - position + 1)
-                };
-                let someone = whole.clone();
-                assert!(apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end)).is_none());
-                assert_eq!((shown.is_filtered(), shown.tree.len()), (search.is_some(), whole.tree.len()));
-                drop(someone);
-                let version = whole.version;
-                let news = apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end)).unwrap();
-                assert_eq!((whole.version, shown.version), (version + 1, version + 1));
-                assert!(news.folders.iter().all(|&f| f == whole.tree.root
-                    || news.folders.contains(&whole.tree.parent[f as usize])
-                    || whole.tree.parent[f as usize] == NONE));
-                position = end;
-                check_order(&whole);
-                check_sums(&whole);
-                check_sums(&shown);
-                if position == model.end() {
-                    let new = Disk::new("C:".into(), model.tree(), synthetic::NOW);
-                    same(&whole, &new, &format!("seed {seed}, step {step}"));
-                    if let Some(part) = filter(&whole) {
-                        let new = filter(&new).unwrap();
-                        same(&part, &new, "filtered");
-                        let version = shown.version;
-                        shown = Arc::new(Disk { version, ..part });
-                    }
+        std::thread::scope(|s| {
+            s.spawn(|| use_disk(1, None));
+            s.spawn(|| use_disk(2, None));
+            s.spawn(|| use_disk(3, Some("a -ext:exe")));
+            s.spawn(|| use_disk(4, Some("type:video,game")));
+        });
+    }
+
+    fn use_disk(seed: u64, search: Option<&str>) {
+        let batch = synthetic::batch(3000);
+        let mut model = Model::of(&batch, synthetic::NOW - 40 * super::super::DAY, seed);
+        let mut whole = Arc::new(synthetic::disk(3000));
+        let mut live = Live::new(&whole.tree);
+        let query = search.map(|text| Query::parse(text).unwrap());
+        let filter = |whole: &Disk| query.as_ref().map(|q| whole.filter(q, &AtomicBool::new(false)).unwrap());
+        let mut shown = filter(&whole).map_or_else(|| whole.clone(), Arc::new);
+        let mut position = 0;
+        for step in 0..120 {
+            for _ in 0..model.below(if step % 30 == 0 { 300 } else { 12 }) {
+                model.step();
+            }
+            let end =
+                if step % 3 == 0 { model.end() } else { position + model.below(model.end() - position + 1) };
+            let someone = whole.clone();
+            assert!(
+                apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end), None).is_none()
+            );
+            assert_eq!((shown.is_filtered(), shown.tree.len()), (search.is_some(), whole.tree.len()));
+            drop(someone);
+            let version = whole.version;
+            let news =
+                apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end), None).unwrap();
+            assert_eq!((whole.version, shown.version), (version + 1, version + 1));
+            assert!(news.folders.iter().all(|&f| f == whole.tree.root
+                || news.folders.contains(&whole.tree.parent[f as usize])
+                || whole.tree.parent[f as usize] == NONE));
+            position = end;
+            check_order(&whole);
+            check_sums(&whole);
+            check_sums(&shown);
+            if position == model.end() {
+                let new = Disk::new("C:".into(), model.tree(), synthetic::NOW);
+                same(&whole, &new, &format!("seed {seed}, step {step}"));
+                if let Some(part) = filter(&whole) {
+                    let new = filter(&new).unwrap();
+                    same(&part, &new, "filtered");
+                    let version = shown.version;
+                    shown = Arc::new(Disk { version, ..part });
                 }
             }
-            assert!(whole.fixed.free.len() < 2000);
         }
+        assert!(whole.fixed.free.len() < 2000);
     }
 
     /// `cargo test --release -p files-explorer -- --ignored --nocapture following`
@@ -364,7 +386,7 @@ mod tests {
                 now.links.retain(|l| all.contains(&l.record));
                 let part = Changes { records: records.to_vec(), now, ..changes };
                 let start = std::time::Instant::now();
-                apply(&mut whole, &mut shown, &mut live, &part).unwrap();
+                apply(&mut whole, &mut shown, &mut live, &part, None).unwrap();
                 times.push(start.elapsed().as_secs_f64() * 1e3);
             }
             let most = times.iter().copied().fold(0.0, f64::max);

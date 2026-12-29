@@ -1,16 +1,20 @@
 //! The treemap pane: colours, labels, zoom animation and pointer handling.
 
-use crate::disk::{self, Disk, count_text, size_text};
+use crate::disk::{self, Disk, News, count_text, size_text};
 use crate::gpu::{self, Instance, Mesh, Placement};
 use crate::kinds::Kind;
 use crate::layout::{Block, Contents, Layout, Metrics, Rect, What, follow};
+use crate::pace::Pace;
 use crate::theme::{self, Palette, mix};
 use crate::{Action, ColorBy, View};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use fx_index::NONE;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ZOOM_TIME: f32 = 0.26;
+/// How often blocks change their size while the drive is in use.
+const EVERY: Duration = Duration::from_millis(400);
 
 /// How many of the location's folders get a colour of their own.
 pub const BRANCHES: usize = 6;
@@ -22,6 +26,9 @@ pub struct Treemap {
     contents: Contents,
     /// Which disk all this is about.
     disk: u64,
+    /// The sizes in the current picture are from before.
+    outdated: bool,
+    pace: Pace,
     wheel: f32,
     /// How long the last layout took.
     pub layout_time: Duration,
@@ -42,6 +49,8 @@ struct Look {
     dark: bool,
     by: ColorBy,
     highlight: Option<usize>,
+    /// Only for colours by folder.
+    branches: [u32; BRANCHES],
 }
 
 struct Zoom {
@@ -65,13 +74,26 @@ struct Label {
 }
 
 impl Treemap {
+    /// The drive has changed.
+    pub fn update(&mut self, news: &News) {
+        self.contents.forget(news);
+        let Some(scene) = &self.current else { return };
+        self.outdated |= news.is_about(scene.layout.location);
+        if !news.gone.is_empty() && scene.layout.blocks.iter().any(|b| news.gone.contains(&b.node)) {
+            // Nobody should click on something that is not there.
+            self.pace = Pace::default();
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &View, pointer: Option<Pos2>) -> Option<Action> {
         let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
         let palette = theme::palette(ui.visuals().dark_mode);
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, palette.ground);
-        let look = Look { dark: ui.visuals().dark_mode, by: view.color_by, highlight: view.highlight };
-        self.update(disk, view.location, area, ui.pixels_per_point(), look);
+        let branches = if view.color_by == ColorBy::Folder { view.branches } else { [NONE; BRANCHES] };
+        let dark = ui.visuals().dark_mode;
+        let look = Look { dark, by: view.color_by, highlight: view.highlight, branches };
+        self.arrange(ui, disk, view.location, area, look);
         self.draw(ui, &painter, area);
         let scene = self.current.as_ref()?;
 
@@ -124,8 +146,7 @@ impl Treemap {
             let inwards = self.wheel > 0.0;
             self.wheel = 0.0;
             action = if inwards {
-                let top = hovered
-                    .and_then(|b| scene.layout.blocks.iter().find(|t| t.depth == 0 && t.branch == b.branch));
+                let top = hovered.map(|b| &scene.layout.blocks[b.branch as usize]);
                 top.filter(|t| matches!(t.what, What::Folder { .. })).map(|t| Action::Go(t.node))
             } else {
                 Some(Action::Out)
@@ -134,16 +155,34 @@ impl Treemap {
         action
     }
 
-    fn update(&mut self, disk: &Disk, location: u32, area: egui::Rect, scale: f32, look: Look) {
+    /// Gets the picture ready.
+    fn arrange(&mut self, ui: &Ui, disk: &Disk, location: u32, area: egui::Rect, look: Look) {
+        let scale = ui.pixels_per_point();
         let size = ((area.width() * scale).round(), (area.height() * scale).round());
         if self.disk != disk.id {
             *self = Self { disk: disk.id, ..Self::default() };
         }
         let same = |s: &Scene| s.layout.location == location && s.layout.size == size && s.scale == scale;
+        let palette = theme::palette(look.dark);
+        let start = Instant::now();
+        if self.outdated
+            && self.zoom.is_none()
+            && let Some(scene) = self.current.as_mut().filter(|s| same(s))
+            && self.pace.is_due(ui.ctx())
+        {
+            let layout = scene.layout.again(disk, &mut self.contents, &Metrics::new(scale));
+            let rearranged = layout.rearranged;
+            let old = std::mem::replace(scene, Scene::new(disk, layout, scale, look, palette));
+            if rearranged {
+                self.zoom = Some(Zoom { other: old, inwards: true, place: None, started: start });
+            }
+            self.outdated = false;
+            self.pace.done(start, EVERY);
+            return;
+        }
         if self.current.as_ref().is_some_and(|s| same(s) && s.look == look) {
             return;
         }
-        let palette = theme::palette(look.dark);
 
         if let Some(scene) = self.current.as_mut().filter(|s| same(s)) {
             // Only the colours change.
@@ -152,13 +191,11 @@ impl Treemap {
             scene.labels = labels(disk, &scene.layout, scale, look, palette);
             return;
         }
-        let start = Instant::now();
-        let layout = Layout::new(disk, &mut self.contents, location, size.0, size.1, &Metrics::new(scale));
+        let layout = Layout::new(disk, &mut self.contents, location, size, &Metrics::new(scale));
         self.layout_time = start.elapsed();
         self.blocks = layout.blocks.len();
-        let mesh = mesh(disk, &layout, scale, look, palette);
-        let labels = labels(disk, &layout, scale, look, palette);
-        let old = self.current.replace(Scene { layout, scale, look, mesh, labels });
+        self.outdated = false;
+        let old = self.current.replace(Scene::new(disk, layout, scale, look, palette));
         let new = self.current.as_ref().expect("just set");
         self.zoom = old.filter(|o| o.layout.location != location && o.layout.size == size).map(|other| {
             let inwards = disk.ancestors(location).contains(&other.layout.location);
@@ -205,6 +242,14 @@ impl Treemap {
         painter.add(gpu::paint(area, vec![(outer.mesh.clone(), out), (inner.mesh.clone(), inn)]));
         let target = if zoom.inwards { inn } else { out };
         draw_labels(painter, scene, target, ppp, ((eased - 0.6) / 0.4).clamp(0.0, 1.0));
+    }
+}
+
+impl Scene {
+    fn new(disk: &Disk, layout: Layout, scale: f32, look: Look, palette: &Palette) -> Self {
+        let mesh = mesh(disk, &layout, scale, look, palette);
+        let labels = labels(disk, &layout, scale, look, palette);
+        Self { layout, scale, look, mesh, labels }
     }
 }
 
@@ -285,9 +330,13 @@ fn find<'a>(disk: &Disk, layout: &'a Layout, node: u32) -> Option<&'a Block> {
     best
 }
 
-fn category(disk: &Disk, b: &Block, by: ColorBy) -> usize {
-    match (by, &b.what) {
-        (ColorBy::Folder, _) => (b.branch as usize).min(BRANCHES),
+fn category(disk: &Disk, layout: &Layout, b: &Block, look: Look) -> usize {
+    match (look.by, &b.what) {
+        (ColorBy::Folder, _) => {
+            let top = &layout.blocks[b.branch as usize];
+            let own = look.branches.iter().position(|&n| n == top.node);
+            own.filter(|_| !matches!(top.what, What::Smaller { .. })).unwrap_or(BRANCHES)
+        }
         (ColorBy::Type, What::Smaller { by_kind, .. }) => disk::largest(by_kind),
         (ColorBy::Age, What::Smaller { by_age, .. }) => disk::largest(by_age),
         (ColorBy::Type, _) => disk::largest(&disk.by_kind(b.node)),
@@ -302,12 +351,12 @@ pub fn color(palette: &Palette, by: ColorBy, category: usize) -> Color32 {
     }
 }
 
-fn fill(disk: &Disk, b: &Block, look: Look, palette: &Palette) -> Color32 {
+fn fill(disk: &Disk, layout: &Layout, b: &Block, look: Look, palette: &Palette) -> Color32 {
     if matches!(b.what, What::Folder { .. }) {
         let d = usize::from(b.depth);
         return palette.frames[if d < 3 { d } else { 2 + d % 2 }];
     }
-    let category = category(disk, b, look.by);
+    let category = category(disk, layout, b, look);
     let color = color(palette, look.by, category);
     if look.highlight.is_some_and(|h| h != category) { mix(palette.window, color, 0.14) } else { color }
 }
@@ -319,7 +368,7 @@ fn mesh(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palette)
         let stripes = matches!(b.what, What::Smaller { .. }) && side >= 6.0;
         Instance {
             rect: [b.rect.x, b.rect.y, b.rect.w, b.rect.h],
-            color: fill(disk, b, look, palette).to_array(),
+            color: fill(disk, layout, b, look, palette).to_array(),
             style: [radius, f32::from(u8::from(stripes))],
         }
     });
@@ -333,7 +382,7 @@ fn labels(disk: &Disk, layout: &Layout, scale: f32, look: Look, palette: &Palett
         if w < 44.0 || h < 17.0 {
             continue;
         }
-        let ink = theme::ink_on(fill(disk, b, look, palette));
+        let ink = theme::ink_on(fill(disk, layout, b, look, palette));
         let mut add =
             |dx: f32, dy: f32, width: f32, text: String, font: FontId, color: Color32, right: bool| {
                 out.push(Label {
@@ -490,8 +539,7 @@ mod tests {
     #[ignore = "prints how long a frame takes while resizing with three million files"]
     fn resizing() {
         let disk = crate::synthetic::disk(3_000_000);
-        let view =
-            View { location: disk.tree.root, selected: None, color_by: ColorBy::Type, highlight: None };
+        let view = View::new(disk.tree.root);
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut map = Treemap::default();

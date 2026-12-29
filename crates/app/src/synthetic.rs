@@ -3,7 +3,10 @@
 
 use crate::disk::Disk;
 use fx_index::Tree;
+use fx_index::model::Model;
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FileEntry, Link, ROOT_RECORD};
+use fx_volume::journal::{Changes, Position};
+use std::collections::VecDeque;
 
 const KB: u64 = 1 << 10;
 const MB: u64 = 1 << 20;
@@ -89,6 +92,66 @@ impl Maker {
             let size = self.size(from, to);
             self.file(at, &name, size);
         }
+    }
+}
+
+/// The made-up drive while someone uses it: a download, a program that writes
+/// and deletes small files, and now and then a folder of videos that comes and goes.
+pub struct Busy {
+    model: Model,
+    /// How far the changes were passed on.
+    seen: usize,
+    steps: usize,
+    download: Option<(u32, u64)>,
+    small: VecDeque<u32>,
+    videos: Option<u32>,
+}
+
+impl Busy {
+    pub fn new(target: u32) -> Self {
+        let model = Model::of(&batch(target), NOW, 1);
+        Self { model, seen: 0, steps: 0, download: None, small: VecDeque::new(), videos: None }
+    }
+
+    /// What has changed after a quarter of a second.
+    pub fn next(&mut self) -> Changes {
+        let find = |m: &Model, path: &[&str]| path.iter().try_fold(ROOT_RECORD, |at, name| m.find(at, name));
+        let model = &mut self.model;
+        let user = find(model, &["Users", "Anna"]).expect("is there");
+        let downloads = model.find(user, "Downloads").expect("is there");
+        self.steps += 1;
+        let (file, size) = *self.download.get_or_insert_with(|| {
+            (model.create(downloads, &format!("backup {}.zip.part", self.steps), false, 0), 0)
+        });
+        let size = size + 150 * MB + model.below(100 << 20) as u64;
+        model.resize(file, size);
+        self.download = Some((file, size));
+        if size > 20 * GB {
+            model.rename(file, downloads, &format!("backup {}.zip", self.steps));
+            self.download = None;
+        }
+        let temp = find(model, &["Users", "Anna", "AppData", "Local", "Temp"]).expect("is there");
+        for i in 0..model.below(20) {
+            let size = 1 << model.below(24);
+            self.small.push_back(model.create(temp, &format!("{}-{i}.tmp", self.steps), false, size));
+        }
+        while self.small.len() > 100 {
+            model.delete(self.small.pop_front().expect("has some"));
+        }
+        if self.steps.is_multiple_of(16) {
+            if let Some(videos) = self.videos.take() {
+                model.delete(videos);
+            } else {
+                let folder = model.create(user, &format!("Export {}", self.steps), true, 0);
+                for i in 1..=8 {
+                    model.create(folder, &format!("clip {i}.mp4"), false, 4 * GB / i);
+                }
+                self.videos = Some(folder);
+            }
+        }
+        let (records, now) = model.changes(self.seen..model.end());
+        self.seen = model.end();
+        Changes { records, now, position: Position { journal: 1, next: self.seen as u64 }, up_to_date: true }
     }
 }
 

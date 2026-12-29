@@ -203,6 +203,11 @@ impl Disk {
         self.fixed.slot.get(folder as usize).filter(|&&s| s & FILE == 0).map(|&s| s as usize)
     }
 
+    /// Whether it can be reached from the root.
+    pub fn is_there(&self, node: u32) -> bool {
+        self.fixed.slot[node as usize] != NONE
+    }
+
     pub fn is_folder(&self, node: u32) -> bool {
         self.fixed.slot[node as usize] & FILE == 0
     }

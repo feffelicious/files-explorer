@@ -1,37 +1,79 @@
 //! What uses the space in the current location.
 
-use crate::disk::{AGE_LABELS, Disk, count_text, size_text};
+use crate::disk::{AGE_LABELS, Disk, News, count_text, size_text};
 use crate::kinds;
+use crate::layout::follow;
+use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::treemap::{self, BRANCHES, clipped, percent, text_at};
 use crate::{Action, ColorBy, View};
 use eframe::egui::{self, Align2, Color32, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use fx_index::NONE;
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::time::{Duration, Instant};
 
 const LISTED: usize = 6;
+/// How often the lists change while the drive is in use.
+const EVERY: Duration = Duration::from_secs(1);
 
+/// Nothing until it is drawn for the first time.
+#[derive(Default)]
 pub struct Summary {
     disk: u64,
     location: u32,
-    /// The location's own children, largest first.
-    branches: Vec<u32>,
+    /// The folder that the colours by folder are for.
+    inside: u32,
+    /// Everything directly inside it that has no colour of its own.
+    others: u64,
     folders: Vec<u32>,
     files: Vec<u32>,
+    outdated: bool,
+    pace: Pace,
 }
 
 impl Summary {
-    pub fn new(disk: &Disk, location: u32) -> Self {
-        let inside = crate::layout::follow(disk, location);
+    /// The drive has changed.
+    pub fn update(&mut self, news: &News) {
+        self.outdated |= news.is_about(self.location);
+        if self.folders.iter().chain(&self.files).any(|n| news.gone.contains(n)) {
+            self.pace = Pace::default();
+        }
+    }
+
+    pub fn fill(&mut self, disk: &Disk, view: &mut View) {
+        let start = Instant::now();
+        let inside = follow(disk, view.location);
         let mut branches: Vec<u32> = disk.children(inside).collect();
-        branches.sort_unstable_by_key(|&n| (std::cmp::Reverse(disk.bytes(n)), n));
+        branches.sort_unstable_by_key(|&n| (Reverse(disk.bytes(n)), n));
+        // Each keeps its colour for as long as it is there, also when others get larger.
+        if (self.disk, self.location, self.inside) != (disk.id, view.location, inside) {
+            view.branches = [NONE; BRANCHES];
+        }
+        for colored in &mut view.branches {
+            if !branches.contains(colored) {
+                *colored = NONE;
+            }
+        }
+        for i in 0..BRANCHES {
+            if view.branches[i] == NONE {
+                let next = branches.iter().find(|n| !view.branches.contains(n));
+                view.branches[i] = next.copied().unwrap_or(NONE);
+            }
+        }
+        let others = branches.iter().filter(|n| !view.branches.contains(n)).map(|&n| disk.bytes(n)).sum();
         let folders = branches.iter().filter(|&&n| disk.is_folder(n) && disk.bytes(n) > 0).take(LISTED);
-        let folders = folders.map(|&n| pass_through(disk, n)).collect();
-        Self { disk: disk.id, location, folders, files: largest_files(disk, location, LISTED), branches }
+        self.folders = folders.map(|&n| pass_through(disk, n)).collect();
+        self.files = largest_files(disk, view.location, LISTED);
+        (self.disk, self.location, self.inside, self.others) = (disk.id, view.location, inside, others);
+        self.outdated = false;
+        self.pace.done(start, EVERY);
     }
 
     pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &mut View) -> Option<Action> {
-        if self.location != view.location || self.disk != disk.id {
-            *self = Self::new(disk, view.location);
+        let another = (self.location, self.disk) != (view.location, disk.id);
+        if another || self.outdated && self.pace.is_due(ui.ctx()) {
+            self.fill(disk, view);
         }
         let palette = theme::palette(ui.visuals().dark_mode);
         let scroll = egui::ScrollArea::vertical().auto_shrink(false);
@@ -131,17 +173,17 @@ impl Summary {
                 AGE_LABELS.iter().enumerate().map(|(i, l)| (i, (*l).to_owned(), t[i])).collect()
             }
             ColorBy::Folder => {
-                let own = self.branches.iter().take(BRANCHES).enumerate();
-                let rest = self.branches.iter().skip(BRANCHES).map(|&n| disk.bytes(n)).sum();
-                own.map(|(i, &n)| (i, disk.name(n), disk.bytes(n)))
-                    .chain([(BRANCHES, "Everything else".to_owned(), rest)])
-                    .collect()
+                let own = view.branches.iter().enumerate().filter(|(_, n)| **n != NONE);
+                let mut own: Vec<_> = own.map(|(i, &n)| (i, disk.name(n), disk.bytes(n))).collect();
+                own.sort_by_key(|(_, _, bytes)| Reverse(*bytes));
+                own.push((BRANCHES, "Everything else".to_owned(), self.others));
+                own
             }
         };
         rows.retain(|(_, _, bytes)| *bytes > 0);
         if view.color_by == ColorBy::Type {
             // Colours belong to types, so sorting does not change them.
-            rows.sort_by_key(|(i, _, bytes)| (*i == kinds::Kind::Other as usize, std::cmp::Reverse(*bytes)));
+            rows.sort_by_key(|(i, _, bytes)| (*i == kinds::Kind::Other as usize, Reverse(*bytes)));
         }
         let total: u64 = rows.iter().map(|r| r.2).sum();
         self.stack(ui, view, palette, &rows, total);
@@ -315,8 +357,9 @@ mod tests {
     #[test]
     fn top_folders_skip_the_ones_that_only_lead_on() {
         let disk = crate::synthetic::disk(40_000);
-        let names: Vec<String> =
-            Summary::new(&disk, disk.tree.root).folders.iter().map(|&n| disk.name(n)).collect();
+        let (mut summary, mut view) = (Summary::default(), View::new(disk.tree.root));
+        summary.fill(&disk, &mut view);
+        let names: Vec<String> = summary.folders.iter().map(|&n| disk.name(n)).collect();
         assert!(
             names.contains(&"Game Library".to_owned()) && names.contains(&"Anna".to_owned()),
             "{names:?}"

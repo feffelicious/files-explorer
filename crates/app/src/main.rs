@@ -5,11 +5,13 @@
 #[cfg(windows)]
 mod check;
 mod disk;
+mod follow;
 mod gpu;
 mod graphics;
 mod kinds;
 mod layout;
 mod measure;
+mod pace;
 mod query;
 mod scan;
 mod search;
@@ -25,6 +27,7 @@ mod window;
 use disk::{Disk, count_text, size_text};
 use eframe::egui::{self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, Ui, pos2, vec2};
 use eframe::wgpu;
+use follow::State;
 use graphics::Launch;
 use measure::Measure;
 use scan::{Access, Event, Found, How, Job, Target, Why};
@@ -163,6 +166,16 @@ impl App {
         self.job = Some(Job::start(target, self.access.clone(), move || ctx.request_repaint()));
     }
 
+    /// Reads a drive again if more has changed than anybody kept track of.
+    fn catch_up(&mut self, ctx: &egui::Context) {
+        if self.job.is_none()
+            && let Some(w) = self.windows.iter_mut().find_map(|w| w.has_fallen_behind().then_some(w))
+        {
+            let target = w.target.clone();
+            self.scan(ctx, target);
+        }
+    }
+
     fn receive(&mut self) {
         while let Some((event, target)) = self.job.as_ref().and_then(|j| Some((j.event()?, j.target.clone())))
         {
@@ -292,7 +305,9 @@ impl App {
                 say(ui, &format!("It could not be read again, so this is the earlier scan. {why}"));
                 wish = buttons(ui, &[("Hide", Wish::Hide), ("Try again", Wish::ScanAgain)]);
             } else if let Some(job) = self.running() {
-                say(ui, &format!("Reading {}", job.target.name()));
+                let behind = self.window().is_some_and(|w| w.behind);
+                let why = if behind { " again, as more has changed than Windows kept track of" } else { "" };
+                say(ui, &format!("Reading {}{why}", job.target.name()));
                 ui.add_space(8.0);
                 if let Some(fraction) = job.status().fraction {
                     start::progress_bar(ui, 200.0, fraction);
@@ -373,13 +388,19 @@ impl App {
                 }
                 return;
             };
+            if let Some(state) = w.state() {
+                live(ui, state);
+            }
             let root = w.disk.tree.root;
             if w.disk.is_filtered() {
                 let [found, all] = [&*w.disk, w.whole()].map(|d| count_text(d.files(root).into()));
                 let bytes = size_text(w.disk.bytes(root));
                 ui.label(text(format!("{found} of {all} files match, {bytes}")));
             } else {
-                ui.label(text(format!("{} files and folders", count_text(w.disk.tree.len() as u64))));
+                ui.label(text(format!(
+                    "{} files and folders",
+                    count_text(w.disk.tree.len() as u64 - u64::from(w.disk.tree.dead))
+                )));
             }
             if w.how == How::MadeUp {
                 ui.label(text("Made-up drive, for trying out the design".into()));
@@ -541,6 +562,29 @@ impl App {
     }
 }
 
+/// Whether changes on the drive show up by themselves.
+fn live(ui: &mut Ui, state: &State) {
+    let palette = theme::palette(ui.visuals().dark_mode);
+    let (label, on, hint) = match state {
+        State::CatchingUp => ("Catching up", false, "What changed during the scan is still to come."),
+        State::Live => ("Live", true, "What changes on the drive shows up by itself."),
+        State::Behind => ("Not live", false, "It has to be read again."),
+        State::Ended(why) => ("Not live", false, why.as_str()),
+    };
+    let text = RichText::new(label).font(theme::regular(12.0)).color(palette.quiet);
+    let row = ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
+        if on {
+            ui.painter().circle_filled(dot.center(), 3.5, palette.accent);
+        } else {
+            ui.painter().circle_stroke(dot.center(), 3.0, egui::Stroke::new(1.2, palette.quiet));
+        }
+        ui.label(text);
+    });
+    row.response.on_hover_text(hint);
+}
+
 /// How far to trust the numbers.
 fn accuracy(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
     let Some(rest) = w.unaccounted() else { return };
@@ -588,9 +632,10 @@ impl eframe::App for App {
             self.launch.shown();
         }
         self.receive();
-        self.windows.iter_mut().for_each(Window::update);
         let work = frame.info().cpu_usage;
         let ctx = ui.ctx().clone();
+        self.windows.iter_mut().for_each(|w| w.update(&ctx));
+        self.catch_up(&ctx);
         self.arrivals(&ctx);
         self.set_title(&ctx);
         if self.job.is_some() {
@@ -605,7 +650,13 @@ impl eframe::App for App {
                 None => {
                     let scan = (w.complete && w.how != How::MadeUp).then_some(w.took);
                     let setting = setting(&self.gpu, &w.disk, &ctx);
-                    let report = m.report(w.whole(), setting, self.launch.text(), scan);
+                    let mut report = m.report(w.whole(), setting, self.launch.text(), scan);
+                    if !w.slowest.is_zero() {
+                        let slowest = w.slowest.as_secs_f32() * 1000.0;
+                        report
+                            .others
+                            .push(format!("Changes on the drive took {slowest:.1} ms of a frame at most."));
+                    }
                     self.measure = None;
                     if self.test {
                         let _ = std::fs::write("files-explorer-test.txt", report.text());
@@ -803,6 +854,7 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
             "--light" => all.theme = Some(egui::Theme::Light),
             "--made-up" => all.made_up = Some(number()),
             "--files" => all.open = Some(Target::MadeUp(number())),
+            "--busy" => all.open = Some(Target::Busy(number())),
             "--image" => all.open = args.next().map(|path| Target::Image(path.into())),
             path => match Target::from_path(Path::new(path)) {
                 Ok(target) => all.open = Some(target),

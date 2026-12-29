@@ -1,8 +1,11 @@
 //! The result of one scan and how the user looks at it.
 
-use crate::disk::Disk;
+use crate::disk::{self, Disk, News};
+use crate::follow::{Follow, State};
+use crate::pace::Pace;
 use crate::scan::{Found, How, Target};
 use crate::search::Search;
+use crate::treemap::BRANCHES;
 use crate::views::{Lists, Pane};
 use crate::{layout, summary, theme, tree, treemap};
 use eframe::egui::{self, RichText, Ui};
@@ -10,6 +13,11 @@ use fx_index::NONE;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Changes on the drive may take this long in one frame.
+const AT_ONCE: Duration = Duration::from_millis(4);
+/// How often to search again while the drive is in use.
+const SEARCH_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorBy {
@@ -24,6 +32,15 @@ pub struct View {
     pub selected: Option<u32>,
     pub color_by: ColorBy,
     pub highlight: Option<usize>,
+    /// The folders that have a colour of their own, when colouring by folder.
+    pub branches: [u32; BRANCHES],
+}
+
+impl View {
+    pub fn new(location: u32) -> Self {
+        let branches = [NONE; BRANCHES];
+        Self { location, selected: None, color_by: ColorBy::Type, highlight: None, branches }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +68,15 @@ pub struct Window {
     /// What the panes show: everything, or what the search finds.
     pub disk: Arc<Disk>,
     pub search: Search,
+    /// The drive has changed since the search.
+    outdated: bool,
+    pace: Pace,
+    /// Tells what changes on the drive.
+    follow: Option<Follow>,
+    /// Being read again, as more has changed than Windows kept track of.
+    pub behind: bool,
+    /// The longest time that a frame has spent on changes.
+    pub slowest: Duration,
     pub how: How,
     pub complete: bool,
     pub took: Duration,
@@ -67,14 +93,19 @@ pub struct Window {
 
 impl Window {
     pub fn new(target: Target, found: Found) -> Self {
-        let Found { disk, how, took, complete } = found;
+        let Found { disk, how, took, complete, follow } = found;
         let disk = Arc::new(disk);
         let root = disk.tree.root;
         Self {
-            view: View { location: root, selected: None, color_by: ColorBy::Type, highlight: None },
+            view: View::new(root),
             tree: tree::Tree::new(&disk),
             treemap: Default::default(),
-            summary: summary::Summary::new(&disk, root),
+            summary: summary::Summary::default(),
+            outdated: false,
+            pace: Pace::default(),
+            follow,
+            behind: false,
+            slowest: Duration::ZERO,
             finished: Instant::now(),
             notice_hidden: false,
             target,
@@ -106,7 +137,6 @@ impl Window {
         self.view.highlight = old.view.highlight;
         let open = old.tree.expanded().filter_map(|n| same.get(&n).copied());
         self.tree.continue_from(&old.tree, &self.disk, open, self.view.selected);
-        self.summary = summary::Summary::new(&self.disk, self.view.location);
     }
 
     /// Everything there is, without the search.
@@ -120,11 +150,90 @@ impl Window {
         }
     }
 
+    /// Whether changes on the drive show up, if it is possible at all.
+    pub fn state(&self) -> Option<&State> {
+        self.follow.as_ref().map(|f| &f.state)
+    }
+
+    /// Whether it has to be read again. Says so only once.
+    pub fn has_fallen_behind(&mut self) -> bool {
+        let Some(follow) = self.follow.as_mut().filter(|f| f.state == State::Behind) else { return false };
+        follow.state = State::Ended("More has changed than Windows kept track of.".into());
+        self.behind = true;
+        true
+    }
+
     /// Call once per frame.
-    pub fn update(&mut self) {
-        if let Some(disk) = self.search.found() {
-            self.disk = disk;
+    pub fn update(&mut self, ctx: &egui::Context) {
+        if let Some((mut found, again)) = self.search.found() {
+            if again {
+                // To the panes it is the same one, with other contents.
+                (found.id, found.version) = (self.disk.id, self.disk.version + 1);
+                self.disk = Arc::new(found);
+                self.pace.done(Instant::now(), SEARCH_EVERY);
+                self.tell(&News { all: true, ..News::default() });
+            } else {
+                self.disk = Arc::new(found);
+            }
         }
+        self.apply(ctx);
+        if self.outdated && self.disk.is_filtered() && self.pace.is_due(ctx) {
+            self.outdated = false;
+            self.search.again(&self.whole, ctx);
+        }
+    }
+
+    /// Applies what has changed on the drive, as much as there is time for in one frame.
+    fn apply(&mut self, ctx: &egui::Context) {
+        let Some(mut follow) = self.follow.take() else { return };
+        let start = Instant::now();
+        let mut any = false;
+        while start.elapsed() < AT_ONCE {
+            let Some(fresh) = follow.next() else { break };
+            let way = self.disk.ancestors(self.view.location);
+            let changes = &fresh.changes;
+            let up_to_date = changes.up_to_date;
+            let news = if changes.records.is_empty() {
+                Some(News::default())
+            } else {
+                any = true;
+                disk::apply(&mut self.whole, &mut self.disk, &mut follow.live, changes, fresh.capacity)
+            };
+            let Some(news) = news else {
+                // Something in the background still uses the old state.
+                follow.put_back(fresh);
+                ctx.request_repaint_after(Duration::from_millis(5));
+                break;
+            };
+            if up_to_date {
+                follow.state = State::Live;
+            }
+            self.outdated |= any;
+            self.keep_place(&news, &way);
+            self.tell(&news);
+        }
+        if any {
+            self.slowest = self.slowest.max(start.elapsed());
+        }
+        self.follow = Some(follow);
+    }
+
+    fn tell(&mut self, news: &News) {
+        self.tree.update(news);
+        self.treemap.update(news);
+        self.summary.update(news);
+        self.lists.update(news);
+    }
+
+    /// Leaves a folder that is gone, and nothing selected that is. `way` leads to
+    /// the folder that was shown before.
+    fn keep_place(&mut self, news: &News, way: &[u32]) {
+        let there = |n: &u32| !news.gone.contains(n) && self.disk.is_there(*n);
+        if !there(&self.view.location) {
+            let last = way.iter().rev().copied().find(|n| there(n) && self.disk.is_folder(*n));
+            self.view.location = last.unwrap_or(self.disk.tree.root);
+        }
+        self.view.selected = self.view.selected.filter(there);
     }
 
     /// The folder with this path below the root. Upper and lower case do not matter.
@@ -251,7 +360,10 @@ mod tests {
     fn window(files: u32) -> Window {
         let disk = crate::synthetic::disk(files);
         let how = How::FolderByFolder(Why::NoOtherWay);
-        Window::new(Target::MadeUp(files), Found { disk, how, took: Duration::ZERO, complete: true })
+        Window::new(
+            Target::MadeUp(files),
+            Found { disk, how, took: Duration::ZERO, complete: true, follow: None },
+        )
     }
 
     #[test]
@@ -292,7 +404,7 @@ mod tests {
         let at = tree.name_offset[anna as usize] as usize;
         tree.names[at] = b'E';
         let disk = Disk::new("C:".into(), tree, crate::synthetic::NOW);
-        let found = Found { disk, how: How::MadeUp, took: Duration::ZERO, complete: true };
+        let found = Found { disk, how: How::MadeUp, took: Duration::ZERO, complete: true, follow: None };
         let mut new = Window::new(Target::MadeUp(20_000), found);
         new.continue_from(&old);
         assert_eq!(new.view.location, users);

@@ -20,11 +20,15 @@ pub struct Search {
     /// What is wrong with the text. Meanwhile the last filter stays.
     problem: Option<String>,
     job: Option<Job>,
+    /// What is searched for now.
+    query: Option<Arc<Query>>,
 }
 
 struct Job {
     result: Receiver<Disk>,
     stop: Arc<AtomicBool>,
+    /// The same search as before, in a drive that has changed.
+    again: bool,
 }
 
 impl Drop for Job {
@@ -42,8 +46,8 @@ impl Search {
     /// panes do not show everything for a moment.
     pub fn take_over(&mut self, text: &str, whole: &Disk) -> Option<Disk> {
         text.clone_into(&mut self.text);
-        let query = Query::parse(text).ok().filter(|q| !q.is_empty())?;
-        whole.filter(&query, &AtomicBool::new(false))
+        self.query = Query::parse(text).ok().filter(|q| !q.is_empty()).map(Arc::new);
+        whole.filter(self.query.as_ref()?, &AtomicBool::new(false))
     }
 
     /// Changes what is searched for. Gives the answer if there is nothing to look for.
@@ -58,9 +62,23 @@ impl Search {
         };
         self.problem = None;
         self.job = None;
-        if query.is_empty() {
+        self.query = (!query.is_empty()).then(|| Arc::new(query));
+        if self.query.is_none() {
             return Some(whole.clone());
         }
+        self.start(whole, ctx, false);
+        None
+    }
+
+    /// Searches for the same once more, unless it does so already.
+    pub fn again(&mut self, whole: &Arc<Disk>, ctx: &egui::Context) {
+        if self.job.is_none() {
+            self.start(whole, ctx, true);
+        }
+    }
+
+    fn start(&mut self, whole: &Arc<Disk>, ctx: &egui::Context, again: bool) {
+        let Some(query) = self.query.clone() else { return };
         let (send, result) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (whole, ctx, stopped) = (whole.clone(), ctx.clone(), stop.clone());
@@ -70,15 +88,15 @@ impl Search {
                 ctx.request_repaint();
             }
         });
-        self.job = Some(Job { result, stop });
-        None
+        self.job = Some(Job { result, stop, again });
     }
 
-    /// The matches, once they are found.
-    pub fn found(&mut self) -> Option<Arc<Disk>> {
-        let found = self.job.as_ref()?.result.try_recv().ok()?;
+    /// The matches, once they are found, and whether that is the same search as before.
+    pub fn found(&mut self) -> Option<(Disk, bool)> {
+        let job = self.job.as_ref()?;
+        let found = (job.result.try_recv().ok()?, job.again);
         self.job = None;
-        Some(Arc::new(found))
+        Some(found)
     }
 
     /// Gives the text if it changed.
