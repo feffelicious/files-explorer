@@ -1,11 +1,11 @@
-use crate::{Item, Refusal, Wide, is_plain, split};
+use crate::{Bin, Item, Refusal, Wide, is_plain, split};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,12 +14,16 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{CloseHandle, E_ABORT, E_ACCESSDENIED, E_FAIL, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetDiskFreeSpaceExW,
+    GetDriveTypeW, GetFileInformationByHandle, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent,
@@ -34,8 +38,8 @@ use windows::Win32::UI::Shell::{
     FOF_NO_CONNECTED_ELEMENTS, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation,
     IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, ILFindLastID, ILFree,
     IShellItem, SEE_MASK_INVOKEIDLIST, SHCreateItemFromParsingName, SHELLEXECUTEINFOW,
-    SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_DESKTOPABSOLUTEPARSING, ShellExecuteExW,
-    TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    SHOpenFolderAndSelectItems, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW,
+    SIGDN_DESKTOPABSOLUTEPARSING, ShellExecuteExW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE,
@@ -167,6 +171,7 @@ fn execute(verb: PCWSTR, file: &[u16], parameters: Option<&[u16]>, mask: u32) ->
 
 /// Opens a file with its program, as a double click in Explorer does.
 pub fn open(path: &[u16]) -> io::Result<()> {
+    fs::symlink_metadata(to_path(path))?;
     let path = path.to_vec();
     let elevated = is_elevated();
     there(move || {
@@ -236,7 +241,7 @@ pub fn reveal(paths: &[Wide]) -> io::Result<()> {
 /// What has happened so far. Paths are in lower case.
 #[derive(Default)]
 struct Seen {
-    /// The Recycle Bin does not take this one.
+    /// There is no Recycle Bin for this one.
     stopped: Option<String>,
     /// How it went, and whether it is in the Recycle Bin.
     done: HashMap<String, (HRESULT, bool)>,
@@ -379,9 +384,8 @@ fn refusal(code: HRESULT) -> Refusal {
         | COPYENGINE_E_ACCESS_DENIED_SRC
         | COPYENGINE_E_ACCESS_DENIED_DEST
         | E_ACCESSDENIED => Refusal::NeedsRights,
-        COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
-        | COPYENGINE_E_RECYCLE_FORCE_NUKE
-        | COPYENGINE_E_RECYCLE_BIN_NOT_FOUND => Refusal::NotRecyclable,
+        COPYENGINE_E_RECYCLE_SIZE_TOO_BIG => Refusal::TooLarge,
+        COPYENGINE_E_RECYCLE_FORCE_NUKE | COPYENGINE_E_RECYCLE_BIN_NOT_FOUND => Refusal::NoBin,
         COPYENGINE_E_RECYCLE_PATH_TOO_LONG
         | COPYENGINE_E_PATH_TOO_DEEP_SRC
         | COPYENGINE_E_PATH_TOO_DEEP_DEST => Refusal::TooLong,
@@ -418,10 +422,7 @@ fn check(item: &Item) -> Result<(), Refusal> {
         .share_mode(7)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(to_path(&item.path));
-    let file = file.map_err(|e| match e.raw_os_error() {
-        Some(code) => refusal(HRESULT::from_win32(code as u32)),
-        None => Refusal::Other(e.to_string()),
-    })?;
+    let file = file.map_err(|e| reason(&e))?;
     let mut about = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the file is open, and the buffer has the right type.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }
@@ -434,12 +435,127 @@ fn check(item: &Item) -> Result<(), Refusal> {
     if same && is_dir == item.is_dir { Ok(()) } else { Err(Refusal::Different) }
 }
 
+/// A number that Windows keeps about the user or the PC.
+fn number(place: HKEY, key: &str, name: &str) -> Option<u32> {
+    let [key, name] = [key, name].map(|t| ended(&t.encode_utf16().collect::<Vec<_>>()));
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let (key, name) = (PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+    // SAFETY: the texts end in a zero, and the buffer is as large as said.
+    let result = unsafe {
+        let value = Some((&raw mut value).cast());
+        RegGetValueW(place, key, name, RRF_RT_REG_DWORD, None, value, Some(&mut size))
+    };
+    result.is_ok().then_some(value)
+}
+
+/// The Recycle Bin that something with this path would go to, if there is one.
+///
+/// Windows does not say beforehand if something is too large for it, and then
+/// deletes it for good. So this looks at the same settings as Windows does.
+pub fn bin_for(path: &[u16]) -> Option<Bin> {
+    const FIXED: u32 = 3;
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\";
+    const POLICIES: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    let path = ended(path);
+    let mut root = vec![0u16; path.len() + 8];
+    let mut volume = [0u16; 64];
+    let mut size = 0u64;
+    let mut inside = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    // SAFETY: all texts end in a zero, and the buffers are as large as their slices say.
+    unsafe {
+        GetVolumePathNameW(PCWSTR(path.as_ptr()), &mut root).ok()?;
+        let root = PCWSTR(root.as_ptr());
+        // Others have none, or one that behaves in another way.
+        if GetDriveTypeW(root) != FIXED {
+            return None;
+        }
+        GetVolumeNameForVolumeMountPointW(root, &mut volume).ok()?;
+        GetDiskFreeSpaceExW(root, None, Some(&mut size), None).ok()?;
+        // This also has Windows work out how large it is to be, if it was never used.
+        SHQueryRecycleBinW(root, &mut inside).ok()?;
+    }
+    let volume = String::from_utf16_lossy(&volume);
+    let id = &volume[volume.find('{')?..=volume.find('}')?];
+    let key = format!("{KEY}{id}");
+    let forbidden = |place| number(place, POLICIES, "NoRecycleFiles").is_some_and(|v| v != 0);
+    if number(HKEY_CURRENT_USER, &key, "NukeOnDelete").is_some_and(|v| v != 0)
+        || forbidden(HKEY_CURRENT_USER)
+        || forbidden(HKEY_LOCAL_MACHINE)
+    {
+        return None;
+    }
+    // Without a setting it is at least one part in twenty of the drive.
+    let own = number(HKEY_CURRENT_USER, &key, "MaxCapacity").map(|mb| u64::from(mb) << 20);
+    let mut capacity = own.unwrap_or(size / 25);
+    for place in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        if let Some(percent) = number(place, POLICIES, "RecycleBinSize") {
+            capacity = capacity.min(size / 100 * u64::from(percent));
+        }
+    }
+    // The structure has no gaps, so its fields can only be copied.
+    let holds = { inside.i64Size };
+    Some(Bin { capacity, holds: holds.try_into().unwrap_or(0) })
+}
+
+/// Length of a file, or of everything in a folder.
+fn length(path: PathBuf) -> io::Result<u64> {
+    let mut total = 0;
+    let about = fs::symlink_metadata(&path)?;
+    let leads_elsewhere = |m: &fs::Metadata| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
+    if !about.is_dir() || leads_elsewhere(&about) {
+        return Ok(about.len());
+    }
+    // In this form there is no limit for the length.
+    let mut todo = vec![fs::canonicalize(path)?];
+    while let Some(folder) = todo.pop() {
+        for file in fs::read_dir(folder)? {
+            let file = file?;
+            let about = file.metadata()?;
+            if about.is_dir() && !leads_elsewhere(&about) {
+                todo.push(file.path());
+            } else {
+                total += about.len();
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn reason(e: &io::Error) -> Refusal {
+    match e.raw_os_error() {
+        Some(code) => refusal(HRESULT::from_win32(code as u32)),
+        None => Refusal::Other(e.to_string()),
+    }
+}
+
+/// Refuses what the Recycle Bin has no room for, also together with what comes before.
+fn check_room(items: &[Item], results: &mut [Option<Result<(), Refusal>>]) {
+    let mut bins = HashMap::<Vec<u16>, (Option<Bin>, u64)>::new();
+    for (item, result) in items.iter().zip(results).filter(|(_, r)| r.is_none()) {
+        // Another drive can be inside a folder, so what matters is the folder it is in.
+        let end = item.path.iter().rposition(|&u| u == u16::from(b'\\')).unwrap_or(0);
+        let folder = &item.path[..=end];
+        let (bin, taken) = bins.entry(folder.to_vec()).or_insert_with(|| (bin_for(folder), 0));
+        let Some(bin) = bin else {
+            *result = Some(Err(Refusal::NoBin));
+            continue;
+        };
+        match length(to_path(&item.path)) {
+            Ok(bytes) if bytes + *taken <= bin.limit() => *taken += bytes,
+            Ok(_) => *result = Some(Err(Refusal::TooLarge)),
+            Err(e) => *result = Some(Err(reason(&e))),
+        }
+    }
+}
+
 /// Moves everything to the Recycle Bin that can be moved there, without asking
 /// anything, and tells for each how it went. Takes its time for large folders.
 pub fn recycle(items: &[Item]) -> Vec<Result<(), Refusal>> {
     let work = || {
         let _com = Com::new();
         let mut results: Vec<_> = items.iter().map(|item| check(item).err().map(Err)).collect();
+        check_room(items, &mut results);
         loop {
             let left = results.iter().filter(|r| r.is_none()).count();
             if left == 0 {
@@ -498,11 +614,12 @@ fn attempt(items: &[Item], results: &mut [Option<Result<(), Refusal>>]) -> windo
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
         });
         results[i] = match seen.done.get(&name) {
-            _ if stopped => Some(Err(Refusal::NotRecyclable)),
+            _ if stopped => Some(Err(Refusal::NoBin)),
             Some((code, true)) if code.is_ok() => Some(Ok(())),
-            // This must not happen, as what the Recycle Bin does not take is stopped before.
+            // This must not happen, as nothing gets here that the Recycle Bin does not take.
             Some((code, false)) if code.is_ok() => {
-                Some(Err(Refusal::Other("Windows did not put it in the Recycle Bin.".into())))
+                let why = "Windows deleted it for good instead of moving it to the Recycle Bin.";
+                Some(Err(Refusal::Other(why.into())))
             }
             Some((code, _)) if seen.stopped.is_some() && cancelled.contains(code) => None,
             Some((code, _)) => Some(Err(refusal(*code))),

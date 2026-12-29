@@ -26,11 +26,29 @@ pub struct Item {
     pub record: Option<(u32, u16)>,
 }
 
+/// The Recycle Bin of a drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bin {
+    /// The most that it takes. Windows deletes what is larger for good, and
+    /// also the oldest things in it if there is no room for something new.
+    pub capacity: u64,
+    pub holds: u64,
+}
+
+impl Bin {
+    /// What it takes, a little less than Windows says, to be sure.
+    pub fn limit(&self) -> u64 {
+        self.capacity - self.capacity / 50
+    }
+}
+
 /// Why something was not moved to the Recycle Bin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// The Recycle Bin does not take it, so it would be deleted for good.
-    NotRecyclable,
+    /// The drive has no Recycle Bin, or it is turned off.
+    NoBin,
+    /// The Recycle Bin has no room for it, not even if it were empty.
+    TooLarge,
     InUse,
     /// It takes administrator rights.
     NeedsRights,
@@ -47,10 +65,8 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NotRecyclable => {
-                "The Recycle Bin does not take it. It is too large, or the drive has none. It could only be \
-                 deleted for good."
-            }
+            Self::NoBin => "The drive has no Recycle Bin, or it is turned off.",
+            Self::TooLarge => "It is too large for the Recycle Bin.",
             Self::InUse => "It is open in another program.",
             Self::NeedsRights => "It takes administrator rights.",
             Self::NotThere => "It is not there any more.",
@@ -97,11 +113,11 @@ pub fn split(path: &[u16]) -> (&[u16], Vec<&[u16]>) {
 }
 
 #[cfg(windows)]
-pub use win::{is_elevated, open, open_recycle_bin, properties, recycle, reveal};
+pub use win::{bin_for, is_elevated, open, open_recycle_bin, properties, recycle, reveal};
 
 #[cfg(not(windows))]
 mod elsewhere {
-    use super::{Item, Refusal, Wide};
+    use super::{Bin, Item, Refusal, Wide};
     use std::io;
 
     fn none() -> io::Result<()> {
@@ -126,6 +142,10 @@ mod elsewhere {
 
     pub fn open_recycle_bin() -> io::Result<()> {
         none()
+    }
+
+    pub fn bin_for(_: &[u16]) -> Option<Bin> {
+        None
     }
 
     pub fn recycle(items: &[Item]) -> Vec<Result<(), Refusal>> {

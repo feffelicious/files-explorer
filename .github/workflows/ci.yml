@@ -140,7 +140,7 @@ jobs:
         run: |
           $failed = $false
           # Windows reads the settings of the Recycle Bin once, so each of these is on its own.
-          $all = @('--'), @('--', '--ignored', 'too_large'), @('--', '--ignored', 'is_off'), @('--', '--ignored', 'windows_open')
+          $all = @('--'), @('--', '--ignored', 'too_large'), @('--', '--ignored', 'makes_way'), @('--', '--ignored', 'is_off'), @('--', '--ignored', 'windows_open')
           foreach ($which in $all) {
             $out = & cargo test --locked -q -p fx-shell --test windows @which --nocapture 2>&1 | Out-String
             if ($LASTEXITCODE -ne 0) { $failed = $true }

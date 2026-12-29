@@ -9,7 +9,7 @@
 use fx_shell::{Item, Refusal, is_elevated, recycle};
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -216,6 +216,18 @@ fn long_paths_go_or_stay_but_do_not_vanish() {
     println!("a long path: {result:?}");
     if result[0].is_ok() {
         assert!(!file.exists());
+        let bin = dir.0.ancestors().last().unwrap().join("$Recycle.Bin");
+        for note in
+            fs::read_dir(bin).unwrap().flatten().flat_map(|d| fs::read_dir(d.path())).flatten().flatten()
+        {
+            if note.file_name().to_str().unwrap().starts_with("$I") {
+                println!(
+                    "{:?} {}",
+                    note.path(),
+                    String::from_utf8_lossy(&fs::read(note.path()).unwrap()).replace('\0', "")
+                );
+            }
+        }
         assert_eq!(in_bin(&plain).len(), 1);
         take_out(&plain);
     } else {
@@ -226,7 +238,7 @@ fn long_paths_go_or_stay_but_do_not_vanish() {
 #[test]
 fn protected_files_stay() {
     let dir = Dir::new();
-    let file = dir.file("closed/a.txt", 5);
+    let file = dir.file(r"closed\a.txt", 5);
     let folder = dir.0.join("closed");
     let access = |change: &[&str]| {
         for path in [&file, &folder] {
@@ -252,12 +264,13 @@ fn network_folders_have_no_recycle_bin() {
         println!("no share to try it with");
         return;
     }
-    assert_eq!(move_all(&[&shared]), [Err(Refusal::NotRecyclable)]);
+    assert_eq!(move_all(&[&shared]), [Err(Refusal::NoBin)]);
     stays(&file);
 }
 
-/// Changes the settings of the Recycle Bin for the drive in FX_DRIVE, and then moves two files there.
-fn with_settings(settings: &[(&str, u32)]) -> (Dir, Vec<Result<(), Refusal>>) {
+/// Changes the settings of the Recycle Bin for the drive in FX_DRIVE, and then moves
+/// files with so many megabytes there, each on its own.
+fn with_settings(settings: &[(&str, u32)], sizes: &[u64]) -> (Dir, Vec<Result<(), Refusal>>) {
     let drive = std::env::var("FX_DRIVE").expect("FX_DRIVE is a drive to change the settings of, like V:\\");
     let out = Command::new("mountvol").args([&drive, "/L"]).output().unwrap();
     let volume = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -269,29 +282,62 @@ fn with_settings(settings: &[(&str, u32)]) -> (Dir, Vec<Result<(), Refusal>>) {
         assert!(Command::new("reg").args(set).output().unwrap().status.success());
     }
     let dir = Dir::on(Path::new(&drive));
-    let (large, small) = (dir.0.join("large.bin"), dir.file("small.txt", 5));
-    File::create(&large).unwrap().set_len(40 << 20).unwrap();
-    let results = move_all(&[&large, &small]);
+    let path = wide(&dir.0);
+    println!("{:?}", fx_shell::bin_for(&path));
+    let mut results = Vec::new();
+    for &size in sizes {
+        let file = dir.0.join(format!("{size}.bin"));
+        File::create(&file).unwrap().set_len(size << 20).unwrap();
+        results.extend(move_all(&[&file]));
+        println!("{:?}", fx_shell::bin_for(&path));
+        assert_eq!(file.exists(), results.last().unwrap().is_err());
+    }
     let out = Command::new("reg").args(["delete", &key, "/f"]).output().unwrap();
     assert!(out.status.success());
-    assert_eq!(large.metadata().unwrap().file_size(), 40 << 20);
     (dir, results)
 }
 
 #[test]
 #[ignore = "changes the settings of the Recycle Bin"]
 fn what_is_too_large_stays() {
-    let (dir, results) = with_settings(&[("NukeOnDelete", 0), ("MaxCapacity", 10)]);
-    assert_eq!(results, [Err(Refusal::NotRecyclable), Ok(())]);
-    take_out(&dir.0.join("small.txt"));
+    let (dir, results) = with_settings(&[("NukeOnDelete", 0), ("MaxCapacity", 100)], &[1, 97, 99, 101, 4000]);
+    assert_eq!(results[..2], [Ok(()), Ok(())]);
+    assert!(results[2..].iter().all(|r| *r == Err(Refusal::TooLarge)));
+    // The first had to go for the second.
+    assert!(in_bin(&dir.0.join("1.bin")).len() <= 1);
+    println!("the first is still there: {}", !in_bin(&dir.0.join("1.bin")).is_empty());
+    assert_eq!(take_out(&dir.0.join("97.bin")), 97 << 20);
+}
+
+#[test]
+#[ignore = "fills the Recycle Bin"]
+fn nothing_makes_way_for_what_comes_with_it() {
+    let (dir, _) = with_settings(&[], &[]);
+    let bin = fx_shell::bin_for(&wide(&dir.0)).unwrap();
+    println!("{bin:?}");
+    // Three that fit only two at a time, and a folder that is too large as a whole.
+    let part = bin.capacity / 5 * 2;
+    let make = |name: &str| {
+        let path = dir.0.join(name);
+        File::create(&path).unwrap().set_len(part).unwrap();
+        path
+    };
+    fs::create_dir(dir.0.join("all")).unwrap();
+    let files = ["a", "b", "c", r"all\1", r"all\2", r"all\3"].map(make);
+    let folder = dir.0.join("all");
+    let results = move_all(&[&files[0], &files[1], &files[2], &folder]);
+    assert_eq!(results, [Ok(()), Ok(()), Err(Refusal::TooLarge), Err(Refusal::TooLarge)]);
+    println!("{:?}", fx_shell::bin_for(&wide(&dir.0)));
+    assert!(files[2].exists() && files[5].exists());
+    assert_eq!([&files[0], &files[1]].map(|p| take_out(p)), [part; 2]);
 }
 
 #[test]
 #[ignore = "changes the settings of the Recycle Bin"]
 fn everything_stays_if_the_recycle_bin_is_off() {
-    let (dir, results) = with_settings(&[("NukeOnDelete", 1), ("MaxCapacity", 1000)]);
-    assert_eq!(results, [Err(Refusal::NotRecyclable), Err(Refusal::NotRecyclable)]);
-    stays(&dir.0.join("small.txt"));
+    let (dir, results) = with_settings(&[("NukeOnDelete", 1), ("MaxCapacity", 1000)], &[1, 40]);
+    assert_eq!(results, [Err(Refusal::NoBin), Err(Refusal::NoBin)]);
+    stays(&dir.0.join("1.bin"));
 }
 
 #[test]
