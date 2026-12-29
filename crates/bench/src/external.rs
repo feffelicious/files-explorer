@@ -1,0 +1,90 @@
+//! Timing other programs, from launch to exit.
+
+use crate::Result;
+use crate::measure::ms;
+use serde::Serialize;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+#[derive(Debug, Serialize)]
+pub struct External {
+    pub name: String,
+    pub runs_ms: Vec<f64>,
+}
+
+pub fn time(command: &mut Command) -> Result<f64> {
+    let start = Instant::now();
+    let status = command.stdout(Stdio::null()).status()?;
+    let elapsed = ms(start.elapsed());
+    if status.success() { Ok(elapsed) } else { Err(format!("the program failed: {status}").into()) }
+}
+
+pub fn time_command(command: &[String], runs: usize) -> Result<()> {
+    let [program, args @ ..] = command else {
+        return Err("time needs a command after --".into());
+    };
+    let mut all = Vec::new();
+    for i in 1..=runs {
+        let t = time(Command::new(program).args(args))?;
+        println!("run {i}: {t:.0} ms");
+        all.push(t);
+    }
+    println!("median: {:.0} ms", median(&all));
+    Ok(())
+}
+
+pub fn median(values: &[f64]) -> f64 {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    match v.len() {
+        0 => f64::NAN,
+        n if n % 2 == 1 => v[n / 2],
+        n => f64::midpoint(v[n / 2 - 1], v[n / 2]),
+    }
+}
+
+/// Times WizTree and our own scan the same way, alternating: start the
+/// program, scan the drive, exit. WizTree is asked to export a list that
+/// matches nothing, so that writing the export costs next to no time.
+pub fn against_wiztree(wiztree: &Path, target: &str, own: &[String], runs: usize) -> Result<Vec<External>> {
+    let export = std::env::temp_dir().join(format!("fxbench-{}.csv", std::process::id()));
+    let this = std::env::current_exe()?;
+    let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+    // The first round only warms up and is not counted.
+    for round in 0..=runs {
+        let mine = time(Command::new(&this).args(["scan", target]).args(own))?;
+        let mut c = Command::new(wiztree);
+        wiztree_args(&mut c, target, &export);
+        let other = time(&mut c);
+        let exported = std::fs::remove_file(&export).is_ok();
+        let other = other?;
+        if !exported {
+            return Err("WizTree exited without writing its export, so its time means nothing".into());
+        }
+        if round > 0 {
+            ours.push(mine);
+            theirs.push(other);
+        }
+    }
+    Ok(vec![
+        External { name: "fxbench scan".into(), runs_ms: ours },
+        External { name: "WizTree".into(), runs_ms: theirs },
+    ])
+}
+
+fn wiztree_args(c: &mut Command, target: &str, export: &Path) {
+    let args = [
+        format!("\"{target}\""),
+        format!("/export=\"{}\"", export.display()),
+        "/admin=1".to_owned(),
+        "/filter=\"fxbench-matches-nothing\"".to_owned(),
+    ];
+    // WizTree expects quotes inside the argument, which normal quoting would escape.
+    #[cfg(windows)]
+    for a in args {
+        std::os::windows::process::CommandExt::raw_arg(c, a);
+    }
+    #[cfg(not(windows))]
+    c.args(args);
+}

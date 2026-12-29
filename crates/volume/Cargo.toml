@@ -1,0 +1,14 @@
+[package]
+name = "fx-volume"
+description = "Reads the MFT from a live Windows volume or a disk image."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fx-ntfs.workspace = true
+crossbeam-channel.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_IO"] }

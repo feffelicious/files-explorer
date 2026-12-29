@@ -1,0 +1,7 @@
+[package]
+name = "fx-ntfs"
+description = "NTFS boot sector, runlist and MFT record parser. No unsafe code, no OS calls."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true

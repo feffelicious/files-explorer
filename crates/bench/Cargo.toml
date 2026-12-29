@@ -1,0 +1,14 @@
+[package]
+name = "fxbench"
+description = "Measures how fast an NTFS volume can be scanned."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fx-index.workspace = true
+fx-ntfs.workspace = true
+fx-volume.workspace = true
+serde.workspace = true
+serde_json.workspace = true

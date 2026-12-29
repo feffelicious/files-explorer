@@ -1,0 +1,10 @@
+[package]
+name = "fx-index"
+description = "Folder tree with totals, built from parsed file records."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fx-ntfs.workspace = true

@@ -1,0 +1,138 @@
+//! Command-line benchmark for scanning NTFS volumes. Only ever reads from the volume.
+
+mod external;
+mod generate;
+mod measure;
+mod report;
+
+use fx_volume::Source;
+use fx_volume::mft::{Mft, Options};
+use std::process::ExitCode;
+
+const HELP: &str = "\
+fxbench: how fast can this NTFS volume be scanned?
+
+  fxbench C:                     Full benchmark. Prints a report and writes fxbench-C.json
+  fxbench C: --wiztree PATH      Same, and also times WizTree64.exe on the same volume
+  fxbench scan C:                One scan, for timing from outside
+  fxbench time --runs 5 -- CMD   Time any other command
+  fxbench gen FILE --files N     Create a synthetic volume image (sparse, about 1.1 KB per file)
+  fxbench list FILE              Print kind, size, size on disk and path of everything in a volume
+
+Options for the full benchmark and for scan:
+  --runs N         Measured runs per method (default 5)
+  --readers N      Reads in flight (default: measured, or 8 for scan)
+  --parsers N      Parser threads (default: number of cores)
+  --chunk-kib N    Size of one read (default: measured, or 1024 for scan)
+  --read-all       Also read parts of the MFT that hold no files
+
+A drive letter needs an administrator terminal. The volume is only read, never
+written. The JSON report holds counts and timings, but no file names.";
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Debug, Default)]
+pub struct Args {
+    words: Vec<String>,
+    pub runs: Option<usize>,
+    pub readers: Option<usize>,
+    pub parsers: Option<usize>,
+    pub chunk_kib: Option<usize>,
+    pub files: Option<u32>,
+    pub read_all: bool,
+    pub wiztree: Option<String>,
+    command: Vec<String>,
+}
+
+impl Args {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
+        let mut a = Self::default();
+        while let Some(arg) = args.next() {
+            let mut number = || -> Result<usize> {
+                let v = args.next().ok_or(format!("{arg} needs a number"))?;
+                let n = v.replace('_', "").parse().map_err(|_| format!("{arg}: '{v}' is not a number"))?;
+                if n == 0 { Err(format!("{arg} must be at least 1").into()) } else { Ok(n) }
+            };
+            match arg.as_str() {
+                "--runs" => a.runs = Some(number()?),
+                "--readers" => a.readers = Some(number()?.min(256)),
+                "--parsers" => a.parsers = Some(number()?.min(256)),
+                "--chunk-kib" => a.chunk_kib = Some(number()?.min(65536)),
+                "--files" => a.files = Some(u32::try_from(number()?)?),
+                "--read-all" => a.read_all = true,
+                "--wiztree" => a.wiztree = Some(args.next().ok_or("--wiztree needs a path")?),
+                "-h" | "--help" => a.words = vec!["help".into()],
+                "--" => a.command = args.by_ref().collect(),
+                _ if arg.starts_with("--") => return Err(format!("unknown option {arg}").into()),
+                _ => a.words.push(arg),
+            }
+        }
+        Ok(a)
+    }
+
+    pub fn options(&self, readers: usize, chunk_kib: usize) -> Options {
+        Options {
+            readers: self.readers.unwrap_or(readers),
+            parsers: self.parsers.unwrap_or_else(cores),
+            chunk: self.chunk_kib.unwrap_or(chunk_kib) * 1024,
+            skip_unused: !self.read_all,
+        }
+    }
+}
+
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, usize::from)
+}
+
+fn open(target: &str) -> Result<(Source, Mft)> {
+    let source = Source::new(target);
+    match Mft::open(&source) {
+        Ok(mft) => Ok((source, mft)),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && source.is_live() => {
+            Err("access denied. Reading a drive directly needs an administrator terminal: \
+                 right-click Terminal and choose 'Run as administrator'"
+                .into())
+        }
+        Err(e) => Err(format!("cannot read {target}: {e}").into()),
+    }
+}
+
+fn run() -> Result<()> {
+    let args = Args::parse(std::env::args().skip(1))?;
+    let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
+    match words[..] {
+        [] | ["help"] => println!("{HELP}"),
+        ["scan", target] => {
+            let run = measure::raw(&Source::new(target), args.options(8, 1024));
+            match run {
+                Ok((run, tree)) => {
+                    println!("{} files in {:.0} ms", tree.totals.files, run.total_ms);
+                }
+                Err(e) => {
+                    // Gives the friendlier message when the reason is missing rights.
+                    open(target)?;
+                    return Err(e.into());
+                }
+            }
+        }
+        ["time"] => external::time_command(&args.command, args.runs.unwrap_or(5))?,
+        ["gen", file] => generate::image(file.as_ref(), args.files.unwrap_or(1_000_000))?,
+        ["list", target] => measure::list(&open(target)?.1)?,
+        [target] => {
+            let (source, mft) = open(target)?;
+            report::full(target, &source, &mft, &args)?;
+        }
+        _ => return Err("too many arguments. Run fxbench without any to see the help".into()),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("fxbench: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
