@@ -91,6 +91,16 @@ impl Disk {
         self.totals(node).age
     }
 
+    /// Bytes by type and age of what is inside a folder, without the folder's own.
+    /// `total` is how much its contents occupy.
+    pub fn inside(&self, folder: u32, total: u64) -> ([u64; kinds::COUNT], [u64; AGES]) {
+        let own = self.bytes(folder).saturating_sub(total);
+        let mut t = self.totals(folder);
+        t.kind[Kind::Other as usize] -= own;
+        t.age[usize::from(self.class[folder as usize] >> 4)] -= own;
+        (t.kind, t.age)
+    }
+
     /// Size of the largest file inside a folder, or of the file itself.
     pub fn largest_file(&self, node: u32) -> u64 {
         self.totals.get(self.slot[node as usize] as usize).map_or(self.bytes(node), |t| t.file)

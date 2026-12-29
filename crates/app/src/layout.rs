@@ -6,6 +6,7 @@
 use crate::disk::Disk;
 use crate::kinds;
 use fx_index::NONE;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -84,23 +85,56 @@ pub struct Layout {
     pub blocks: Vec<Block>,
 }
 
+#[derive(Clone, Copy)]
 struct Item {
     node: u32,
     bytes: u64,
 }
 
+/// What is directly inside each folder drawn so far, largest first. Going
+/// through a large folder is slow, and resizing would do it for every frame.
+/// Valid for one disk.
+#[derive(Default)]
+pub struct Contents {
+    folders: HashMap<u32, Folder>,
+    items: Vec<Item>,
+}
+
+struct Folder {
+    items: Box<[Item]>,
+    total: u64,
+}
+
+impl Contents {
+    fn of(&mut self, disk: &Disk, folder: u32) -> &Folder {
+        self.folders.entry(folder).or_insert_with(|| {
+            let children = disk.tree.children(folder).map(|node| Item { node, bytes: disk.bytes(node) });
+            let mut items: Vec<Item> = children.filter(|i| i.bytes > 0).collect();
+            items.sort_unstable_by_key(|i| (std::cmp::Reverse(i.bytes), i.node));
+            let total = items.iter().map(|i| i.bytes).sum();
+            Folder { items: items.into(), total }
+        })
+    }
+}
+
 impl Layout {
-    pub fn new(disk: &Disk, location: u32, width: f32, height: f32, m: &Metrics) -> Self {
+    pub fn new(
+        disk: &Disk,
+        contents: &mut Contents,
+        location: u32,
+        width: f32,
+        height: f32,
+        m: &Metrics,
+    ) -> Self {
         let mut out = Layout { location, size: (width, height), blocks: Vec::new() };
         if !disk.is_folder(location) || width < 1.0 || height < 1.0 {
             return out;
         }
-        let mut items = Vec::new();
         let mut todo =
             vec![(follow(disk, location), Rect { x: 0.0, y: 0.0, w: width, h: height }, 0u16, 0u32)];
         while let Some((folder, area, depth, branch)) = todo.pop() {
             let from = out.blocks.len();
-            fill(disk, folder, area, m, &mut items, &mut out.blocks);
+            fill(disk, contents, folder, area, m, &mut out.blocks);
             for (i, b) in out.blocks[from..].iter_mut().enumerate() {
                 b.depth = depth;
                 b.branch = if depth == 0 { i as u32 } else { branch };
@@ -152,40 +186,32 @@ pub fn follow(disk: &Disk, mut folder: u32) -> u32 {
 }
 
 /// Lays out what is directly inside one folder.
-fn fill(disk: &Disk, folder: u32, area: Rect, m: &Metrics, items: &mut Vec<Item>, out: &mut Vec<Block>) {
-    let total: u64 = disk.tree.children(folder).map(|c| disk.bytes(c)).sum();
-    if total == 0 || area.w < 1.0 || area.h < 1.0 {
-        return;
-    }
-    let scale = f64::from(area.area()) / total as f64;
-    let least = (f64::from(m.min_area) / scale) as u64;
-    items.clear();
-    let (mut count, mut bytes) = (0u32, 0u64);
-    let (mut by_kind, mut by_age) = ([0u64; kinds::COUNT], [0u64; crate::disk::AGES]);
-    for c in disk.tree.children(folder) {
-        let b = disk.bytes(c);
-        if b >= least.max(1) {
-            items.push(Item { node: c, bytes: b });
-        } else {
-            count += 1;
-            bytes += b;
+fn fill(disk: &Disk, contents: &mut Contents, folder: u32, area: Rect, m: &Metrics, out: &mut Vec<Block>) {
+    let mut items = std::mem::take(&mut contents.items);
+    let inside = contents.of(disk, folder);
+    if inside.total > 0 && area.w >= 1.0 && area.h >= 1.0 {
+        let scale = f64::from(area.area()) / inside.total as f64;
+        let least = (f64::from(m.min_area) / scale) as u64;
+        let (large, small) = inside.items.split_at(inside.items.partition_point(|i| i.bytes >= least));
+        items.clear();
+        items.extend_from_slice(large);
+        let bytes: u64 = inside.total - large.iter().map(|i| i.bytes).sum::<u64>();
+        let mut smaller = What::Item;
+        if !small.is_empty() && bytes >= least {
+            let (mut by_kind, mut by_age) = disk.inside(folder, inside.total);
+            for i in large {
+                by_kind.iter_mut().zip(disk.by_kind(i.node)).for_each(|(a, b)| *a -= b);
+                by_age.iter_mut().zip(disk.by_age(i.node)).for_each(|(a, b)| *a -= b);
+            }
+            smaller = What::Smaller { count: small.len() as u32, bytes, by_kind, by_age };
+            items.push(Item { node: NONE, bytes });
         }
+        squarify(&items, area, scale, m.gap, |item, rect| {
+            let (node, what) = if item.node == NONE { (folder, smaller) } else { (item.node, What::Item) };
+            out.push(Block { node, rect, depth: 0, branch: 0, what });
+        });
     }
-    items.sort_unstable_by_key(|i| (std::cmp::Reverse(i.bytes), i.node));
-    let smaller = bytes >= least.max(1);
-    if smaller {
-        for c in disk.tree.children(folder).filter(|&c| disk.bytes(c) < least) {
-            by_kind.iter_mut().zip(disk.by_kind(c)).for_each(|(a, b)| *a += b);
-            by_age.iter_mut().zip(disk.by_age(c)).for_each(|(a, b)| *a += b);
-        }
-        items.push(Item { node: NONE, bytes });
-    }
-    squarify(items, area, scale, m.gap, |item, rect| {
-        let what =
-            if item.node == NONE { What::Smaller { count, bytes, by_kind, by_age } } else { What::Item };
-        let node = if item.node == NONE { folder } else { item.node };
-        out.push(Block { node, rect, depth: 0, branch: 0, what });
-    });
+    contents.items = items;
 }
 
 /// Squarified treemap after Bruls, Huizing and van Wijk: rows are filled along
@@ -257,7 +283,7 @@ mod tests {
         let disk = crate::synthetic::disk(30_000);
         for scale in [1.0, 1.5, 2.0] {
             let m = Metrics::new(scale);
-            let layout = Layout::new(&disk, disk.tree.root, 1200.0, 800.0, &m);
+            let layout = Layout::new(&disk, &mut Contents::default(), disk.tree.root, 1200.0, 800.0, &m);
             assert!(layout.blocks.len() > 500);
             let inside = |a: &Rect, b: &Rect| {
                 a.x >= b.x - 0.6
@@ -286,7 +312,7 @@ mod tests {
         let disk = crate::synthetic::disk(30_000);
         let mut m = Metrics::new(1.0);
         m.gap = 0.0;
-        let layout = Layout::new(&disk, disk.tree.root, 2000.0, 1400.0, &m);
+        let layout = Layout::new(&disk, &mut Contents::default(), disk.tree.root, 2000.0, 1400.0, &m);
         let top: Vec<_> = layout.blocks.iter().filter(|b| b.depth == 0).collect();
         let total: u64 = disk.tree.children(disk.tree.root).map(|c| disk.bytes(c)).sum();
         for b in top.iter().filter(|b| b.rect.area() > 5000.0) {
@@ -302,7 +328,7 @@ mod tests {
     fn small_things_are_counted_not_dropped() {
         let disk = crate::synthetic::disk(30_000);
         let m = Metrics::new(1.0);
-        let layout = Layout::new(&disk, disk.tree.root, 1200.0, 800.0, &m);
+        let layout = Layout::new(&disk, &mut Contents::default(), disk.tree.root, 1200.0, 800.0, &m);
         let mut seen = 0;
         for b in &layout.blocks {
             let What::Smaller { count, bytes, by_kind, by_age } = b.what else { continue };
@@ -317,7 +343,8 @@ mod tests {
     #[test]
     fn hit_test_finds_the_innermost_block() {
         let disk = crate::synthetic::disk(30_000);
-        let layout = Layout::new(&disk, disk.tree.root, 1200.0, 800.0, &Metrics::new(1.0));
+        let layout =
+            Layout::new(&disk, &mut Contents::default(), disk.tree.root, 1200.0, 800.0, &Metrics::new(1.0));
         let deep = layout
             .blocks
             .iter()
@@ -342,9 +369,10 @@ mod tests {
         let mut at = disk.tree.root;
         for _ in 0..5 {
             println!("{}, {} files", disk.path(at), disk.tree.files[at as usize]);
-            time("  layout, 3000 x 2000 pixels", &mut || {
-                Layout::new(&disk, at, 3000.0, 2000.0, &Metrics::new(2.0));
-            });
+            let mut contents = Contents::default();
+            let mut layout = |width| Layout::new(&disk, &mut contents, at, width, 2000.0, &Metrics::new(2.0));
+            time("  layout, 3000 x 2000 pixels", &mut || drop(layout(3000.0)));
+            time("  layout after resizing", &mut || drop(layout(2900.0)));
             time("  summary", &mut || {
                 crate::summary::Summary::new(&disk, at);
             });
@@ -358,7 +386,7 @@ mod tests {
     fn empty_and_tiny_areas() {
         let disk = crate::synthetic::disk(30_000);
         for (w, h) in [(0.0, 0.0), (1.0, 1.0), (3.0, 700.0), (700.0, 2.0), (f32::NAN, 5.0)] {
-            Layout::new(&disk, disk.tree.root, w, h, &Metrics::new(1.0));
+            Layout::new(&disk, &mut Contents::default(), disk.tree.root, w, h, &Metrics::new(1.0));
         }
     }
 }

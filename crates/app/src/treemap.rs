@@ -3,7 +3,7 @@
 use crate::disk::{self, Disk, count_text, size_text};
 use crate::gpu::{self, Instance, Mesh, Placement};
 use crate::kinds::Kind;
-use crate::layout::{Block, Layout, Metrics, Rect, What, follow};
+use crate::layout::{Block, Contents, Layout, Metrics, Rect, What, follow};
 use crate::theme::{self, Palette, mix};
 use crate::{Action, ColorBy, View};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -19,6 +19,7 @@ pub const BRANCHES: usize = 6;
 pub struct Treemap {
     current: Option<Scene>,
     zoom: Option<Zoom>,
+    contents: Contents,
     meshes: u64,
     wheel: f32,
     /// How long the last layout took.
@@ -148,7 +149,7 @@ impl Treemap {
             return;
         }
         let start = Instant::now();
-        let layout = Layout::new(disk, location, size.0, size.1, &Metrics::new(scale));
+        let layout = Layout::new(disk, &mut self.contents, location, size.0, size.1, &Metrics::new(scale));
         self.layout_time = start.elapsed();
         self.blocks = layout.blocks.len();
         let mesh = mesh(self.meshes, disk, &layout, scale, look, palette);
@@ -236,8 +237,14 @@ pub fn clipped(
     width: f32,
 ) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    // Finished text is kept from frame to frame, but only for the same width.
+    // While resizing the width changes all the time, and most text fits anyway.
+    let whole = painter.layout_job(job.clone());
+    if whole.size().x <= width {
+        return whole;
+    }
     job.wrap = egui::text::TextWrapping {
-        max_width: width.max(0.0),
+        max_width: width.max(0.0).floor(),
         max_rows: 1,
         break_anywhere: true,
         overflow_character: Some('…'),
@@ -468,4 +475,37 @@ fn tooltip(ui: &mut Ui, disk: &Disk, location: u32, b: &Block) {
 pub fn text_at(painter: &egui::Painter, pos: Pos2, align: Align2, galley: Arc<egui::Galley>, color: Color32) {
     let rect = align.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `cargo test --release -p fxmap -- --ignored --nocapture resizing`
+    #[test]
+    #[ignore = "prints how long a frame takes while resizing with three million files"]
+    fn resizing() {
+        let disk = crate::synthetic::disk(3_000_000);
+        let view =
+            View { location: disk.tree.root, selected: None, color_by: ColorBy::Type, highlight: None };
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut map = Treemap::default();
+        let mut frame = |width: f32| {
+            let area = egui::Rect::from_min_size(Pos2::ZERO, vec2(width, 2160.0) / 1.5);
+            let mut input = egui::RawInput { screen_rect: Some(area), ..Default::default() };
+            input.viewports.entry(input.viewport_id).or_default().native_pixels_per_point = Some(1.5);
+            let start = Instant::now();
+            let out = ctx.run_ui(input, |ui| {
+                map.ui(ui, &disk, &view, None);
+            });
+            ctx.tessellate(out.shapes, out.pixels_per_point);
+            start.elapsed().as_secs_f32() * 1000.0
+        };
+        frame(2800.0);
+        println!("first frame {:.1} ms", frame(2800.0 - 1.0));
+        let mut times: Vec<f32> = (0..300).map(|i| frame(2450.0 + 350.0 * (i as f32 / 20.0).cos())).collect();
+        times.sort_by(f32::total_cmp);
+        println!("typical {:.1} ms, 99% within {:.1} ms, {} blocks", times[150], times[297], map.blocks);
+    }
 }

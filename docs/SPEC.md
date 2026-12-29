@@ -253,7 +253,7 @@ The main number is **size on disk**, because that is what deleting frees. File s
 - `eframe`/`egui` with the `wgpu` renderer. It repaints only on input, animation or new data, so an idle window uses no CPU.
 - The treemap is a custom GPU-drawn widget. Layout stops at blocks smaller than a few pixels, so its cost depends on window size and not on file count.
 - Screen reader support comes through AccessKit, which egui includes.
-- Known risk: egui does not look like a native Windows app, and tidy typography takes work. M0 includes a visual prototype (`crates/app`) to settle this early.
+- egui does not look like a native Windows app, and tidy typography takes work. The prototype (`crates/app`) was tried on the reference machine and egui was accepted.
 - Measured in the prototype with 3 million files on a 4-core cloud machine without a graphics card: arranging a 3000 × 2000 pixel treemap takes 2 to 8 ms, and an idle window uses no CPU. Smoothness on real hardware (P8) is still to be measured.
 
 ### 6.8 Code layout
@@ -298,12 +298,14 @@ Each milestone ends with something that can be run and judged.
 
 M0 comes first because it tests the two assumptions the rest depends on: that we can match WizTree, and that egui can look good enough.
 
+**Status.** M0's prototype half is done: egui is accepted, and on the reference machine (1.9M files, 4K at 240 Hz) 99% of frames came within 6.3 ms when zooming and 4.9 ms when scrolling and pointing. Resizing took 19.9 ms, over P8's 16.7. Its work per frame has since been cut to about a third, which is still to be confirmed on that machine. The benchmark results from there are still missing. M1 has started.
+
 ## 9. Risks
 
 | Risk | Response |
 | --- | --- |
 | Cannot beat WizTree by a visible margin on NVMe | Measured in M0. If so, live index and overview carry the product, as they already must on SATA and hard disks (section 4) |
-| egui looks unfinished | Decide at M0. The engine does not depend on the UI toolkit, so Slint or `gpui` could replace it |
+| egui looks unfinished | Settled in M0: egui is accepted. The engine still does not depend on the UI toolkit |
 | Antivirus flags an unsigned tool that reads raw disks | Sign releases, and submit false positives |
 | The journal discards history quickly on busy drives | Automatic rescan with an explanation. Optionally offer a larger journal |
 | Undocumented NTFS details differ between Windows versions | Skip unknown data and count it as "not accounted for", never guess |
