@@ -498,14 +498,15 @@ mod tests {
         expected.extend([("one".to_owned(), 9), ("folder 3/two".to_owned(), 9)]);
         // Would go round in circles if followed. Not everyone may create these on Windows.
         #[cfg(unix)]
-        let made = std::os::unix::fs::symlink(&temp.0, at("folder 3/loop"));
+        let _ = std::os::unix::fs::symlink(&temp.0, at("folder 3/loop"));
         #[cfg(windows)]
-        let made = std::os::windows::fs::symlink_dir(&temp.0, at("folder 3/loop"));
+        let _ = std::os::windows::fs::symlink_dir(&temp.0, at("folder 3/loop"));
+        let made = at("folder 3/loop").symlink_metadata().is_ok();
         for threads in [1, 2, 16] {
             let scan = walk(&temp.0, threads).unwrap();
             let mut found = paths(&scan);
             assert_eq!(found["one"].0, found["folder 3/two"].0);
-            assert_eq!(found.remove("folder 3/loop").is_some(), made.is_ok());
+            assert_eq!(found.remove("folder 3/loop").is_some(), made);
             let found: BTreeMap<_, _> = found.into_iter().map(|(p, (_, size))| (p, size)).collect();
             assert!(found == expected, "{threads} threads: {found:#?}");
             assert!(scan.batches.iter().all(|b| b.unreadable.is_empty()));
