@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 const FIRST: Duration = Duration::from_secs(3);
 /// When to look again if the app stays open.
 const AGAIN: Duration = Duration::from_secs(24 * 3600);
+/// The same if that did not work. GitHub answers 60 questions an hour from one
+/// address, which many people can share.
+const SOONER: Duration = Duration::from_secs(3600);
 
 enum News {
     Looked(Result<Option<Release>, String>),
@@ -70,7 +73,8 @@ impl Updates {
     /// Takes note of what has happened in the background. Call once per frame.
     /// Gives what to tell the user.
     pub fn update(&mut self, ctx: &egui::Context, by_itself: bool) -> Option<String> {
-        if by_itself && self.looked.is_none_or(|t| t.elapsed() > AGAIN) {
+        let pause = if matches!(self.result, Some(Err(_))) { SOONER } else { AGAIN };
+        if by_itself && self.looked.is_none_or(|t| t.elapsed() > pause) {
             self.look_after(ctx, if self.looked.is_none() { FIRST } else { Duration::ZERO });
         }
         let mut complaint = None;

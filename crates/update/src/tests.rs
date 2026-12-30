@@ -175,7 +175,12 @@ mod online {
     #[test]
     #[ignore = "needs GitHub"]
     fn github_answers() {
-        println!("{:?}", look().unwrap());
+        match look() {
+            Ok(newer) => println!("newer: {newer:?}"),
+            // The machines of GitHub share addresses, so others may have used up the questions.
+            Err(e) if e.to_string().contains("too many questions") => println!("{e}"),
+            Err(e) => panic!("{e}"),
+        }
         // From one server to another, as with the files of a release.
         let address = concat!(env!("CARGO_PKG_REPOSITORY"), "/raw/HEAD/LICENSE");
         let mut text = Vec::new();
