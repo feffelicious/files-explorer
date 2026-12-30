@@ -130,6 +130,12 @@ pub fn setup(backends: Backends, launch: &Arc<Launch>) -> WgpuConfiguration {
         instance.backends = backends;
         // This compiles shaders at every start, to check a way of drawing that nothing here uses.
         instance.flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
+        // Shaders are compiled at every start as well. Windows would spend most of
+        // that time on optimising them, and the graphics driver does so again.
+        // `WGPU_DEBUG=0` brings that back, to compare.
+        if backends == Backends::DX12 && std::env::var_os("WGPU_DEBUG").is_none() {
+            instance.flags.insert(InstanceFlags::DEBUG);
+        }
         let kind = &mut instance.backend_options.dx12.presentation_system;
         *kind = Dx12SwapchainKind::from_env().unwrap_or(Dx12SwapchainKind::DxgiFromVisual);
         let launch = Arc::clone(launch);

@@ -7,7 +7,7 @@ use crate::theme::{self, Palette};
 use crate::tree::offset_for;
 use crate::treemap::{clipped, clipped_as, percent, text_at};
 use crate::window::{Action, View, has_keys, presses};
-use eframe::egui::{self, Align2, Key, Modifiers, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align2, Key, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -193,9 +193,8 @@ fn files(
     header(ui, &columns, palette);
     let mut wish = None;
     let mut list = egui::ScrollArea::vertical().auto_shrink(false);
-    if let Some(row) = step(ui, view, rows) {
-        let held = Modifiers { command: false, ..ui.input(|i| i.modifiers) };
-        wish = Some(Wish::Do(view.pick(rows.iter().copied(), rows[row], held)));
+    if let Some((row, action)) = step(ui, view, rows) {
+        wish = Some(Wish::Do(action));
         if let Some(offset) = offset_for(row, ROW, *offset, ui.available_height()) {
             list = list.vertical_scroll_offset(offset);
         }
@@ -266,19 +265,23 @@ fn with_gone(disk: &Disk, location: u32, count: usize) -> Vec<u32> {
     files
 }
 
-/// The row that the arrow keys ask for.
-fn step(ui: &Ui, view: &View, rows: &[u32]) -> Option<usize> {
+/// The row that the arrow keys ask for, and what to do with it.
+fn step(ui: &Ui, view: &View, rows: &[u32]) -> Option<(usize, Action)> {
     if !has_keys(ui.ctx()) || rows.is_empty() {
         return None;
     }
     let at = view.selected().and_then(|s| rows.iter().position(|&r| r == s));
-    presses(ui, &[Key::ArrowDown, Key::ArrowUp]).into_iter().fold(None, |to, key| {
-        Some(match (to.or(at), key) {
+    let mut last: Option<(usize, Action)> = None;
+    for (key, held) in presses(ui, &[Key::ArrowDown, Key::ArrowUp]) {
+        let to = match (last.as_ref().map(|l| l.0).or(at), key) {
             (None, _) => 0,
             (Some(i), Key::ArrowDown) => (i + 1).min(rows.len() - 1),
             (Some(i), _) => i.saturating_sub(1),
-        })
-    })
+        };
+        let action = view.step(rows.iter().copied(), rows[to], held, last.as_ref().map(|l| &l.1));
+        last = Some((to, action));
+    }
+    last
 }
 
 fn types(ui: &mut Ui, rows: &[TypeRow], total: u64, palette: &Palette) -> Option<Wish> {

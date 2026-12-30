@@ -199,10 +199,9 @@ impl Tree {
     }
 
     fn keys(&mut self, ui: &Ui, disk: &Disk, view: &View) -> Option<Action> {
-        let held = egui::Modifiers { command: false, ..ui.input(|i| i.modifiers) };
         let mut at = view.selected();
         let mut action = None;
-        for key in presses(ui, &[Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight]) {
+        for (key, held) in presses(ui, &[Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight]) {
             let row = at.and_then(|s| self.rows.iter().position(|r| r.node == s));
             let to = match (key, row) {
                 (Key::ArrowDown, Some(i)) => (i + 1).min(self.rows.len() - 1),
@@ -223,7 +222,7 @@ impl Tree {
             };
             let Some(node) = self.rows.get(to).map(|r| r.node) else { continue };
             at = Some(node);
-            action = Some(view.pick(self.rows.iter().map(|r| r.node), node, held));
+            action = Some(view.step(self.rows.iter().map(|r| r.node), node, held, action.as_ref()));
         }
         action
     }
@@ -570,13 +569,19 @@ mod tests {
     #[test]
     fn several_keys_in_one_frame_all_count() {
         let mut w = crate::window::made_up(20_000);
+        let held = std::cell::Cell::new(egui::Modifiers::NONE);
         let press = |w: &mut crate::window::Window, keys: &[Key]| {
             let event = |&key| egui::Event::Key {
                 key,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::NONE,
+                // Tab stands for Shift, which is up again at the end of the frame.
+                modifiers: held.replace(if key == Key::Tab {
+                    egui::Modifiers::SHIFT
+                } else {
+                    egui::Modifiers::NONE
+                }),
             };
             let input = egui::RawInput { events: keys.iter().map(event).collect(), ..Default::default() };
             let mut action = None;
@@ -597,6 +602,16 @@ mod tests {
         assert_eq!(press(&mut w, &[up, left, down, up]), Some(first));
         assert!(!w.tree.expanded.contains(&first));
         assert_eq!(press(&mut w, &[left]), Some(root));
+
+        // Down to the second one, and with Shift to the third.
+        let [second, third] = [w.tree.rows[2].node, w.tree.rows[3].node];
+        assert_eq!(press(&mut w, &[down, down, Key::Tab, down]), Some(third));
+        assert_eq!(w.view.count(), 2);
+        assert!(w.view.is_selected(second));
+        // Another step with Shift begins at the same one.
+        assert_eq!(press(&mut w, &[Key::Tab, up, Key::Tab, up]), Some(first));
+        assert_eq!(w.view.count(), 2);
+        assert!(w.view.is_selected(second) && !w.view.is_selected(third));
     }
 
     #[test]

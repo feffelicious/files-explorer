@@ -119,12 +119,25 @@ impl View {
         (self.selected, self.also, self.anchor) = (last, also, Some(node));
     }
 
-    /// What a click on one of the rows of a list asks for, or a step to it.
+    /// What a click on one of the rows of a list asks for.
     pub fn pick(&self, rows: impl Iterator<Item = u32>, node: u32, held: Modifiers) -> Action {
-        if held.command {
-            return Action::Toggle(node);
-        }
-        let Some(anchor) = self.anchor.filter(|_| held.shift) else { return Action::Select(node) };
+        if held.command { Action::Toggle(node) } else { self.step(rows, node, held, None) }
+    }
+
+    /// What a step to one of the rows of a list asks for, after another step
+    /// that was not done yet.
+    pub fn step(
+        &self,
+        rows: impl Iterator<Item = u32>,
+        node: u32,
+        held: Modifiers,
+        before: Option<&Action>,
+    ) -> Action {
+        let anchor = match before {
+            Some(Action::Select(n) | Action::Range(_, n, _)) => Some(*n),
+            _ => self.anchor,
+        };
+        let Some(anchor) = anchor.filter(|_| held.shift) else { return Action::Select(node) };
         let mut ends = if anchor == node { 1 } else { 2 };
         let mut range = Vec::new();
         for n in rows {
@@ -134,7 +147,7 @@ impl View {
             }
             ends -= usize::from(is_end);
             if ends == 0 {
-                return Action::Range(range, node);
+                return Action::Range(range, anchor, node);
             }
         }
         // The other end is not in this list.
@@ -157,16 +170,17 @@ pub fn has_keys(ctx: &egui::Context) -> bool {
         && ctx.memory(|m| m.top_modal_layer().is_none())
 }
 
-/// Which of these keys were pressed since the last frame, in that order. After
-/// a slow frame that can be several.
-pub fn presses(ui: &egui::Ui, keys: &[egui::Key]) -> Vec<egui::Key> {
+/// Which of these keys were pressed since the last frame, in that order, and
+/// what was held with each. After a slow frame that can be several, and Shift
+/// may be up again by now.
+pub fn presses(ui: &egui::Ui, keys: &[egui::Key]) -> Vec<(egui::Key, Modifiers)> {
     let mut all = Vec::new();
     ui.input_mut(|i| {
         i.events.retain(|e| match e {
             egui::Event::Key { key, pressed: true, modifiers, .. }
                 if keys.contains(key) && modifiers.matches_logically(Modifiers::NONE) =>
             {
-                all.push(*key);
+                all.push((*key, *modifiers));
                 false
             }
             _ => true,
@@ -181,7 +195,7 @@ pub enum Action {
     /// Select it too, or not any more.
     Toggle(u32),
     /// Select all of these. The last one clicked is the second value.
-    Range(Vec<u32>, u32),
+    Range(Vec<u32>, u32, u32),
     /// Show what can be done with it.
     Menu(u32),
     Go(u32),
@@ -553,7 +567,10 @@ impl Window {
         match action {
             Action::Select(node) => self.view.select(Some(node)),
             Action::Toggle(node) => self.view.toggle(node),
-            Action::Range(nodes, last) => self.view.select_all(Some(last), nodes.into_iter().collect()),
+            Action::Range(nodes, first, last) => {
+                self.view.select_all(Some(last), nodes.into_iter().collect());
+                self.view.anchor = Some(first);
+            }
             Action::Menu(node) if self.view.is_selected(node) => {
                 // What is about a single file is about this one.
                 let all = self.view.chosen().collect();

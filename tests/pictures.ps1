@@ -45,9 +45,9 @@ foreach ($file in @{ 'film.mp4' = 300MB; 'song.mp3' = 20MB; 'other film.mp4' = 2
     $stream.Close()
 }
 Show 'question' @("`"$place`"", '--dark') 5 '{DOWN}{DOWN}', '+{DOWN}', '^c', '{DELETE}'
-$copied = Get-Clipboard
+$copied = (Get-Clipboard) -join ', '
 Write-Output "Copied: $copied"
-if ($copied -ne "$place\other film.mp4") { throw 'the path was not copied' }
+if ($copied -ne "$place\other film.mp4, $place\film.mp4") { throw 'the paths were not copied' }
 if ((Get-ChildItem $place).Count -ne 3) { throw 'something is gone without a yes' }
 Show 'recycled' @("`"$place`"", '--light') 5 '{DOWN}{DOWN}', '{DELETE}', '{ENTER}'
 if (Test-Path "$place\film.mp4") { throw 'the largest file is still there' }
