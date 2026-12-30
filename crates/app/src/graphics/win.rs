@@ -10,8 +10,9 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, PostMessageW, SM_CXICON,
-    SM_CXSMICON, SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_SETICON,
+    GCLP_HICON, GCLP_HICONSM, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
+    LoadImageW, PostMessageW, SM_CXICON, SM_CXSMICON, SendMessageW, SetClassLongPtrW, WM_CLOSE,
+    WM_ENDSESSION, WM_SETICON,
 };
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCSTR, PCWSTR, s, w};
 
@@ -52,7 +53,8 @@ unsafe extern "system" fn listen(
 /// Shows the icon of the program file in the title bar and in the taskbar, each in the
 /// size that they need, so that nothing is made larger or smaller.
 pub fn set_icon(window: isize) {
-    for (which, side) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+    let window = HWND(window as *mut _);
+    for (which, class, side) in [(ICON_SMALL, GCLP_HICONSM, SM_CXSMICON), (ICON_BIG, GCLP_HICON, SM_CXICON)] {
         // SAFETY: `build.rs` gives the icon the number 1. The window may use it for as
         // long as it is open, so it is never thrown away.
         unsafe {
@@ -62,7 +64,10 @@ pub fn set_icon(window: isize) {
             if let Ok(icon) = LoadImageW(Some(program.into()), name, IMAGE_ICON, size, size, LR_DEFAULTCOLOR)
             {
                 let (which, icon) = (WPARAM(which as usize), LPARAM(icon.0 as isize));
-                SendMessageW(HWND(window as *mut _), WM_SETICON, Some(which), Some(icon));
+                // The taskbar asks the window, but takes the one of its class if the
+                // window is too busy to answer. winit gives the class none.
+                SetClassLongPtrW(window, class, icon.0);
+                SendMessageW(window, WM_SETICON, Some(which), Some(icon));
             }
         }
     }

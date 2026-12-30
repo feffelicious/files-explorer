@@ -22,6 +22,15 @@ function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [object[]]$Key
     Write-Output "picture $Name $([Convert]::ToBase64String($stream.ToArray()))"
     Write-Output '::endgroup::'
     if ($process.HasExited) { throw "$Name ended by itself" }
+    # The taskbar shows the icon of the app, of which this is one of the colours.
+    $orange = 0
+    foreach ($x in 0..($screen.Width - 1)) {
+        foreach ($y in ($screen.Height - 48)..($screen.Height - 1)) {
+            $c = $picture.GetPixel($x, $y)
+            if ([Math]::Abs($c.R - 0xf0) -le 3 -and [Math]::Abs($c.G - 0x82) -le 3 -and [Math]::Abs($c.B - 0x4a) -le 3) { $orange++ }
+        }
+    }
+    if ($orange -lt 40) { throw "$Name has no icon in the taskbar" }
     # Closing the window has to end the helper as well.
     $null = $process.CloseMainWindow()
     if (-not $process.WaitForExit(10000)) { $process.Kill(); throw "$Name did not close" }

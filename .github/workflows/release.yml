@@ -35,7 +35,9 @@ jobs:
           installer/build.ps1
           Copy-Item target/installer/files-explorer-setup.exe "release/files-explorer-$env:VERSION-setup.exe"
           Compress-Archive target/release/files-explorer.exe, LICENSE, installer/Licences.txt "release/files-explorer-$env:VERSION-portable.zip"
-          Get-ChildItem release | Get-FileHash | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } | Set-Content SHA256SUMS.txt
+          # With the line ends of Linux, or sha256sum there does not find the files.
+          $sums = Get-ChildItem release | Get-FileHash | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)`n" }
+          Set-Content SHA256SUMS.txt (-join $sums) -NoNewline
           Move-Item SHA256SUMS.txt release
           Get-Content release/SHA256SUMS.txt
       - name: Install and remove it
