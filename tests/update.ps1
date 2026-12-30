@@ -58,10 +58,11 @@ function Picture([string]$Name) {
     Write-Host '::endgroup::'
 }
 
-# Everything in the window that has a name like this.
+# Something in the window that has a name like this. winit has a hidden window as well,
+# which Windows can take for the main one at first, but which has no title.
 function Named([string]$Pattern) {
     $null = [System.Windows.Automation.AutomationElement]::FocusedElement
-    $app = Get-Process files-explorer -ErrorAction Ignore | Where-Object MainWindowHandle | Select-Object -First 1
+    $app = Get-Process files-explorer -ErrorAction Ignore | Where-Object MainWindowTitle | Select-Object -First 1
     if (-not $app) { return }
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     $all = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
@@ -72,7 +73,7 @@ function Named([string]$Pattern) {
 # and presses the button.
 function Update {
     explorer.exe $program
-    $app = Await 'the app' 30 { Get-Process files-explorer -ErrorAction Ignore | Where-Object MainWindowHandle }
+    $app = Await 'the app' 30 { Get-Process files-explorer -ErrorAction Ignore | Where-Object MainWindowTitle }
     $button = Await 'the button' 60 { Named '^Update to 99\.0\.0$' }
     Picture 'offer'
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -93,7 +94,7 @@ try {
     if (Get-ChildItem $fetched -ErrorAction Ignore) { throw 'the wrong file was kept' }
     if ((Get-Item $program).VersionInfo.ProductVersion -ne $before) { throw 'the wrong file was installed' }
     $null = $app.CloseMainWindow()
-    if (-not $app.WaitForExit(10000)) { throw 'the app did not close' }
+    if (-not $app.WaitForExit(10000)) { Picture 'failed'; throw 'the app did not close' }
 
     Offer $right
     $app = Update
@@ -107,7 +108,7 @@ try {
     $entries = @(Get-ItemProperty $list | Where-Object DisplayName -like 'Files Explorer*')
     Write-Host "Windows lists $($entries.DisplayName -join ', ')"
     if ($entries.Count -ne 1 -or $entries[0].DisplayVersion -ne '99.0.0') { throw 'it is not installed as it should' }
-    $app = Get-Process files-explorer | Where-Object MainWindowHandle
+    $app = Get-Process files-explorer | Where-Object MainWindowTitle
     if ($app.Path -ne $program) { throw "it runs from $($app.Path)" }
     Write-Host "With administrator rights: $rights before, $([Rights]::Has($app)) after"
     if ($rights) { throw 'Explorer has administrator rights here, so this does not show much' }
