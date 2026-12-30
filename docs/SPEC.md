@@ -268,7 +268,7 @@ The main number is **size on disk**, because that is what deleting frees. File s
 ### 6.7 UI
 
 - `eframe`/`egui` with the `wgpu` renderer. It repaints only on input, animation or new data, so an idle window uses no CPU.
-- On Windows, the window is made as one that others can be seen through, although everything in it is painted. Otherwise G-Sync takes it for a game, and lets the screen follow it, even when it is set to full screen only. As the app draws only when something changes, the refresh rate then goes up and down, and an OLED screen flickers. This way Windows puts the whole screen together by itself, at a steady rate. That it helps still has to be seen on the reference machine.
+- On Windows, the window is made as one that others can be seen through, although everything in it is painted. Otherwise G-Sync takes it for a game, and lets the screen follow it, even when it is set to full screen only. As the app draws only when something changes, the refresh rate then goes up and down, and an OLED screen flickers. This way Windows puts the whole screen together by itself, at a steady rate. On the reference machine, with an OLED screen and G-Sync, that ended the flicker.
 - The treemap is a custom GPU-drawn widget. Layout stops at blocks smaller than a few pixels, so its cost depends on window size and not on file count.
 - Screen reader support comes through AccessKit, which egui includes.
 - egui does not look like a native Windows app, and tidy typography takes work. The prototype (`crates/app`) was tried on the reference machine and egui was accepted.
