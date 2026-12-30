@@ -133,16 +133,16 @@ impl Access {
         Arc::new(Self { window, state: Mutex::new(State::NotAsked) })
     }
 
-    /// The next scan may ask again.
-    pub fn forget_no(&self) {
+    /// Whether the next scan may ask. If not, that is the same as a no.
+    pub fn may_ask(&self, yes: bool) {
         let mut state = match self.state.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             // The question is on the screen right now.
             Err(TryLockError::WouldBlock) => return,
         };
-        if matches!(*state, State::Declined) {
-            *state = State::NotAsked;
+        if !matches!(*state, State::Granted(_)) {
+            *state = if yes { State::NotAsked } else { State::Declined };
         }
     }
 
@@ -669,12 +669,14 @@ mod tests {
     fn a_no_is_remembered_until_asked_again() {
         let access = Access::with(State::Declined);
         assert!(access.helper(&Progress::default()).is_err_and(|why| why == Why::Declined));
-        access.forget_no();
+        access.may_ask(true);
         assert!(matches!(*access.state.lock().unwrap(), State::NotAsked));
+        access.may_ask(false);
+        assert!(access.helper(&Progress::default()).is_err_and(|why| why == Why::Declined));
         let session =
             Session::local(|_: char, _: fx_volume::Sink<'_>| Err(io::ErrorKind::Other.into())).unwrap();
         let access = Access::with(State::Granted(Arc::new(session)));
-        access.forget_no();
+        access.may_ask(false);
         assert!(access.helper(&Progress::default()).is_ok());
         access.give_up();
         assert!(matches!(*access.state.lock().unwrap(), State::NotAsked));

@@ -16,6 +16,7 @@ mod pace;
 mod query;
 mod scan;
 mod search;
+mod settings;
 mod start;
 mod stored;
 mod summary;
@@ -35,6 +36,7 @@ use follow::State;
 use graphics::{Launch, Step};
 use measure::Measure;
 use scan::{Access, Event, Found, How, Job, Target, Why};
+use settings::{Change, Settings};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -68,6 +70,9 @@ struct App {
     actions: Actions,
     drives: start::Drives,
     store: Option<Store>,
+    settings: Settings,
+    /// The page to change the settings, in front of everything else.
+    settings_page: Option<settings::Page>,
     windows: Vec<Window>,
     /// What is on the screen. Nothing means the start page.
     showing: Option<Target>,
@@ -101,9 +106,11 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, arguments: Arguments, launch: Arc<Launch>) -> Self {
         launch.reached(Step::SetUp);
         theme::apply(&cc.egui_ctx);
-        if let Some(theme) = arguments.theme {
-            cc.egui_ctx.set_theme(theme);
-        }
+        let store = Store::new();
+        let settings = Settings::load(store.as_ref().map(Store::folder));
+        settings.apply_sizes();
+        // The frame of the window follows by itself.
+        cc.egui_ctx.set_theme(arguments.theme.map_or(settings.colours, Into::into));
         let mut gpu = "unknown graphics".to_owned();
         if let Some(state) = &cc.wgpu_render_state {
             gpu::init(state);
@@ -115,7 +122,9 @@ impl App {
             access: Access::new(window_handle(cc)),
             actions: Actions::default(),
             drives: start::Drives::new(arguments.made_up),
-            store: Store::new(),
+            store,
+            settings,
+            settings_page: None,
             windows: Vec::new(),
             showing: None,
             job: None,
@@ -131,6 +140,7 @@ impl App {
             launch,
             gpu,
         };
+        app.access.may_ask(settings.ask);
         if let Some(target) = arguments.open {
             app.open(&cc.egui_ctx, target);
         }
@@ -148,6 +158,7 @@ impl App {
     /// Shows a drive or folder, and scans it only if that is necessary.
     fn open(&mut self, ctx: &egui::Context, target: Target) {
         self.complaint = None;
+        self.settings_page = None;
         if let Target::Folder(path) = &target
             && let Some((letter, names)) = scan::below_drive(path)
         {
@@ -169,8 +180,53 @@ impl App {
     fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
         match Target::from_path(path) {
             Ok(target) => self.open(ctx, target),
-            Err(e) => self.complaint = Some(format!("{} cannot be opened: {e}", path.display())),
+            Err(e) => {
+                self.settings_page = None;
+                self.complaint = Some(format!("{} cannot be opened: {e}", path.display()));
+            }
         }
+    }
+
+    fn open_settings(&mut self) {
+        self.measure = None;
+        self.settings_page = Some(settings::Page::new(self.store.as_ref(), None));
+    }
+
+    fn change(&mut self, ctx: &egui::Context, change: Change) {
+        let mut problem = None;
+        match change {
+            Change::To(new) => {
+                let old = std::mem::replace(&mut self.settings, new);
+                if old.colours != new.colours {
+                    ctx.set_theme(new.colours);
+                }
+                if old.ask != new.ask {
+                    self.access.may_ask(new.ask);
+                }
+                if old.decimal != new.decimal {
+                    new.apply_sizes();
+                    // The same words now mean something else, for example over 1 GB.
+                    for w in &mut self.windows {
+                        w.search_for(w.search.text().to_owned(), ctx);
+                    }
+                }
+                if let Err(e) = new.save(self.store.as_ref().map(Store::folder)) {
+                    problem = Some(format!(
+                        "This lasts only until the app is closed, as it could not be kept: {e}"
+                    ));
+                }
+            }
+            Change::Remember(on) => {
+                let Some(store) = &self.store else { return };
+                if let Err(e) = store.turn(on) {
+                    problem = Some(format!("This could not be changed: {e}"));
+                }
+                self.windows.iter_mut().for_each(|w| w.kept = None);
+                self.drives.refresh();
+            }
+            Change::Source => self.actions.browse(ctx, env!("CARGO_PKG_REPOSITORY")),
+        }
+        self.settings_page = Some(settings::Page::new(self.store.as_ref(), problem));
     }
 
     /// Stops the scan that is running, if any. What was kept from an earlier
@@ -256,6 +312,14 @@ impl App {
             ui.spacing_mut().item_spacing.x = 2.0;
             let total = ui.available_width();
             let search = (total * 0.3).clamp(220.0, 420.0);
+            if self.settings_page.is_some() {
+                let text = RichText::new("Back").font(theme::regular(14.0));
+                let button = egui::Button::new(text).frame_when_inactive(false);
+                if settings::press(ui, button).on_hover_text("Esc").clicked() {
+                    self.settings_page = None;
+                }
+                return;
+            }
             if self.showing.is_some() {
                 let text = RichText::new("Drives").font(theme::regular(14.0));
                 if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() {
@@ -290,40 +354,15 @@ impl App {
 
     fn more(&mut self, ui: &mut Ui) {
         ui.set_min_width(180.0);
-        let dark = ui.visuals().dark_mode;
-        if ui.button(if dark { "Use light colours" } else { "Use dark colours" }).clicked() {
-            ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
-            let frame = if dark { egui::SystemTheme::Light } else { egui::SystemTheme::Dark };
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::SetTheme(frame));
+        if ui.add(egui::Button::new("Settings").shortcut_text("Ctrl+,")).clicked() {
+            self.open_settings();
         }
         ui.checkbox(&mut self.frame_times, "Show frame times");
-        self.keeping(ui);
         if self.window().is_some() && self.measure.is_none() {
             let hint = "Zooms, scrolls and resizes by itself for 16 seconds and times every frame.";
             if ui.button("Test smoothness").on_hover_text(hint).clicked() {
                 self.start_test();
             }
-        }
-    }
-
-    /// Whether drives are kept for the next time.
-    fn keeping(&mut self, ui: &mut Ui) {
-        let Some(store) = &self.store else { return };
-        let mut on = store.is_on();
-        let hint = |ui: &mut Ui| {
-            ui.set_max_width(320.0);
-            ui.label(
-                "Drives then open at once, and only what has changed is read. What is kept includes the \
-                 names of all files. Only your Windows account can read it. Turning this off deletes it.",
-            );
-            ui.label(format!("Now {}", size_text(store.bytes())));
-        };
-        if ui.checkbox(&mut on, "Remember drives").on_hover_ui(hint).changed() {
-            if let Err(e) = store.turn(on) {
-                self.complaint = Some(format!("This could not be changed: {e}"));
-            }
-            self.windows.iter_mut().for_each(|w| w.kept = None);
-            self.drives.refresh();
         }
     }
 
@@ -402,7 +441,7 @@ impl App {
     }
 
     fn has_notice(&self) -> bool {
-        let Some(w) = self.window() else { return false };
+        let Some(w) = self.window().filter(|_| self.settings_page.is_none()) else { return false };
         let failed = self.problem.as_ref().is_some_and(|(t, _)| *t == w.target);
         let limited = !matches!(w.how, How::FolderByFolder(Why::NoOtherWay) | How::WholeDrive | How::MadeUp);
         let declined = w.state() == Some(&State::Declined);
@@ -418,7 +457,7 @@ impl App {
             }
             Wish::ScanAgain => self.scan_again(ctx),
             Wish::AskAgain => {
-                self.access.forget_no();
+                self.access.may_ask(true);
                 // With the rights, there is no need to read everything again.
                 let again = self.window().is_none_or(|w| w.stored.is_none());
                 if let Some(target) = self.showing.clone() {
@@ -435,6 +474,9 @@ impl App {
     }
 
     fn status(&self, ui: &mut Ui, work: Option<f32>) {
+        if self.settings_page.is_some() {
+            return;
+        }
         let quiet = theme::palette(ui.visuals().dark_mode).quiet;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 24.0;
@@ -528,6 +570,12 @@ impl App {
     /// Everything that is not about one scan's result: choosing, waiting, failing.
     fn pages(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(page) = &self.settings_page {
+            if let Some(change) = page.ui(ui, self.settings) {
+                self.change(&ctx, change);
+            }
+            return;
+        }
         let Some(target) = self.showing.clone() else {
             match self.drives.ui(ui, &self.windows, self.job.as_ref()) {
                 Some(start::Choice::Open(target)) => self.open(&ctx, target),
@@ -611,6 +659,7 @@ impl App {
 
     fn set_title(&mut self, ctx: &egui::Context) {
         let title = match &self.showing {
+            _ if self.settings_page.is_some() => format!("Settings - {NAME}"),
             Some(target) => format!("{} - {NAME}", target.name()),
             None => NAME.to_owned(),
         };
@@ -806,14 +855,25 @@ impl eframe::App for App {
             .frame(bare.inner_margin(Margin::symmetric(16, 0)))
             .show(ui, |ui| self.status(ui, work));
         let free = ctx.memory(|m| m.top_modal_layer().is_none());
-        if free && ctx.input(|i| i.key_pressed(Key::F5)) && self.job.is_none() {
+        if self.settings_page.is_some() {
+            let back = ctx.input(|i| {
+                [Key::Escape, Key::Backspace].into_iter().any(|key| i.key_pressed(key))
+                    || i.pointer.button_pressed(egui::PointerButton::Extra1)
+            });
+            if back {
+                self.settings_page = None;
+                ctx.request_repaint();
+            }
+        } else if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
+            self.open_settings();
+        } else if free && ctx.input(|i| i.key_pressed(Key::F5)) && self.job.is_none() {
             if self.window().is_some() {
                 self.scan_again(&ctx);
             } else {
                 self.drives.refresh();
             }
         }
-        if self.window().is_none() {
+        if self.window().is_none() || self.settings_page.is_some() {
             CentralPanel::default().frame(bare).show(ui, |ui| self.pages(ui, frame));
             self.actions.notice(&ctx, ctx.content_rect());
             self.actions.dialogs(&ctx, None);

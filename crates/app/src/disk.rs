@@ -2,6 +2,7 @@
 
 use crate::kinds::{self, Kind};
 use crate::query::Query;
+use crate::settings;
 use fx_index::{Gone, NONE, Tree};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -542,15 +543,21 @@ pub fn largest(totals: &[u64]) -> usize {
     totals.iter().enumerate().max_by_key(|(_, b)| **b).map_or(0, |(i, _)| i)
 }
 
-/// Units as Explorer uses them (1 KB = 1024 bytes), three significant digits.
+/// In the units that the user has chosen.
 pub fn size_text(bytes: u64) -> String {
-    if bytes < 1024 {
+    size_in(bytes, settings::step())
+}
+
+/// Three significant digits. For Explorer, the `step` from KB to MB is 1024.
+fn size_in(bytes: u64, step: u64) -> String {
+    if bytes < step {
         return format!("{bytes} bytes");
     }
-    let mut value = bytes as f64 / 1024.0;
+    let step = step as f64;
+    let mut value = bytes as f64 / step;
     let mut unit = 0;
     while value >= 999.5 && unit < 4 {
-        value /= 1024.0;
+        value /= step;
         unit += 1;
     }
     let digits = if value < 9.995 { 2 } else { usize::from(value < 99.95) };
@@ -600,6 +607,8 @@ mod tests {
         assert_eq!(size_text(312 * gb), "312 GB");
         assert_eq!(size_text(1023 * gb), "1.00 TB");
         assert_eq!(size_text(98 * gb + gb / 2), "98.5 GB");
+        let decimal = [999, 1_000, 999_499_999, 999_500_000, 1_000_000_000_000].map(|n| size_in(n, 1000));
+        assert_eq!(decimal, ["999 bytes", "1.00 KB", "999 MB", "1.00 GB", "1.00 TB"]);
         assert_eq!(count_text(1_204_332), "1,204,332");
         assert_eq!(count_text(12), "12");
         assert_eq!(date_text(116_444_736_000_000_000).unwrap(), "1970-01-01");

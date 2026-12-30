@@ -146,7 +146,7 @@ impl Drives {
 }
 
 /// A column in the middle of the window, starting at the upper third.
-fn page(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+pub fn page(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let width = WIDTH.min(ui.available_width() - 48.0);
         let left = ((ui.available_width() - width) / 2.0).max(24.0);

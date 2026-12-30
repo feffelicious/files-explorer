@@ -8,7 +8,7 @@ use fx_index::{NONE, Tree, store};
 use fx_volume::drives::Volume;
 use fx_volume::journal::Position;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Changes with the meaning of the numbers below, for example if a file type is added.
@@ -85,6 +85,10 @@ impl Store {
     pub fn new() -> Option<Self> {
         let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
         folder.is_absolute().then(|| Self(folder.join("Files Explorer")))
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.0
     }
 
     pub fn is_on(&self) -> bool {

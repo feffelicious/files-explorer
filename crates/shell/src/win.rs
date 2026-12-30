@@ -172,7 +172,18 @@ fn execute(verb: PCWSTR, file: &[u16], parameters: Option<&[u16]>, mask: u32) ->
 /// Opens a file with its program, as a double click in Explorer does.
 pub fn open(path: &[u16]) -> io::Result<()> {
     fs::symlink_metadata(to_path(path))?;
-    let path = path.to_vec();
+    start(path.to_vec())
+}
+
+/// Shows a page of the internet in the user's browser.
+pub fn browse(address: &str) -> io::Result<()> {
+    if !address.starts_with("https://") {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    start(address.encode_utf16().collect())
+}
+
+fn start(path: Vec<u16>) -> io::Result<()> {
     let elevated = is_elevated();
     there(move || {
         if !elevated {

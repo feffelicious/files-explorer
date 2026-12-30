@@ -193,6 +193,14 @@ pub fn apply(ctx: &egui::Context) {
     }
 }
 
+/// Shows where the keyboard is, around `rect`.
+pub fn focus_ring(ui: &egui::Ui, response: &egui::Response, rect: egui::Rect, radius: u8) {
+    if response.has_focus() {
+        let line = Stroke::new(2.0, palette(ui.visuals().dark_mode).accent);
+        ui.painter().rect_stroke(rect, radius, line, egui::StrokeKind::Outside);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

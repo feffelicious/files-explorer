@@ -113,7 +113,7 @@ pub fn split(path: &[u16]) -> (&[u16], Vec<&[u16]>) {
 }
 
 #[cfg(windows)]
-pub use win::{bin_for, is_elevated, open, open_recycle_bin, properties, recycle, reveal};
+pub use win::{bin_for, browse, is_elevated, open, open_recycle_bin, properties, recycle, reveal};
 
 #[cfg(not(windows))]
 mod elsewhere {
@@ -129,6 +129,10 @@ mod elsewhere {
     }
 
     pub fn open(_: &[u16]) -> io::Result<()> {
+        none()
+    }
+
+    pub fn browse(_: &str) -> io::Result<()> {
         none()
     }
 

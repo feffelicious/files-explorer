@@ -30,7 +30,12 @@ function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [string[]]$Key
     if ($left) { $left | Stop-Process; throw "$Name left a helper behind" }
 }
 
-Show 'start' @('--dark') 5
+# What is chosen in the settings is there the next time.
+Show 'settings' @() 5 '^,', '{TAB}', '{TAB}', '{TAB}', '{TAB}', ' '
+$settings = Get-Content -Raw "$env:LOCALAPPDATA\Files Explorer\settings.txt"
+Write-Output $settings
+if ($settings -notmatch 'colours = dark') { throw 'the colours were not kept' }
+Show 'start' @() 5
 Show 'drive' @('C:', '--dark') 25
 Show 'search' @('C:', '--light') 15 '^fgit size:>1MB'
 Show 'known' @('--light') 5

@@ -381,6 +381,17 @@ impl Actions {
         }
     }
 
+    /// Shows a page of the internet in the browser.
+    pub fn browse(&self, ctx: &egui::Context, address: &'static str) {
+        let (ctx, complain) = (ctx.clone(), self.complaints.0.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = fx_shell::browse(address) {
+                let _ = complain.send(format!("{address} could not be opened. {e}"));
+                ctx.request_repaint();
+            }
+        });
+    }
+
     /// Lets Windows do something in the background, as it can take a while.
     fn ask_windows(&self, ctx: &egui::Context, command: Command, name: String, paths: Vec<Vec<u16>>) {
         let (ctx, complain) = (ctx.clone(), self.complaints.0.clone());

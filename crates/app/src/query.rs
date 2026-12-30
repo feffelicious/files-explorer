@@ -2,6 +2,7 @@
 
 use crate::disk::{Disk, threads};
 use crate::kinds::{self, Kind};
+use crate::settings;
 use fx_index::{NONE, Tree};
 use memchr::memmem::Finder;
 use std::ops::Range;
@@ -82,7 +83,8 @@ impl Query {
                 "ext" => Test::Extensions(extensions(value)?),
                 "type" => Test::Kinds(types(value)?),
                 "size" => {
-                    let (from, to) = range(value, |v| size(v).map(|s| (s, s)))
+                    let step = settings::step() as f64;
+                    let (from, to) = range(value, |v| size(v, step).map(|s| (s, s)))
                         .ok_or("size: needs a size, for example size:>1GB or size:10MB..50MB")?;
                     // A single size means at least that much, as hardly any file has it exactly.
                     let alone = !value.contains("..") && !value.starts_with(['<', '>', '=']);
@@ -465,7 +467,7 @@ fn range(value: &str, one: impl Fn(&str) -> Option<(u64, u64)>) -> Option<(u64, 
 }
 
 /// `1.5GB`, `1,5 gb`, `300k`, `1000`.
-fn size(text: &str) -> Option<u64> {
+fn size(text: &str, step: f64) -> Option<u64> {
     let text = text.trim().to_lowercase().replace(',', ".");
     let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == ' ');
     let unit = match text[digits.len()..].trim() {
@@ -477,7 +479,7 @@ fn size(text: &str) -> Option<u64> {
         _ => return None,
     };
     let number: f64 = digits.parse().ok()?;
-    (number >= 0.0).then_some((number * 1024f64.powi(unit)) as u64)
+    (number >= 0.0).then_some((number * step.powi(unit)) as u64)
 }
 
 /// The first and last moment of a year, month or day, as a FILETIME (UTC).
@@ -523,6 +525,8 @@ mod tests {
 
     #[test]
     fn sizes_and_dates() {
+        assert_eq!(super::size("1.5 GB", 1000.0), Some(1_500_000_000));
+        let size = |text| super::size(text, 1024.0);
         assert_eq!(size("1gb"), Some(GB));
         assert_eq!(size("1.5 GB"), Some(GB * 3 / 2));
         assert_eq!(size("1,5GB"), Some(GB * 3 / 2));

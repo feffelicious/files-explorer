@@ -14,11 +14,12 @@ Choose a drive, choose a folder, or drop a folder on the window.
 - Only a small helper gets those rights. It can do nothing but read which files there are and which of them change, and it ends with the program. It changes nothing on the drive.
 - **What changes on such a drive shows up by itself**, usually within a second. The status bar says "Live". Folders, network drives and other file systems need F5 for that.
 - **What is deleted meanwhile stays in its place, crossed out**, until you scan again. It no longer counts towards any total.
-- **The next time, the drive opens as it was**, and catches up with what has changed. For that the program keeps a list of all files in `%LOCALAPPDATA%\Files Explorer`, about 20 bytes for each. **Remember drives** under **More** turns that off and deletes it.
+- **The next time, the drive opens as it was**, and catches up with what has changed. For that the program keeps a list of all files in `%LOCALAPPDATA%\Files Explorer`, about 20 bytes for each. **Remember drives** in the settings turns that off and deletes it.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.
 - Click a column's name in the folder tree to sort by it. More columns appear when you make that part wider.
 - The arrow keys work in the folder tree. F5 scans again and keeps your place.
+- Ctrl+comma opens the settings: light or dark colours, sizes as in Explorer or decimal, and what the program keeps and asks for.
 - **More** has light and dark colours, and a smoothness test that moves things around for 16 seconds and times every frame.
 
 `files-explorer.exe --made-up` shows drives that do not exist, for trying it out. `files-explorer.exe --busy` shows one where files come and go all the time.

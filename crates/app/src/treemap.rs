@@ -5,6 +5,7 @@ use crate::gpu::{self, Instance, Mesh, Placement};
 use crate::kinds::Kind;
 use crate::layout::{Block, Contents, Layout, Metrics, Rect, What, follow};
 use crate::pace::Pace;
+use crate::settings;
 use crate::theme::{self, Palette, mix};
 use crate::{Action, ColorBy, View};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -52,6 +53,8 @@ struct Scene {
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
     dark: bool,
+    /// How sizes are written.
+    step: u64,
     by: ColorBy,
     highlight: Option<usize>,
     /// Only for colours by folder.
@@ -109,7 +112,8 @@ impl Treemap {
         painter.rect_filled(area, 0.0, palette.ground);
         let branches = if view.color_by == ColorBy::Folder { view.branches } else { [NONE; BRANCHES] };
         let dark = ui.visuals().dark_mode;
-        let look = Look { dark, by: view.color_by, highlight: view.highlight, branches };
+        let step = settings::step();
+        let look = Look { dark, step, by: view.color_by, highlight: view.highlight, branches };
         self.arrange(ui, disk, view.location, area, look);
         self.draw(ui, &painter, area);
         let scene = self.current.as_mut()?;
