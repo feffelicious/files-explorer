@@ -47,6 +47,18 @@ jobs:
         with:
           name: files-explorer-windows-x64
           path: target/release/files-explorer.exe
+      # What Explorer and the question for administrator rights show.
+      - name: Read its details
+        shell: pwsh
+        run: |
+          $file = Get-Item target/release/files-explorer.exe
+          $file.VersionInfo | Format-List ProductName, FileDescription, FileVersion, LegalCopyright
+          if ($file.VersionInfo.FileDescription -ne 'Files Explorer') { throw 'it has no name' }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($file.FullName).ToBitmap()
+          $color = $icon.GetPixel(8, 16)
+          Write-Output "$($icon.Width) x $($icon.Height), $color"
+          if ($color.B -ne 0xd1 -or $color.R -ne 0x2d) { throw 'it does not have its icon' }
       # Here the helper starts without a question.
       - name: Scan through the helper
         shell: pwsh

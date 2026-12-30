@@ -134,8 +134,10 @@ impl App {
             gpu = format!("{} ({:?})", info.name, info.backend);
         }
         launch.reached(Step::Ready);
+        let handle = window_handle(cc);
+        graphics::set_icon(handle);
         let mut app = App {
-            access: Access::new(window_handle(cc)),
+            access: Access::new(handle),
             actions: Actions::default(),
             drives: start::Drives::new(arguments.made_up),
             store,
@@ -1152,6 +1154,8 @@ fn run(backends: wgpu::Backends, arguments: Arguments, launch: &Arc<Launch>) -> 
             .with_title(NAME)
             .with_inner_size(SIZE)
             .with_min_inner_size([900.0, 520.0])
+            // None, or it would be the one of eframe. See `graphics::set_icon`.
+            .with_icon(egui::IconData::default())
             .with_transparent(graphics::SEE_THROUGH),
         centered: true,
         wgpu_options: graphics::setup(backends, launch),

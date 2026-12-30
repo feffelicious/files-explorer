@@ -11,6 +11,12 @@ use std::time::Instant;
 #[cfg(windows)]
 mod win;
 
+#[cfg(windows)]
+pub use win::set_icon;
+
+#[cfg(not(windows))]
+pub fn set_icon(_: isize) {}
+
 /// The steps of the start, and when each was reached.
 pub struct Launch {
     started: Instant,

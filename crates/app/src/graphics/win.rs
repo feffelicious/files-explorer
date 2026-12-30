@@ -1,10 +1,17 @@
-//! Opens the graphics cards ahead of time.
+//! Opens the graphics cards ahead of time, and gives the window its icon.
 
 use std::sync::mpsc::{Receiver, channel};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::IDXGIFactory1;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
+    SendMessageW, WM_SETICON,
+};
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCSTR, PCWSTR, s, w};
 
 type Any = unsafe extern "system" fn() -> isize;
@@ -15,6 +22,25 @@ type CreateDevice = unsafe extern "system" fn(
     *const GUID,
     *mut *mut std::ffi::c_void,
 ) -> HRESULT;
+
+/// Shows the icon of the program file in the title bar and in the taskbar, each in the
+/// size that they need, so that nothing is made larger or smaller.
+pub fn set_icon(window: isize) {
+    for (which, side) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        // SAFETY: `build.rs` gives the icon the number 1. The window may use it for as
+        // long as it is open, so it is never thrown away.
+        unsafe {
+            let size = GetSystemMetrics(side);
+            let program = GetModuleHandleW(None).unwrap_or_default();
+            let name = PCWSTR(std::ptr::without_provenance(1));
+            if let Ok(icon) = LoadImageW(Some(program.into()), name, IMAGE_ICON, size, size, LR_DEFAULTCOLOR)
+            {
+                let (which, icon) = (WPARAM(which as usize), LPARAM(icon.0 as isize));
+                SendMessageW(HWND(window as *mut _), WM_SETICON, Some(which), Some(icon));
+            }
+        }
+    }
+}
 
 /// Looks up a function that would otherwise make Windows load the library at
 /// every start, also for the helper, and from the app's own folder first.

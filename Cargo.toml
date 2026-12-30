@@ -26,6 +26,7 @@ lz4_flex = { version = "0.11", default-features = false, features = ["safe-decod
 log = "0.4.35"
 memchr = "2.8.4"
 rfd = { version = "0.18.0", default-features = false }
+winresource = { version = "0.1.34", default-features = false }
 bytemuck = { version = "1.25", features = ["derive"] }
 
 [profile.release]
