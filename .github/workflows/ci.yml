@@ -103,6 +103,20 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/reader.ps1 target/release/files-explorer.exe
+      - name: Make the installer
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:ProgramFiles*\Inno Setup *")) { choco install innosetup --yes --no-progress }
+          installer/build.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: files-explorer-setup-windows-x64
+          path: target/installer/files-explorer-setup.exe
+      # At the end, as it also takes away what the app keeps.
+      - name: Install and remove it
+        shell: pwsh
+        run: tests/installer.ps1 target/installer/files-explorer-setup.exe
 
   # Follows a drive through its journal while files are created, moved and
   # deleted there, and then compares with a new scan.

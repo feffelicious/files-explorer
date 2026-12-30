@@ -6,7 +6,12 @@ It shows what takes up space on a drive or in a folder: as a treemap, as a folde
 
 ## Using it
 
-Get `files-explorer.exe` from the newest [CI run](https://github.com/feffelicious/files-explorer/actions/workflows/ci.yml) (artifact `files-explorer-windows-x64`, requires being signed in to GitHub), or build it with [Rust](https://rustup.rs): `cargo build --release`. The program is not signed, so Windows may warn about it.
+There is no release yet. Until then, the newest [CI run](https://github.com/feffelicious/files-explorer/actions/workflows/ci.yml) has two files, for whoever is signed in to GitHub:
+
+- `files-explorer-setup-windows-x64` is an installer. It puts the program into Program Files and the Start menu. Removing it also deletes its settings and the lists of files it keeps.
+- `files-explorer-windows-x64` is the program alone, which needs no installation.
+
+Neither is signed, so Windows may warn about them. To build them yourself, use [Rust](https://rustup.rs) with `cargo build --release`, and then `installer/build.ps1` with [Inno Setup](https://jrsoftware.org/isinfo.php).
 
 Choose a drive, choose a folder, or drop a folder on the window.
 
