@@ -23,11 +23,15 @@ fn function(library: PCWSTR, name: PCSTR) -> Option<Any> {
     unsafe { GetProcAddress(LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?, name) }
 }
 
-/// Opens every graphics card, each in a thread of its own, and calls `done` when all are open.
+/// Opens every graphics card, each in a thread of its own. Calls `each` with
+/// the name of one that is open, and `done` when all are.
 ///
 /// wgpu opens them one after the other. Windows has only one device per card in a
 /// process, so while these exist, wgpu gets them at once.
-pub fn open_all(done: impl FnOnce() + Send + 'static) -> Receiver<ID3D12Device> {
+pub fn open_all(
+    each: impl Fn(String) + Send + Sync + 'static,
+    done: impl FnOnce() + Send + 'static,
+) -> Receiver<ID3D12Device> {
     let (send, receive) = channel();
     std::thread::spawn(move || {
         let (Some(factory), Some(device)) = (
@@ -54,8 +58,13 @@ pub fn open_all(done: impl FnOnce() + Send + 'static) -> Receiver<ID3D12Device> 
         std::thread::scope(|threads| {
             // SAFETY: the factory is valid, and the list ends with an error.
             for card in (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()) {
-                let send = send.clone();
+                let (send, each) = (send.clone(), &each);
                 threads.spawn(move || {
+                    // SAFETY: the card is valid.
+                    let name = unsafe { card.GetDesc1() }.map_or(String::new(), |d| {
+                        let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+                        String::from_utf16_lossy(&d.Description[..end])
+                    });
                     let mut raw = std::ptr::null_mut();
                     // SAFETY: the card is valid, and on success the pointer is an
                     // owned reference of the type asked for.
@@ -67,6 +76,7 @@ pub fn open_all(done: impl FnOnce() + Send + 'static) -> Receiver<ID3D12Device> 
                             drop(IUnknown::from_raw(card));
                         }
                         if result.is_ok() && !raw.is_null() {
+                            each(name);
                             let _ = send.send(ID3D12Device::from_raw(raw));
                         }
                     }

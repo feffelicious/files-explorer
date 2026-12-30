@@ -4,7 +4,7 @@
 //! graphics cards twice, and each listing opens every card.
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
-use eframe::wgpu::{Adapter, Backends, DeviceType, Surface};
+use eframe::wgpu::{Adapter, Backends, DeviceType, Dx12SwapchainKind, InstanceFlags, Surface};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -15,6 +15,8 @@ mod win;
 pub struct Launch {
     started: Instant,
     steps: Mutex<Vec<(Step, f32)>>,
+    /// Each graphics card, and when it was open.
+    cards: Mutex<Vec<(String, f32)>>,
     /// The graphics cards, open ahead of time. Not needed any more once wgpu has them.
     #[cfg(windows)]
     ahead: Mutex<Option<std::sync::mpsc::Receiver<windows::Win32::Graphics::Direct3D12::ID3D12Device>>>,
@@ -41,6 +43,7 @@ impl Launch {
         Arc::new(Self {
             started,
             steps: Mutex::default(),
+            cards: Mutex::default(),
             #[cfg(windows)]
             ahead: Mutex::default(),
         })
@@ -59,10 +62,16 @@ impl Launch {
         // With the checks of a debug build, no device may be there before them.
         #[cfg(windows)]
         if !cfg!(debug_assertions) {
-            let launch = Arc::clone(self);
-            let ahead = win::open_all(move || launch.reached(Step::Open));
+            let (launch, each) = (Arc::clone(self), Arc::clone(self));
+            let ahead = win::open_all(move |card| each.is_open(card), move || launch.reached(Step::Open));
             *self.ahead.lock().unwrap_or_else(|e| e.into_inner()) = Some(ahead);
         }
+    }
+
+    #[cfg(windows)]
+    fn is_open(&self, card: String) {
+        let after = self.started.elapsed().as_secs_f32() * 1000.0;
+        self.cards.lock().unwrap_or_else(|e| e.into_inner()).push((card, after));
     }
 
     /// The first picture is on the screen.
@@ -77,10 +86,18 @@ impl Launch {
         let after = |step: Step| steps.iter().find(|(s, _)| *s == step).map_or(0.0, |s| s.1);
         let [open, window, cards, set_up, ready, shown] =
             [Step::Open, Step::Window, Step::Cards, Step::SetUp, Step::Ready, Step::Shown].map(after);
-        format!(
+        let mut text = format!(
             "Start-up: {shown:.0} ms. Window after {window:.0}, graphics cards open after {open:.0} and found \
              after {cards:.0}, set up after {set_up:.0}, ready after {ready:.0}."
-        )
+        );
+        let each = self.cards.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, (card, after)) in each.iter().enumerate() {
+            text += &format!("{} {card} after {after:.0}", if i == 0 { " Open:" } else { "," });
+        }
+        if !each.is_empty() {
+            text.push('.');
+        }
+        text
     }
 }
 
@@ -96,10 +113,25 @@ pub fn choices() -> Vec<Backends> {
     all
 }
 
+/// Whether Windows is to take the window for one that others can be seen through.
+///
+/// Nothing can, as everything is painted. But otherwise a graphics driver may
+/// hand the pictures to the screen directly, as for a game, and with a variable
+/// refresh rate the screen then follows the window. As that only draws when
+/// something changes, the rate goes up and down all the time, and an OLED
+/// screen flickers. This way Windows always puts the picture of the whole
+/// screen together itself, at a steady rate.
+pub const SEE_THROUGH: bool = cfg!(windows);
+
 pub fn setup(backends: Backends, launch: &Arc<Launch>) -> WgpuConfiguration {
     let mut configuration = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(new) = &mut configuration.wgpu_setup {
-        new.instance_descriptor.backends = backends;
+        let instance = &mut new.instance_descriptor;
+        instance.backends = backends;
+        // This compiles shaders at every start, to check a way of drawing that nothing here uses.
+        instance.flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
+        let kind = &mut instance.backend_options.dx12.presentation_system;
+        *kind = Dx12SwapchainKind::from_env().unwrap_or(Dx12SwapchainKind::DxgiFromVisual);
         let launch = Arc::clone(launch);
         // Without this, the list of cards is made again to choose from.
         new.native_adapter_selector = Some(Arc::new(move |cards, surface| {

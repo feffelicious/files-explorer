@@ -722,6 +722,10 @@ fn unreadable(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
 }
 
 impl eframe::App for App {
+    /// Nothing may be left that the desktop can be seen through.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        theme::palette(visuals.dark_mode).ground.to_normalized_gamma_f32()
+    }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if ui.ctx().cumulative_frame_nr() == 0 {
             fit(ui.ctx());
@@ -1021,7 +1025,8 @@ fn run(backends: wgpu::Backends, arguments: Arguments, launch: &Arc<Launch>) -> 
         viewport: egui::ViewportBuilder::default()
             .with_title(NAME)
             .with_inner_size(SIZE)
-            .with_min_inner_size([900.0, 520.0]),
+            .with_min_inner_size([900.0, 520.0])
+            .with_transparent(graphics::SEE_THROUGH),
         centered: true,
         wgpu_options: graphics::setup(backends, launch),
         window_builder: Some(Box::new(move |builder| {
