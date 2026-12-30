@@ -381,7 +381,7 @@ impl Actions {
                 1 => disk.name(lead),
                 n => format!("{} items", count_text(n as u64)),
             };
-            self.say(format!("{what}: {why}"), Vec::new(), false);
+            self.say(because(&what, why), Vec::new(), false);
             return;
         }
         match command {
@@ -564,23 +564,26 @@ impl Actions {
                 ui.label(RichText::new(text).font(theme::strong(13.0)));
             }
             for (name, why) in plan.stays.iter().take(LISTED) {
-                ui.add(egui::Label::new(RichText::new(format!("{name}: {why}")).color(palette.quiet)).wrap());
+                ui.add(egui::Label::new(RichText::new(because(name, why)).color(palette.quiet)).wrap());
             }
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let cancel = ui.button("Cancel").clicked().then_some(false);
-                if plan.items.is_empty() {
-                    return cancel;
+            keys::at_right(ui, "answers", |ui| {
+                let mut moves = false;
+                if !plan.items.is_empty() {
+                    let ink = theme::ink_on(palette.accent);
+                    let label = RichText::new("Move to Recycle Bin").color(ink);
+                    let button = ui.add(Button::new(label).fill(palette.accent));
+                    if first_look {
+                        button.request_focus();
+                    }
+                    moves = button.clicked();
                 }
-                let ink = theme::ink_on(palette.accent);
-                let label = RichText::new("Move to Recycle Bin").color(ink);
-                let button = ui.add(Button::new(label).fill(palette.accent));
-                if first_look {
-                    button.request_focus();
+                let cancel = ui.button(if plan.items.is_empty() { "Close" } else { "Cancel" });
+                if first_look && plan.items.is_empty() {
+                    cancel.request_focus();
                 }
-                button.clicked().then_some(true).or(cancel)
+                moves.then_some(true).or(cancel.clicked().then_some(false))
             })
-            .inner
         });
         modal.inner.or(modal.should_close().then_some(false))
     }
@@ -853,6 +856,11 @@ fn dialog<T>(
             })
             .inner
     })
+}
+
+/// Why nothing happens to something. The names of drives end with a colon already.
+fn because(name: &str, why: &str) -> String {
+    format!("{}: {why}", name.trim_end_matches(':'))
 }
 
 /// What a dialog is about, also for screen readers.

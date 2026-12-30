@@ -9,7 +9,7 @@ use crate::stored::{About, Store};
 use crate::treemap::BRANCHES;
 use crate::views::{Lists, Pane};
 use crate::{layout, summary, theme, tree, treemap};
-use eframe::egui::{self, Modifiers, RichText, Ui};
+use eframe::egui::{self, Color32, Modifiers, RichText, Stroke, Ui};
 use fx_index::{Live, NONE};
 use fx_volume::journal::Position;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -627,7 +627,12 @@ impl Window {
             }
             ui.label(RichText::new("›").color(palette.quiet));
             let text = RichText::new(&names[i]).font(font(i)).color(palette.text);
-            if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() && i != last {
+            let button = egui::Button::new(text).frame_when_inactive(false);
+            if i == last {
+                // It is there already.
+                let plain = button.stroke(Stroke::NONE).fill(Color32::TRANSPARENT);
+                ui.add(plain.sense(egui::Sense::hover()));
+            } else if ui.add(button).clicked() {
                 go = Some(node);
             }
         }

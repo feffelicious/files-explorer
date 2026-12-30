@@ -7,8 +7,8 @@
 use crate::theme;
 use eframe::egui::accesskit::{self, Node};
 use eframe::egui::{
-    self, AsIdSalt, Context, FocusDirection, Id, Key, Modifiers, Rect, Response, RichText, Role, Sense,
-    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, vec2,
+    self, Align, AsIdSalt, Context, FocusDirection, Id, Key, Layout, Modifiers, Rect, Response, RichText,
+    Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, vec2,
 };
 
 /// The lists, in the order that F6 goes through them.
@@ -189,8 +189,11 @@ pub fn row(ctx: &Context) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Option<Rect>>(row_id())).flatten()
 }
 
+/// Two lines, as in Windows. The thin one keeps the other apart from what is inside,
+/// which may have the same colour.
 fn outline(painter: &egui::Painter, rect: Rect) {
     let palette = theme::palette(painter.ctx().global_style().visuals.dark_mode);
+    painter.rect_stroke(rect.shrink(2.0), 3.0, Stroke::new(1.0, palette.window), StrokeKind::Inside);
     painter.rect_stroke(rect, 4.0, Stroke::new(2.0, palette.focus()), StrokeKind::Inside);
 }
 
@@ -268,6 +271,7 @@ pub fn end(ctx: &Context) {
     }
     if let Some(at) = focused.and_then(|id| ctx.read_response(id)) {
         let rect = at.rect.expand(2.0).intersect(at.interact_rect.expand(2.0));
+        let rect = rect.intersect(ctx.content_rect());
         if rect.is_positive() {
             outline(&ctx.layer_painter(at.layer_id), rect);
         }
@@ -317,6 +321,26 @@ pub fn edge(ui: &Ui, pane: &str, wider: Key) {
     if moves {
         stay(ui.ctx());
     }
+}
+
+/// Lays things out at the right end, in a row from left to right. The Tab key goes
+/// through them in the order that they are made, so with a layout from right to
+/// left it would go backwards.
+pub fn at_right<T>(ui: &mut Ui, name: &str, contents: impl FnOnce(&mut Ui) -> T) -> T {
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        let id = ui.scope_id().with(name);
+        let before = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        ui.add_space((ui.available_width() - before).max(0.0));
+        let shown = ui.scope(contents);
+        let width = shown.response.rect.width();
+        if (width - before).abs() > 0.1 {
+            ui.data_mut(|d| d.insert_temp(id, width));
+            // Nobody sees them in the wrong place, as this frame is done again.
+            ui.ctx().request_discard("something at the right end has another width");
+        }
+        shown.inner
+    })
+    .inner
 }
 
 /// Where a key leads in a list, from the row `at`. Nothing if it is none of
@@ -384,6 +408,42 @@ pub fn label_with_hint(ui: &mut Ui, text: RichText, hint: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buttons_at_the_right_end_come_in_order() {
+        let ctx = Context::default();
+        let frame = |events: Vec<egui::Event>| {
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 200.0));
+            let input = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
+            let mut rects = Vec::new();
+            let mut focus = None;
+            let mut out = ctx.clone().run_ui(input, |ui| {
+                rects.clear();
+                focus = None;
+                at_right(ui, "test", |ui| {
+                    for (i, text) in ["A long one", "Short", "Last"].into_iter().enumerate() {
+                        let button = ui.button(text);
+                        rects.push(button.rect);
+                        focus = focus.or(button.has_focus().then_some(i));
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            (rects, focus, ctx.cumulative_pass_nr())
+        };
+        let (first, _, passes) = frame(Vec::new());
+        assert_eq!(first[2].right().round(), 600.0);
+        assert!(first[0].right() < first[1].left() && first[1].right() < first[2].left());
+        // Only the first time does it take a second try.
+        assert_eq!(frame(Vec::new()).2, passes + 1);
+        for expected in 0..3 {
+            let (modifiers, key) = (Modifiers::NONE, Key::Tab);
+            let tab =
+                |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+            frame(vec![tab(true)]);
+            assert_eq!(frame(vec![tab(false)]).1, Some(expected));
+        }
+    }
     use crate::actions::Actions;
     use crate::views::Pane;
     use crate::window::{Window, made_up};

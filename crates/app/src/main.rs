@@ -355,23 +355,23 @@ impl App {
                     w.breadcrumbs(ui, total - search - 330.0);
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            keys::at_right(ui, "top", |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                ui.menu_button("More", |ui| self.more(ui));
+                if let Some(m) = &self.measure {
+                    ui.label(format!("{}, please wait", m.progress()));
+                } else if let Some(w) = self.window_mut() {
+                    let typed = w.search.ui(ui, search);
+                    if let Some(text) = w.search.menu(ui).or(typed) {
+                        w.search_for(text, ui.ctx());
+                    }
+                }
                 if self.job.is_none() && self.window().is_some() {
                     let again = ui.button("Scan again").on_hover_text("F5");
                     if again.clicked() {
                         self.scan_again(ui.ctx());
                     }
                 }
-                if let Some(m) = &self.measure {
-                    ui.label(format!("{}, please wait", m.progress()));
-                } else if let Some(w) = self.window_mut() {
-                    let chosen = w.search.menu(ui);
-                    if let Some(text) = w.search.ui(ui, search).or(chosen) {
-                        w.search_for(text, ui.ctx());
-                    }
-                }
+                ui.menu_button("More", |ui| self.more(ui));
             });
         });
     }
@@ -409,13 +409,13 @@ impl App {
                 keys::announce(&ui.label(text));
             };
             let buttons = |ui: &mut Ui, all: &[(&str, Wish)]| {
-                let layout = Layout::right_to_left(Align::Center);
-                let press = |ui: &mut Ui| all.iter().find_map(|&(t, w)| ui.button(t).clicked().then_some(w));
-                ui.with_layout(layout, press).inner
+                keys::at_right(ui, "wishes", |ui| {
+                    all.iter().filter(|(text, _)| ui.button(*text).clicked()).map(|b| b.1).last()
+                })
             };
             if let Some((_, why)) = self.problem.as_ref().filter(|(t, _)| Some(t) == self.showing.as_ref()) {
                 say(ui, &format!("It could not be read again, so this is the earlier scan. {why}"));
-                wish = buttons(ui, &[("Hide", Wish::Hide), ("Try again", Wish::ScanAgain)]);
+                wish = buttons(ui, &[("Try again", Wish::ScanAgain), ("Hide", Wish::Hide)]);
             } else if let Some(job) = self.running() {
                 let name = job.target.name();
                 match self.window().and_then(|w| w.again) {
@@ -438,7 +438,7 @@ impl App {
                     _ if w.state() == Some(&State::Declined) => {
                         let when = start::ago(w.as_of.elapsed().unwrap_or_default());
                         say(ui, &format!("This is how it was {when}. To see what has changed takes administrator rights."));
-                        wish = buttons(ui, &[("Hide", Wish::Hide), ("Ask again", Wish::AskAgain)]);
+                        wish = buttons(ui, &[("Ask again", Wish::AskAgain), ("Hide", Wish::Hide)]);
                     }
                     _ if !w.complete => {
                         say(ui, "The scan was stopped, so this is not everything.");
@@ -447,14 +447,14 @@ impl App {
                     How::FolderByFolder(Why::Declined) => {
                         say(ui, "Read without administrator rights: slower, and without protected folders.");
                         wish =
-                            buttons(ui, &[("Hide", Wish::Hide), ("Scan as administrator", Wish::AskAgain)]);
+                            buttons(ui, &[("Scan as administrator", Wish::AskAgain), ("Hide", Wish::Hide)]);
                     }
                     How::FolderByFolder(Why::Failed(e)) => {
                         let text =
                             "The whole drive could not be read at once, so it was read folder by folder.";
                         say(ui, text);
                         keys::label_with_hint(ui, RichText::new("Why?").color(palette.quiet), e);
-                        wish = buttons(ui, &[("Hide", Wish::Hide), ("Try again", Wish::AskAgain)]);
+                        wish = buttons(ui, &[("Try again", Wish::AskAgain), ("Hide", Wish::Hide)]);
                     }
                     _ => {}
                 }
