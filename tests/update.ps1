@@ -1,15 +1,38 @@
 # Installs one version and lets it change itself to version 99.0.0, which a server on
 # this PC offers as GitHub would. Before that, it offers a file that is not the right one.
 # The old version has to be built with FX_RELEASES=http://127.0.0.1:8123/releases.
+# It adds a user and turns the question for administrator rights off, so it runs only
+# on machines that are thrown away afterwards.
 param([string]$Old, [string]$New)
 $ErrorActionPreference = 'Stop'
+if (-not $env:CI) { throw 'this changes the settings of the PC' }
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class Rights {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Startup {
+        public int Size; public string Reserved, Desktop, Title;
+        public int X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public short Show, More; public IntPtr Data, In, Out, Error;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Started { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcessWithLogonW(string user, string domain, string password, int logon,
+        string program, StringBuilder line, int flags, IntPtr environment, string folder,
+        ref Startup startup, out Started started);
+    // Starts a program as if this user were signed in.
+    public static void StartAs(string user, string password, string program) {
+        var startup = new Startup();
+        startup.Size = Marshal.SizeOf(startup);
+        if (!CreateProcessWithLogonW(user, ".", password, 1, program, null, 0, IntPtr.Zero, "C:\\", ref startup, out _))
+            throw new Win32Exception();
+    }
     [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError = true)]
@@ -23,7 +46,8 @@ public static class Rights {
 }
 '@
 $program = "$env:ProgramFiles\Files Explorer\files-explorer.exe"
-$fetched = "$env:LOCALAPPDATA\Files Explorer\update"
+$user = 'Anna'
+$fetched = "$env:SystemDrive\Users\$user\AppData\Local\Files Explorer\update"
 $list = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
 $right = (Get-FileHash $New).Hash.ToLower()
 
@@ -69,16 +93,27 @@ function Named([string]$Pattern) {
     $all | Where-Object { $_.Current.Name -match $Pattern } | Select-Object -First 1
 }
 
-# Opens the app from Explorer, which runs without administrator rights as for everybody,
-# and presses the button.
+# Opens the app and presses the button.
 function Update {
-    explorer.exe $program
+    [Rights]::StartAs($user, $password, $program)
     $app = Await 'the app' 30 { Get-Process files-explorer -ErrorAction Ignore | Where-Object MainWindowTitle }
     $button = Await 'the button' 60 { Named '^Update to 99\.0\.0$' }
     Picture 'offer'
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     $app
 }
+
+# Somebody who may have administrator rights, but whose programs run without them until
+# Windows is asked. Here everything has them, also Explorer.
+$password = "Fx-$([Guid]::NewGuid())"
+$null = New-LocalUser $user -Password (ConvertTo-SecureString $password -AsPlainText -Force)
+Add-LocalGroupMember Administrators $user
+$policy = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Policies\System'
+Get-ItemProperty $policy | Format-List EnableLUA, ConsentPromptBehaviorAdmin, FilterAdministratorToken
+# Windows gives the rights without a question, as nobody is there to answer.
+Set-ItemProperty $policy ConsentPromptBehaviorAdmin 0
+# To look at the programs of somebody else.
+[System.Diagnostics.Process]::EnterDebugMode()
 
 $site = New-Item -ItemType Directory "$env:TEMP\fx site"
 Copy-Item $New "$site\setup.exe"
@@ -111,7 +146,7 @@ try {
     $app = Get-Process files-explorer | Where-Object MainWindowTitle
     if ($app.Path -ne $program) { throw "it runs from $($app.Path)" }
     Write-Host "With administrator rights: $rights before, $([Rights]::Has($app)) after"
-    if ($rights) { throw 'Explorer has administrator rights here, so this does not show much' }
+    if ($rights) { throw 'the app had administrator rights from the start, so this does not show much' }
     if ([Rights]::Has($app)) { throw 'the installer passed its rights on to the app' }
     $null = Await 'the end of the old installer' 20 { -not (Test-Path $fetched) }
     if (Named '^Update to') { throw 'it offers what it has' }
