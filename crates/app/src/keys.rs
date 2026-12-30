@@ -378,6 +378,18 @@ pub fn describe(response: &Response, tell: impl FnOnce(&mut Node)) {
     response.ctx.accesskit_node_builder(response.id, tell);
 }
 
+/// An entry of a menu, with the keys that do the same.
+pub fn menu_entry(ui: &mut Ui, enabled: bool, label: &str, keys: &str) -> Response {
+    let response = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys));
+    describe(&response, |n| {
+        n.set_role(accesskit::Role::MenuItem);
+        // Without this, the keys are part of the name.
+        n.set_label(label);
+        n.set_keyboard_shortcut(keys);
+    });
+    response
+}
+
 /// Lets screen readers say it when it appears or changes, wherever they are.
 pub fn announce(response: &Response) {
     describe(response, |n| n.set_live(accesskit::Live::Polite));

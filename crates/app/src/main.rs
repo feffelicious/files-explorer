@@ -378,7 +378,7 @@ impl App {
 
     fn more(&mut self, ui: &mut Ui) {
         ui.set_min_width(180.0);
-        if ui.add(egui::Button::new("Settings").shortcut_text("Ctrl+,")).clicked() {
+        if keys::menu_entry(ui, true, "Settings", "Ctrl+,").clicked() {
             self.open_settings();
             // By itself the menu closes only for the mouse.
             ui.close();

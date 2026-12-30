@@ -50,7 +50,7 @@ try {
     $null = Press '{DOWN}'
     Expect (Press '{DOWN}') '^TreeItem "film\.mp4, 300 MB"$'
     if (-not (Pattern (Focused) ([System.Windows.Automation.SelectionItemPattern])).IsSelected) { throw 'not selected' }
-    Expect (Press '+{F10}') '^MenuItem "Open|^Button "Open'
+    Expect (Press '+{F10}') '^MenuItem "Open"$'
     Expect (Press '{ESC}') '^TreeItem "film\.mp4'
     $null = Press '{DOWN}'
     Expect (Press '{DOWN}') '^TreeItem "letters, 5'
@@ -64,6 +64,7 @@ try {
     Write-Host '::endgroup::'
 
     Write-Host '::group::Every stop of the Tab key'
+    Expect (Press '^f') '^Edit "Search"$'
     $stops = @()
     do {
         $stop = Press '{TAB}'

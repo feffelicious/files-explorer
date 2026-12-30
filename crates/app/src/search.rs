@@ -1,6 +1,7 @@
 //! The search box, its menu of common filters, and filtering in the background.
 
 use crate::disk::{Disk, date_text};
+use crate::keys;
 use crate::kinds;
 use crate::query::{self, Query, word_for};
 use crate::theme;
@@ -117,6 +118,8 @@ impl Search {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let response = ui.add(edit);
+        // The text inside is only a hint, and gone as soon as there is another.
+        keys::describe(&response, |n| n.set_label("Search"));
         // The box gives up the keyboard by itself on Escape, which also clears it.
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             text.clear();
@@ -133,7 +136,8 @@ impl Search {
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_max_width(width);
-                        ui.label(RichText::new(problem).font(theme::regular(13.0)).color(palette.text));
+                        let problem = RichText::new(problem).font(theme::regular(13.0)).color(palette.text);
+                        keys::announce(&ui.label(problem));
                     });
                 });
         }

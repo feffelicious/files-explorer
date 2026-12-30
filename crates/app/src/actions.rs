@@ -297,8 +297,7 @@ impl Actions {
                     ui.separator();
                 }
                 let why = self.why_not(w, command);
-                let button = Button::new(label).shortcut_text(command.keys_text());
-                let mut response = ui.add_enabled(why.is_none(), button);
+                let mut response = keys::menu_entry(ui, why.is_none(), label, command.keys_text());
                 if let Some(why) = why {
                     response = response.on_disabled_hover_text(why);
                 }
