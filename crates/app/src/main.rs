@@ -21,6 +21,7 @@ mod stored;
 mod summary;
 mod synthetic;
 mod theme;
+mod timeline;
 mod tree;
 mod treemap;
 mod views;
@@ -57,6 +58,8 @@ struct Arguments {
     made_up: Option<u32>,
     /// Start the smoothness test by itself, write the result to a file and quit.
     test: bool,
+    /// Write down where the time goes until the window shows, and quit.
+    time_start: bool,
     theme: Option<egui::Theme>,
 }
 
@@ -78,6 +81,7 @@ struct App {
     measure: Option<Measure>,
     report: Option<measure::Report>,
     test: bool,
+    time_start: bool,
     frame_times: bool,
     launch: Arc<Launch>,
     gpu: String,
@@ -122,6 +126,7 @@ impl App {
             measure: None,
             report: None,
             test: arguments.test,
+            time_start: arguments.time_start,
             frame_times: false,
             launch,
             gpu,
@@ -731,6 +736,11 @@ impl eframe::App for App {
             fit(ui.ctx());
         } else {
             self.launch.shown();
+            if self.time_start {
+                let report = format!("{}\n{}", self.launch.text(), timeline::report());
+                let _ = std::fs::write(timeline::RESULT, report);
+                std::process::exit(0);
+            }
         }
         self.receive();
         let work = frame.info().cpu_usage;
@@ -973,6 +983,7 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
                 all.test = true;
                 all.open.get_or_insert(Target::MadeUp(3_000_000));
             }
+            "--time-start" => all.time_start = true,
             "--dark" => all.theme = Some(egui::Theme::Dark),
             "--light" => all.theme = Some(egui::Theme::Light),
             "--made-up" => all.made_up = Some(number()),
@@ -1007,6 +1018,9 @@ fn main() -> eframe::Result {
         }
     }
     let arguments = arguments(std::env::args().skip(1));
+    if arguments.time_start {
+        timeline::begin(started);
+    }
     let launch = Launch::new(started);
     launch.open_cards();
     let mut result = Ok(());

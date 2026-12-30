@@ -44,11 +44,15 @@ foreach ($file in @{ 'film.mp4' = 300MB; 'song.mp3' = 20MB; 'other film.mp4' = 2
     $stream.SetLength($file.Value)
     $stream.Close()
 }
-Show 'question' @("`"$place`"", '--dark') 5 '{DOWN}{DOWN}', '+{DOWN}', '{DELETE}'
+Show 'question' @("`"$place`"", '--dark') 5 '{DOWN}{DOWN}', '+{DOWN}', '^c', '{DELETE}'
+$copied = Get-Clipboard
+Write-Output "Copied: $copied"
+if ($copied -ne "$place\other film.mp4") { throw 'the path was not copied' }
 if ((Get-ChildItem $place).Count -ne 3) { throw 'something is gone without a yes' }
 Show 'recycled' @("`"$place`"", '--light') 5 '{DOWN}{DOWN}', '{DELETE}', '{ENTER}'
 if (Test-Path "$place\film.mp4") { throw 'the largest file is still there' }
-Show 'live' @('C:', '--dark') 25 '^fother film', '{ENTER}', '{DOWN}{DOWN}{RIGHT}{DOWN}', '{DELETE}', '{ENTER}', '{F2}'
+Set-Clipboard 'other film'
+Show 'live' @('C:', '--dark') 25 '^f^v', '{ENTER}', '{DOWN}{DOWN}{RIGHT}{DOWN}', '{DELETE}', '{ENTER}', '{F2}'
 if (Test-Path "$place\other film.mp4") { throw 'the other film is still there' }
 $names = (New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object Name
 Write-Output "In the Recycle Bin: $($names -join ', ')"

@@ -15,6 +15,7 @@ fx-volume.workspace = true
 bytemuck.workspace = true
 eframe.workspace = true
 egui-wgpu.workspace = true
+log.workspace = true
 memchr.workspace = true
 
 [target.'cfg(windows)'.dependencies]
