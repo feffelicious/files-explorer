@@ -32,6 +32,7 @@ Choose a drive, choose a folder, or drop a folder on the window.
 - Click a column's name in the folder tree to sort by it. More columns appear when you make that part wider.
 - F5 scans again and keeps your place.
 - Ctrl+comma opens the settings: light or dark colours, sizes as in Explorer or decimal, and what the program keeps and asks for.
+- **When there is a newer version, a button at the top says so.** If you used the installer, one click fetches it, installs it and opens the program again. The portable one leads you to its page instead. For that the program asks GitHub for the list of releases when it starts, and once a day while it stays open. GitHub sees the address of your internet connection and which version you have. The program goes online for nothing else, and you can turn it off in the settings.
 - **More** has a smoothness test that moves things around for 16 seconds and times every frame.
 
 `files-explorer.exe --made-up` shows drives that do not exist, for trying it out. `files-explorer.exe --busy` shows one where files come and go all the time.

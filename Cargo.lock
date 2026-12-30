@@ -1041,6 +1041,7 @@ dependencies = [
  "fx-ipc",
  "fx-ntfs",
  "fx-shell",
+ "fx-update",
  "fx-volume",
  "log",
  "memchr",
@@ -1227,6 +1228,14 @@ version = "0.1.0"
 dependencies = [
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "fx-update"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

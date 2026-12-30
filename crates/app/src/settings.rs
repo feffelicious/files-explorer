@@ -5,6 +5,7 @@ use crate::keys;
 use crate::start;
 use crate::stored::Store;
 use crate::theme;
+use crate::update::Updates;
 use eframe::egui::{self, Color32, Response, RichText, Role, Sense, Stroke, StrokeKind, ThemePreference, Ui};
 use eframe::egui::{WidgetInfo, pos2, vec2};
 use std::io;
@@ -31,11 +32,13 @@ pub struct Settings {
     pub decimal: bool,
     /// Windows asks for administrator rights when a drive is opened.
     pub ask: bool,
+    /// Asks GitHub for newer versions of the app.
+    pub look: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { colours: ThemePreference::System, decimal: false, ask: true }
+        Self { colours: ThemePreference::System, decimal: false, ask: true, look: true }
     }
 }
 
@@ -49,6 +52,7 @@ impl Settings {
                 ("colours", "dark") => all.colours = ThemePreference::Dark,
                 ("sizes", "decimal") => all.decimal = true,
                 ("administrator", "never") => all.ask = false,
+                ("updates", "never") => all.look = false,
                 _ => {}
             }
         }
@@ -63,7 +67,10 @@ impl Settings {
         };
         let sizes = if self.decimal { "decimal" } else { "explorer" };
         let administrator = if self.ask { "ask" } else { "never" };
-        format!("colours = {colours}\nsizes = {sizes}\nadministrator = {administrator}\n")
+        let updates = if self.look { "look" } else { "never" };
+        format!(
+            "colours = {colours}\nsizes = {sizes}\nadministrator = {administrator}\nupdates = {updates}\n"
+        )
     }
 
     pub fn load(folder: Option<&Path>) -> Self {
@@ -88,6 +95,12 @@ pub enum Change {
     To(Settings),
     /// Whether to keep what is found on drives.
     Remember(bool),
+    /// Look for a newer version of the app now.
+    Look,
+    /// Change to the newer version.
+    Update,
+    /// Show what is new in the newest version.
+    WhatIsNew,
     /// Show where the source code is.
     Source,
 }
@@ -105,7 +118,7 @@ impl Page {
         Self { kept: store.map(|s| (s.is_on(), s.bytes())), problem }
     }
 
-    pub fn ui(&self, ui: &mut Ui, now: Settings) -> Option<Change> {
+    pub fn ui(&self, ui: &mut Ui, now: Settings, updates: &Updates) -> Option<Change> {
         let mut change = None;
         let mut new = now;
         start::page(ui, |ui| {
@@ -160,15 +173,32 @@ impl Page {
                 switch(ui, &mut new.ask, "Ask for administrator rights", rights);
             });
 
-            section(ui, "About");
-            let version = concat!("Files Explorer ", env!("CARGO_PKG_VERSION"));
-            let about = "Open source, under the MIT licence. The app itself never goes online.";
-            setting(ui, version, about, |ui| {
-                let response = ui.button("Open its page on GitHub");
+            section(ui, "Updates");
+            let look = "When the app starts, and once a day while it stays open, it asks GitHub for the \
+                        newest version. GitHub sees the address of your internet connection and which \
+                        version you have. The app goes online for nothing else.";
+            setting(ui, "Look for newer versions", look, |ui| {
+                switch(ui, &mut new.look, "Look for newer versions", look);
+            });
+            let mut button = |ui: &mut Ui, label: &str, enabled: bool, wanted: Change| {
+                let response = ui.add_enabled(enabled, egui::Button::new(label));
                 keys::follow(&response);
                 if response.clicked() {
-                    change = Some(Change::Source);
+                    change = Some(wanted);
                 }
+            };
+            let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+            setting(ui, version, &updates.text(), |ui| {
+                match updates.offer() {
+                    Some(offer) => button(ui, &offer.text, offer.ready, Change::Update),
+                    None => button(ui, "Look now", !updates.is_looking(), Change::Look),
+                }
+                button(ui, "What is new", true, Change::WhatIsNew);
+            });
+
+            section(ui, "About");
+            setting(ui, "Files Explorer", "Open source, under the MIT licence.", |ui| {
+                button(ui, "Open its page on GitHub", true, Change::Source);
             });
         });
         change.or((new != now).then_some(Change::To(new)))
@@ -261,8 +291,8 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("fx-settings-{}", std::process::id()));
         assert_eq!(Settings::load(Some(&folder)), Settings::default());
         for colours in [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark] {
-            for (decimal, ask) in [(false, false), (true, true)] {
-                let settings = Settings { colours, decimal, ask };
+            for (decimal, ask, look) in [(false, false, true), (true, true, false)] {
+                let settings = Settings { colours, decimal, ask, look };
                 settings.save(Some(&folder)).unwrap();
                 assert_eq!(Settings::load(Some(&folder)), settings);
             }
@@ -284,6 +314,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let page = Page { kept: Some((true, 5 << 20)), problem: None };
+        let updates = Updates::new(None);
         let mut last = None;
         let mut press = |key| {
             let event = egui::Event::Key {
@@ -295,7 +326,9 @@ mod tests {
             };
             let input = egui::RawInput { events: vec![event], focused: true, ..Default::default() };
             let mut change = None;
-            ctx.run_ui(input, |ui| change = page.ui(ui, Settings::default())).textures_delta.clear();
+            ctx.run_ui(input, |ui| change = page.ui(ui, Settings::default(), &updates))
+                .textures_delta
+                .clear();
             last = change;
             last.take()
         };

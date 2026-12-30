@@ -50,7 +50,15 @@ Name: "{autodesktop}\Files Explorer"; Filename: "{app}\files-explorer.exe"; Task
 [Run]
 ; As the user and not as the administrator that installs it.
 Filename: "{app}\files-explorer.exe"; Description: "Open Files Explorer"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; The app has started this installer to update itself, and wants to be open again.
+Filename: "{app}\files-explorer.exe"; Parameters: "--updated"; Flags: nowait runasoriginaluser; Check: IsUpdate
 
 [UninstallDelete]
 ; The settings, and the lists of the files on each drive.
 Type: filesandordirs; Name: "{localappdata}\Files Explorer"
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|no}') = 'yes';
+end;

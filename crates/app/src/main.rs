@@ -26,6 +26,7 @@ mod theme;
 mod timeline;
 mod tree;
 mod treemap;
+mod update;
 mod views;
 mod window;
 
@@ -44,6 +45,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 use stored::Store;
+use update::Updates;
 use views::Pane;
 use window::{Action, ColorBy, View, Window, outwards};
 
@@ -67,6 +69,10 @@ struct Arguments {
     theme: Option<egui::Theme>,
     /// Look as if Windows had a contrast theme.
     contrast: bool,
+    /// An installer has just put this version in the place of an older one.
+    updated: bool,
+    /// Act as if there were a newer version.
+    try_update: bool,
 }
 
 /// The contrast theme that is called Night sky.
@@ -86,6 +92,9 @@ struct App {
     contrast: Option<Contrast>,
     looked: Option<Instant>,
     try_contrast: bool,
+    updates: Updates,
+    /// Whether to look for updates at all. A test does not.
+    can_look: bool,
     /// The page to change the settings, in front of everything else.
     settings_page: Option<settings::Page>,
     windows: Vec<Window>,
@@ -133,13 +142,22 @@ impl App {
             let info = state.adapter.get_info();
             gpu = format!("{} ({:?})", info.name, info.backend);
         }
+        let mut updates = Updates::new(store.as_ref().map(Store::folder));
+        if arguments.try_update {
+            updates.pretend();
+        }
+        let mut actions = Actions::default();
+        if arguments.updated {
+            actions
+                .tell(concat!("Files Explorer is now version ", env!("CARGO_PKG_VERSION"), ".").to_owned());
+        }
         launch.reached(Step::Ready);
         let handle = window_handle(cc);
         graphics::set_icon(handle);
         graphics::close_when_asked(handle);
         let mut app = App {
             access: Access::new(handle),
-            actions: Actions::default(),
+            actions,
             drives: start::Drives::new(arguments.made_up),
             store,
             settings,
@@ -147,6 +165,8 @@ impl App {
             contrast: None,
             looked: None,
             try_contrast: arguments.contrast,
+            updates,
+            can_look: cfg!(windows) && !(arguments.test || arguments.time_start || arguments.try_update),
             settings_page: None,
             windows: Vec::new(),
             showing: None,
@@ -251,9 +271,19 @@ impl App {
                 self.windows.iter_mut().for_each(|w| w.kept = None);
                 self.drives.refresh();
             }
-            Change::Source => self.actions.browse(ctx, env!("CARGO_PKG_REPOSITORY")),
+            Change::Look => self.updates.look(ctx),
+            Change::Update => self.update_app(ctx),
+            Change::WhatIsNew => self.actions.browse(ctx, self.updates.version().page()),
+            Change::Source => self.actions.browse(ctx, env!("CARGO_PKG_REPOSITORY").to_owned()),
         }
         self.settings_page = Some(settings::Page::new(self.store.as_ref(), problem));
+    }
+
+    /// Changes to the newer version of the app.
+    fn update_app(&mut self, ctx: &egui::Context) {
+        if let Some(page) = self.updates.accept(ctx) {
+            self.actions.browse(ctx, page);
+        }
     }
 
     /// Stops the scan that is running, if any. What was kept from an earlier
@@ -335,6 +365,7 @@ impl App {
     }
 
     fn top(&mut self, ui: &mut Ui) {
+        let palette = theme::palette(ui.visuals().dark_mode);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let total = ui.available_width();
@@ -353,9 +384,10 @@ impl App {
                     self.showing = None;
                     self.drives.refresh();
                 }
+                // The rest is for the buttons on the right.
+                let others = if self.updates.offer().is_some() { 460.0 } else { 330.0 };
                 if let Some(w) = self.window_mut() {
-                    // The rest is for the buttons on the right.
-                    w.breadcrumbs(ui, total - search - 330.0);
+                    w.breadcrumbs(ui, total - search - others);
                 }
             }
             keys::at_right(ui, "top", |ui| {
@@ -372,6 +404,15 @@ impl App {
                     let again = ui.button("Scan again").on_hover_text("F5");
                     if again.clicked() {
                         self.scan_again(ui.ctx());
+                    }
+                }
+                if let Some(offer) = self.updates.offer().filter(|_| self.measure.is_none()) {
+                    // The installer closes the app, so nothing may be on its way.
+                    let ready = offer.ready && !self.actions.is_moving();
+                    let fill = theme::mix(palette.window, palette.accent, 0.3);
+                    let button = egui::Button::new(offer.text).fill(fill);
+                    if ui.add_enabled(ready, button).on_hover_text(offer.hint).clicked() {
+                        self.update_app(ui.ctx());
                     }
                 }
                 ui.menu_button("More", |ui| self.more(ui));
@@ -602,7 +643,7 @@ impl App {
     fn pages(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(page) = &self.settings_page {
-            if let Some(change) = page.ui(ui, self.settings) {
+            if let Some(change) = page.ui(ui, self.settings, &self.updates) {
                 self.change(&ctx, change);
             }
             return;
@@ -841,6 +882,9 @@ impl eframe::App for App {
         let work = frame.info().cpu_usage;
         let ctx = ui.ctx().clone();
         self.actions.update(&ctx, &mut self.windows);
+        if let Some(complaint) = self.updates.update(&ctx, self.can_look && self.settings.look) {
+            self.actions.tell(complaint);
+        }
         self.windows.iter_mut().for_each(|w| w.update(&ctx));
         self.catch_up(&ctx);
         self.arrivals(&ctx);
@@ -1099,6 +1143,8 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
             }
             "--time-start" => all.time_start = true,
             "--contrast" => all.contrast = true,
+            "--updated" => all.updated = true,
+            "--try-update" => all.try_update = true,
             "--dark" => all.theme = Some(egui::Theme::Dark),
             "--light" => all.theme = Some(egui::Theme::Light),
             "--made-up" => all.made_up = Some(number()),

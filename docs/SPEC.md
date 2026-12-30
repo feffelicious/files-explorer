@@ -24,6 +24,7 @@ Three things define success:
 | Licence | Open source, MIT |
 | Reference machine | The owner's Windows 11 PC with NVMe SSDs |
 | Admin prompt | One per app session is acceptable. No background service in v1 |
+| Updates | The app looks for new releases by itself and can install them. No other network access |
 
 ## 2. Where this sits among existing tools
 
@@ -158,7 +159,8 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U24** Everything works from the keyboard. The tree and lists are exposed to screen readers. The treemap itself is not readable that way, so the tree must contain everything the treemap shows.
 - **U30** A list is one stop for the Tab key, and the arrow keys go from row to row. F6 goes straight to the next list, and Shift+F6 back. As long as nothing has the keyboard, the arrow keys are for the tree, or for the largest files when those are shown. An outline shows where the keyboard is, but only when it was used last, and not the mouse. What pointing at something explains shows as well when the keyboard gets there. When a menu or a dialog closes, the keyboard is back where it was.
 - **U25** Units match Explorer by default (1 GB = 1024³ bytes) so numbers can be compared. Decimal SI units are a setting. A search for `size:>1GB` then means the decimal one as well.
-- **U29** The settings are a page of their own, opened from the menu or with Ctrl+comma: colours as in Windows, light or dark; units (U25); remembering drives (6.4); and whether to ask for administrator rights, for those who cannot give them. What changes at once needs no button to save it. They are kept as readable text in `%LOCALAPPDATA%\Files Explorer\settings.txt`, and what the app does not understand there counts as not set. Something only becomes a setting if people need it different ways, not because we could not decide.
+- **U29** The settings are a page of their own, opened from the menu or with Ctrl+comma: colours as in Windows, light or dark; units (U25); remembering drives (6.4); whether to ask for administrator rights, for those who cannot give them; and whether to look for newer versions (U31). What changes at once needs no button to save it. They are kept as readable text in `%LOCALAPPDATA%\Files Explorer\settings.txt`, and what the app does not understand there counts as not set. Something only becomes a setting if people need it different ways, not because we could not decide.
+- **U31** The app looks for a newer version a few seconds after it starts, and once a day while it stays open. If there is one, a button next to the menu says so, in every view, and nothing else gets in the way. One click fetches the installer, shows how far that is, and starts it. Windows then asks for administrator rights, the app closes, and the new version opens and says that it is one. If anything goes wrong, the old version stays and says why. If looking fails, only the settings say so, as being offline is no problem worth a message. A copy that was not installed cannot replace itself, so there the button leads to the page of the release. The settings also have a button to look now, and one for what is new.
 - **U26** v1 is in English, with UI text kept in one place so translation can follow.
 
 ## 6. How it works
@@ -277,7 +279,16 @@ The main number is **size on disk**, because that is what deleting frees. File s
 - Measured in the prototype with 3 million files on a 4-core cloud machine without a graphics card: arranging a 3000 × 2000 pixel treemap takes 2 to 8 ms, and an idle window uses no CPU. Smoothness on real hardware (P8) is still to be measured.
 - A search makes a second set of totals that shares names and structure with the full one, so every pane follows it without knowing about searches. It runs in the background and stops when the next letter is typed. On the same cloud machine it takes 7 to 31 ms per million files, and at most 24 to 33 ms on GitHub's Windows machines.
 
-### 6.8 Code layout
+### 6.8 Updates
+
+- The app asks GitHub for the list of releases, through Windows' own functions for that, so the proxy and the certificates of the PC apply. The question contains nothing but the name and version of the app. There is no server of our own.
+- The release with the highest version counts, also if it is marked as an early one. Drafts do not, nor do versions with anything after the three numbers, such as `0.2.0-test`, so a release can be tried out before it is offered to everybody.
+- GitHub lists the SHA-256 of every file. The installer is fetched into `%LOCALAPPDATA%\Files Explorer\update`, opened so that no other program can change or replace it, and only then checked and started. Otherwise a program without administrator rights could put its own there, to be started with them. Without a hash, or with another one, it is not started.
+- This protects against broken downloads and programs on the PC, not against somebody who can publish releases in the project's name. Signed releases (Q2) would, if the app then checks the signature.
+- The installer is started without administrator rights and asks for them itself. That way it knows whose rights to open the new version with. It is the same installer as for the first time, with one argument that makes it open the app at the end.
+- `FX_RELEASES` at build time makes the app look elsewhere. That is for the test, and not possible in a finished program.
+
+### 6.9 Code layout
 
 ```
 crates/ntfs     MFT record parser. No unsafe, no Windows calls, testable on any OS
@@ -285,6 +296,7 @@ crates/volume   Volume reading, change journal, directory walk (Windows)
 crates/index    Tree, totals, stored index
 crates/ipc      Messages between app and helper
 crates/shell    Opening, showing in Explorer, Recycle Bin (Windows)
+crates/update   Looking for releases, fetching and starting the installer (Windows)
 crates/app      UI, search, filters, file actions, and helper mode. Builds the single .exe
 crates/bench    Command-line scanner and benchmark runner
 ```
@@ -299,12 +311,13 @@ Recycle Bin support calls the Windows shell directly (`IFileOperation`, aborting
 | Scan correctness | Generated virtual disks with hard links, sparse, compressed, compacted, many-stream and highly fragmented files, paths over 260 characters and invalid Unicode names. MFT and walk results must agree apart from documented differences |
 | Live updates | Run thousands of random file operations, with the news arriving late and in pieces, then require the live index to equal a fresh scan. In memory on every build, and with a real journal on Windows |
 | Delete safety | Tests that oversized, network, open, replaced and protected items are refused and still exist afterwards, and that what was moved can be restored. On Windows on every build, with real files and with the Recycle Bin turned off or nearly full. The app itself is also driven with keys there, until files are in the Recycle Bin |
+| Updates | On every build, an installed version changes itself to a newer one on GitHub's Windows, started from Explorer without administrator rights. It finds the newer one on a server on the same PC, first with a wrong file, which has to be refused. Another test asks the real GitHub |
 | Speed | `bench` runs P1–P3, P5 and P6 on fixed volumes on the reference machine, against WizTree, WinDirStat and eDirStat. Medians of at least 5 runs, with hardware and versions recorded |
 | Volumes to try by hand | BitLocker, 4K-sector disk, USB stick, almost-full drive, Dev Drive, network share |
 
 Supported system: Windows 11 on x64. Windows 10 22H2 and ARM64 are expected to work but are not tested before release.
 
-Distribution: one portable `.exe` and an installer, plus winget. Both come with the licences of all packages in the program, collected by a script. All of them allow this use. No network access and no telemetry in v1. The installer is made with Inno Setup and puts the program into Program Files, for everybody on the PC. That takes administrator rights once, but then no program without them can replace the one that asks for them later. It removes everything again, also the settings and the lists of files of whoever removes it. On GitHub's Windows machines, every build is installed, updated while the app is open, and removed. The build script draws the icon, a small treemap, at every size that Windows uses, and puts it into the program with its name and version, which is what the question for administrator rights shows. The manifest in it asks for no rights itself, as only the helper needs them.
+Distribution: one portable `.exe` and an installer, plus winget. Both come with the licences of all packages in the program, collected by a script. All of them allow this use. The app goes online only to look for a newer version and to fetch it (6.8), and there is no telemetry. The installer is made with Inno Setup and puts the program into Program Files, for everybody on the PC. That takes administrator rights once, but then no program without them can replace the one that asks for them later. It removes everything again, also the settings and the lists of files of whoever removes it. On GitHub's Windows machines, every build is installed, updated while the app is open, and removed. The build script draws the icon, a small treemap, at every size that Windows uses, and puts it into the program with its name and version, which is what the question for administrator rights shows. The manifest in it asks for no rights itself, as only the helper needs them.
 
 ## 8. Milestones
 

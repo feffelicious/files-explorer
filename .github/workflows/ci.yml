@@ -121,6 +121,37 @@ jobs:
         shell: pwsh
         run: tests/installer.ps1 target/installer/files-explorer-setup.exe
 
+  # Lets an installed version change itself to a newer one, as for a user.
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - name: Ask GitHub
+        run: cargo test --locked -p fx-update -- --ignored --nocapture
+      - name: Make this version and a newer one
+        shell: pwsh
+        env:
+          FX_RELEASES: http://127.0.0.1:8123/releases
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Test-Path "$env:ProgramFiles*\Inno Setup *")) { choco install innosetup --yes --no-progress }
+          cargo build --release --locked -p files-explorer
+          installer/build.ps1
+          Move-Item target/installer/files-explorer-setup.exe old-setup.exe
+          (Get-Content Cargo.toml) -replace '^version = ".*"', 'version = "99.0.0"' | Set-Content Cargo.toml
+          cargo build --release -p files-explorer
+          installer/build.ps1
+          Move-Item target/installer/files-explorer-setup.exe new-setup.exe
+      - name: Update it
+        shell: pwsh
+        run: tests/update.ps1 old-setup.exe new-setup.exe
+
   # Follows a drive through its journal while files are created, moved and
   # deleted there, and then compares with a new scan.
   follow:

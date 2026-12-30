@@ -12,7 +12,7 @@ The first release. It is an early version: it does what is listed here and is te
 - Search and filters by name, type, size and date
 - Opens files, shows them in Explorer, copies their paths and moves them to the Recycle Bin. It never deletes anything for good
 - Works with the keyboard only, with screen readers and with the contrast themes of Windows
-- Never goes online
+- Says when there is a newer version, and installs it when you click. For that it asks GitHub when it starts, and once a day while it stays open. It goes online for nothing else, and you can turn it off in the settings
 
 Good to know:
 

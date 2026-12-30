@@ -412,10 +412,10 @@ impl Actions {
     }
 
     /// Shows a page of the internet in the browser.
-    pub fn browse(&self, ctx: &egui::Context, address: &'static str) {
+    pub fn browse(&self, ctx: &egui::Context, address: String) {
         let (ctx, complain) = (ctx.clone(), self.complaints.0.clone());
         std::thread::spawn(move || {
-            if let Err(e) = fx_shell::browse(address) {
+            if let Err(e) = fx_shell::browse(&address) {
                 let _ = complain.send(format!("{address} could not be opened. {e}"));
                 ctx.request_repaint();
             }
@@ -609,7 +609,7 @@ impl Actions {
     /// Takes note of what has happened in the background. Call once per frame.
     pub fn update(&mut self, ctx: &egui::Context, windows: &mut [Window]) {
         if let Ok(complaint) = self.complaints.1.try_recv() {
-            self.say(complaint, Vec::new(), false);
+            self.tell(complaint);
         }
         if let Some(bin) = self.preparing.as_ref().and_then(|(_, bin)| bin.try_recv().ok())
             && let Some((target, _)) = self.preparing.take()
@@ -665,6 +665,16 @@ impl Actions {
             ),
         };
         self.say(text, failed, any);
+    }
+
+    /// Shows a text in the notice, for a while.
+    pub fn tell(&mut self, text: String) {
+        self.say(text, Vec::new(), false);
+    }
+
+    /// Whether files are on their way to the Recycle Bin.
+    pub fn is_moving(&self) -> bool {
+        self.moving.is_some()
     }
 
     fn say(&mut self, text: String, failed: Vec<(Chosen, Refusal)>, any_moved: bool) {
