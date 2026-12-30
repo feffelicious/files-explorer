@@ -52,7 +52,7 @@ if ((Get-ChildItem $place).Count -ne 3) { throw 'something is gone without a yes
 Show 'recycled' @("`"$place`"", '--light') 5 '{DOWN}{DOWN}', '{DELETE}', '{ENTER}'
 if (Test-Path "$place\film.mp4") { throw 'the largest file is still there' }
 Set-Clipboard 'other film'
-Show 'live' @('C:', '--dark') 25 '^f^v', '{ENTER}', '{DOWN}{DOWN}{RIGHT}{DOWN}', '{DELETE}', '{ENTER}', '{F2}'
+Show 'live' @('C:', '--dark') 25 '^f', '^v', '{ENTER}', '{DOWN}{DOWN}{RIGHT}{DOWN}', '{DELETE}', '{ENTER}', '{F2}'
 if (Test-Path "$place\other film.mp4") { throw 'the other film is still there' }
 $names = (New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object Name
 Write-Output "In the Recycle Bin: $($names -join ', ')"

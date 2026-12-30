@@ -78,10 +78,20 @@ jobs:
       - name: Time the start
         shell: pwsh
         run: |
-          foreach ($i in 1..3) {
+          # With and without optimising the shaders, turn by turn.
+          foreach ($i in 1..8) {
+            $env:WGPU_DEBUG = $i % 2
             $app = Start-Process target/release/files-explorer.exe --time-start -PassThru
             if (-not $app.WaitForExit(60000)) { $app.Kill(); throw 'the window did not show' }
+            Write-Output "debug: $($i % 2)"
             Get-Content -Raw files-explorer-start.txt
+          }
+          foreach ($i in 1..4) {
+            $env:WGPU_DEBUG = $i % 2
+            $app = Start-Process target/release/files-explorer.exe --test,--files,100000 -PassThru
+            if (-not $app.WaitForExit(60000)) { $app.Kill(); throw 'the test did not finish' }
+            Write-Output "debug: $($i % 2)"
+            Get-Content -Raw files-explorer-test.txt
           }
       # In the log, to look at from anywhere: paste it after "data:image/jpeg;base64,".
       - name: Take pictures
