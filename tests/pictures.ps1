@@ -3,13 +3,13 @@ param([string]$App)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
-function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [string[]]$Keys) {
+function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [object[]]$Keys) {
     $options = @{ FilePath = $App; PassThru = $true }
     if ($Arguments) { $options.ArgumentList = $Arguments }
     $process = Start-Process @options
     Start-Sleep $Seconds
     foreach ($some in $Keys) {
-        [System.Windows.Forms.SendKeys]::SendWait($some)
+        if ($some -is [scriptblock]) { & $some } else { [System.Windows.Forms.SendKeys]::SendWait($some) }
         Start-Sleep 3
     }
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -30,6 +30,23 @@ function Show([string]$Name, [string[]]$Arguments, [int]$Seconds, [string[]]$Key
     if ($left) { $left | Stop-Process; throw "$Name left a helper behind" }
 }
 
+# Turns a contrast theme of Windows on and off, as its settings do.
+Add-Type @'
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class Contrast {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Info { public int Size; public int Flags; public string Scheme; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SystemParametersInfo(int action, int size, ref Info info, int save);
+    public static void Turn(bool on) {
+        var info = new Info { Flags = on ? 3 : 2, Scheme = on ? "High Contrast Black" : "" };
+        info.Size = Marshal.SizeOf(info);
+        if (!SystemParametersInfo(0x43, info.Size, ref info, 3)) throw new Win32Exception();
+    }
+}
+'@
+
 # What is chosen in the settings is there the next time.
 Show 'settings' @() 5 '^,', '{TAB}', '{TAB}', '{TAB}', '{TAB}', ' '
 $settings = Get-Content -Raw "$env:LOCALAPPDATA\Files Explorer\settings.txt"
@@ -39,6 +56,8 @@ Show 'start' @() 5
 Show 'drive' @('C:', '--dark') 25
 Show 'search' @('C:', '--light') 15 '^fgit size:>1MB'
 Show 'known' @('--light') 5
+# While the app is open, and nobody touches it.
+try { Show 'contrast' @('C:', '--light') 15 { [Contrast]::Turn($true) }, '{DOWN}{DOWN}' } finally { [Contrast]::Turn($false) }
 Show 'folder' @('"C:\Program Files"', '--light') 15
 
 # Moves files to the Recycle Bin like a user does, in a folder and on a drive that is followed.

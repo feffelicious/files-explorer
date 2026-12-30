@@ -172,9 +172,7 @@ fn row(ui: &mut Ui, height: f32, enabled: bool, label: &str, palette: &Palette) 
     let response = ui.interact(rect, ui.scope_id().with(label), sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     keys::follow(&response);
-    if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, 6.0, palette.hover);
-    }
+    theme::plate(ui.painter(), rect, 6, false, enabled && response.hovered(), palette);
 
     (inner, response)
 }
@@ -235,7 +233,7 @@ fn drive_row(
     let full = rect.right() - left;
     let length = (full * (volume.capacity as f64 / largest.max(1) as f64) as f32).clamp(32.0, full);
     let track = Rect::from_min_size(pos2(left, bar - 5.0), vec2(length, 10.0));
-    painter.rect_filled(track, 3.0, theme::mix(palette.window, palette.text, 0.14));
+    painter.rect_filled(track, 3.0, palette.track());
     let share = (used as f64 / volume.capacity.max(1) as f64).min(1.0) as f32;
     let filled = track.with_max_x(track.left() + track.width() * share);
     let by_kind =
@@ -354,7 +352,7 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) {
         n.set_min_numeric_value(0.0);
         n.set_max_numeric_value(100.0);
     });
-    let track: Color32 = theme::mix(palette.window, palette.text, 0.14);
+    let track: Color32 = palette.track();
     ui.painter().rect_filled(rect, 3.0, track);
     let done = rect.with_max_x(rect.left() + rect.width() * fraction.clamp(0.0, 1.0));
     ui.painter().rect_filled(done, 3.0, palette.accent);

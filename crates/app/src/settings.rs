@@ -116,7 +116,8 @@ impl Page {
             }
 
             section(ui, "Display");
-            setting(ui, "Colours", "", |ui| {
+            let contrast = "Windows has a contrast theme now, which goes before these.";
+            setting(ui, "Colours", if theme::has_contrast() { contrast } else { "" }, |ui| {
                 let all = [
                     (ThemePreference::System, "As in Windows"),
                     (ThemePreference::Light, "Light"),

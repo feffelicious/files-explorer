@@ -112,12 +112,21 @@ pub fn split(path: &[u16]) -> (&[u16], Vec<&[u16]>) {
     (&path[..root], names)
 }
 
+/// What Windows wants everything to look like while it has a contrast theme. Red,
+/// green and blue.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Contrast {
+    pub window: [u8; 3],
+    pub text: [u8; 3],
+    pub selected: [u8; 3],
+}
+
 #[cfg(windows)]
-pub use win::{bin_for, browse, is_elevated, open, open_recycle_bin, properties, recycle, reveal};
+pub use win::{bin_for, browse, contrast, is_elevated, open, open_recycle_bin, properties, recycle, reveal};
 
 #[cfg(not(windows))]
 mod elsewhere {
-    use super::{Bin, Item, Refusal, Wide};
+    use super::{Bin, Contrast, Item, Refusal, Wide};
     use std::io;
 
     fn none() -> io::Result<()> {
@@ -134,6 +143,10 @@ mod elsewhere {
 
     pub fn browse(_: &str) -> io::Result<()> {
         none()
+    }
+
+    pub fn contrast() -> Option<Contrast> {
+        None
     }
 
     pub fn reveal(_: &[Wide]) -> io::Result<()> {

@@ -40,7 +40,7 @@ Before anything is moved to the Recycle Bin, you see what it is and how much spa
 
 ### With the keyboard
 
-Everything works without a mouse, and with screen readers such as Narrator.
+Everything works without a mouse, and with screen readers such as Narrator. The app also follows the contrast themes of Windows.
 
 | Key | What it does |
 | --- | --- |

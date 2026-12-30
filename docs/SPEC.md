@@ -154,7 +154,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 
 ### 5.6 General
 
-- **U23** Light, dark and high contrast, following Windows by default. Correct at mixed DPI across monitors.
+- **U23** Light, dark and high contrast, following Windows by default. A contrast theme of Windows goes before the colour setting of the app, as in other programs. Windows defines only a few colours for those, so the others are mixed from them until text keeps a contrast of 7:1 on every background, and each colour in the treemap 3:1 to what is behind it. Whatever has a background gets an edge as well. Correct at mixed DPI across monitors.
 - **U24** Everything works from the keyboard. The tree and lists are exposed to screen readers. The treemap itself is not readable that way, so the tree must contain everything the treemap shows.
 - **U30** A list is one stop for the Tab key, and the arrow keys go from row to row. F6 goes straight to the next list, and Shift+F6 back. As long as nothing has the keyboard, the arrow keys are for the tree, or for the largest files when those are shown. An outline shows where the keyboard is, but only when it was used last, and not the mouse. What pointing at something explains shows as well when the keyboard gets there. When a menu or a dialog closes, the keyboard is back where it was.
 - **U25** Units match Explorer by default (1 GB = 1024³ bytes) so numbers can be compared. Decimal SI units are a setting. A search for `size:>1GB` then means the decimal one as well.

@@ -3,14 +3,17 @@
 use crate::disk::AGES;
 use crate::kinds::COUNT;
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Theme,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Stroke, StrokeKind,
+    Theme,
 };
-use std::sync::Arc;
+use fx_shell::Contrast;
+use std::sync::{Arc, RwLock};
 
 const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
+#[derive(Clone, PartialEq, Debug)]
 pub struct Palette {
     /// Panels around the treemap.
     pub window: Color32,
@@ -27,11 +30,25 @@ pub struct Palette {
     pub accent: Color32,
     /// Bars in lists.
     pub bar: Color32,
+    /// Around whatever has a background, if that alone is not clear enough.
+    pub edge: Option<Color32>,
     /// Indexed by `Kind`. Any two may touch in a treemap, so every pair was
     /// checked for normal vision, protanopia, deuteranopia and tritanopia.
     pub kinds: [Color32; COUNT],
     /// Newest first. Old files stand out most.
     pub ages: [Color32; AGES],
+}
+
+impl Palette {
+    /// The part of a bar that is not full.
+    pub fn track(&self) -> Color32 {
+        if self.edge.is_some() { self.line } else { mix(self.window, self.text, 0.14) }
+    }
+
+    /// Around what has the keyboard. Not the same as around what is selected.
+    pub fn focus(&self) -> Color32 {
+        self.edge.unwrap_or(self.accent)
+    }
 }
 
 //                 program  video    media    document archive  game     other
@@ -46,6 +63,7 @@ const DARK: Palette = Palette {
     selected: hex(0x37393b),
     accent: hex(0x4cc2ff),
     bar: hex(0x8a8a8a),
+    edge: None,
     kinds: [
         hex(0x51c6b1),
         hex(0x2d82d1),
@@ -69,6 +87,7 @@ const LIGHT: Palette = Palette {
     selected: hex(0xe2e6ea),
     accent: hex(0x005fb8),
     bar: hex(0x8a8a8a),
+    edge: None,
     kinds: [
         hex(0x027b60),
         hex(0x3799f2),
@@ -81,8 +100,88 @@ const LIGHT: Palette = Palette {
     ages: [hex(0x84b9f3), hex(0x519ced), hex(0x257de0), hex(0x1b64be), hex(0x0f4a96), hex(0x0a2c5c)],
 };
 
+/// The one for a contrast theme of Windows, which goes before the others.
+static CONTRAST: RwLock<Option<&Palette>> = RwLock::new(None);
+
 pub fn palette(dark: bool) -> &'static Palette {
+    if let Some(palette) = *CONTRAST.read().expect("no panic") {
+        return palette;
+    }
     if dark { &DARK } else { &LIGHT }
+}
+
+pub fn has_contrast() -> bool {
+    CONTRAST.read().expect("no panic").is_some()
+}
+
+/// Uses the colours of a contrast theme from now on, or those of the app again.
+/// Gives the theme that is closest to it.
+pub fn follow(ctx: &egui::Context, contrast: Option<Contrast>) -> Option<Theme> {
+    let palette = contrast.map(for_contrast);
+    let closest = palette.as_ref().map(|p| if is_dark(p.window) { Theme::Dark } else { Theme::Light });
+    // It stays in memory for good, but nobody changes it often enough for that to matter.
+    *CONTRAST.write().expect("no panic") = palette.map(|p| &*Box::leak(Box::new(p)));
+    apply_palettes(ctx);
+    closest
+}
+
+fn is_dark(window: Color32) -> bool {
+    contrast(window, Color32::WHITE) > contrast(window, Color32::BLACK)
+}
+
+/// Windows has only a few colours for contrast themes. The others are mixed
+/// from them, or changed until they can be told apart.
+fn for_contrast(theme: Contrast) -> Palette {
+    let [window, text, selected] =
+        [theme.window, theme.text, theme.selected].map(|[r, g, b]| Color32::from_rgb(r, g, b));
+    let usual = if is_dark(window) { &DARK } else { &LIGHT };
+    // As much as text needs, or nearly as much as there is.
+    let least = 7.0_f32.min(contrast(text, window) * 0.8);
+    let steps = |most: f32| (0..=20).map(move |i| most * i as f32 / 20.0);
+    // As far away from the window as text allows.
+    let behind_text = |color: Color32, most: f32| {
+        let fills = steps(most).map(|t| mix(window, color, t));
+        fills.take_while(|&fill| contrast(text, fill) >= least).last().unwrap_or(window)
+    };
+    // As close to its own colour as can be told from the window.
+    let clear = |color: Color32| {
+        let mut inks = steps(1.0).map(|t| mix(color, text, t));
+        inks.find(|&ink| contrast(ink, window) >= 3.0).unwrap_or(text)
+    };
+    Palette {
+        window,
+        ground: window,
+        frames: [0.14, 0.2, 0.26, 0.2].map(|most| behind_text(text, most)),
+        text,
+        quiet: text,
+        line: clear(window),
+        hover: behind_text(text, 0.12),
+        selected: behind_text(selected, 0.4),
+        accent: clear(selected),
+        bar: text,
+        edge: Some(text),
+        kinds: usual.kinds.map(clear),
+        ages: usual.ages.map(clear),
+    }
+}
+
+/// The background of a row that is selected, or that the mouse is at.
+pub fn plate(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: u8,
+    selected: bool,
+    hovered: bool,
+    palette: &Palette,
+) {
+    if !selected && !hovered {
+        return;
+    }
+    painter.rect_filled(rect, radius, if selected { palette.selected } else { palette.hover });
+    if let Some(edge) = palette.edge {
+        let edge = Stroke::new(1.0, if selected { palette.accent } else { edge });
+        painter.rect_stroke(rect, radius, edge, StrokeKind::Inside);
+    }
 }
 
 /// Mixes two opaque colours: 0 gives `a`, 1 gives `b`.
@@ -151,6 +250,10 @@ fn fonts() -> FontDefinitions {
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
+    apply_palettes(ctx);
+}
+
+fn apply_palettes(ctx: &egui::Context) {
     for theme in [Theme::Dark, Theme::Light] {
         let p = palette(theme == Theme::Dark);
         ctx.style_mut_of(theme, |style| {
@@ -172,6 +275,10 @@ pub fn apply(ctx: &egui::Context) {
             v.weak_text_color = Some(p.quiet);
             v.selection.bg_fill = p.selected;
             v.selection.stroke = Stroke::new(1.0, p.text);
+            if p.edge.is_some() {
+                // Behind text to type.
+                v.extreme_bg_color = p.window;
+            }
             let w = &mut v.widgets;
             w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
             w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
@@ -184,7 +291,7 @@ pub fn apply(ctx: &egui::Context) {
                 // Checkboxes and handles are small, so they need more contrast than buttons.
                 state.bg_fill = mix(fill, p.text, 0.16);
                 state.weak_bg_fill = fill;
-                state.bg_stroke = Stroke::NONE;
+                state.bg_stroke = p.edge.map_or(Stroke::NONE, |edge| Stroke::new(1.0, edge));
                 state.fg_stroke = Stroke::new(1.0, p.text);
                 state.corner_radius = CornerRadius::same(4);
                 state.expansion = 0.0;
@@ -196,6 +303,34 @@ pub fn apply(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contrast_themes_stay_clear() {
+        // Those of Windows 11, and the black and the white one of before.
+        for [window, text, selected] in [
+            [0x202020, 0xffffff, 0x8ee3f0],
+            [0xfffaef, 0x3d3d3d, 0x903909],
+            [0x2d3236, 0xffffff, 0xa1bfde],
+            [0x000000, 0xffffff, 0xd6b4fd],
+            [0x000000, 0xffffff, 0x1aebff],
+            [0xffffff, 0x000000, 0x37006e],
+        ] {
+            let rgb = |color: u32| <[u8; 3]>::try_from(&color.to_be_bytes()[1..]).unwrap();
+            let theme = Contrast { window: rgb(window), text: rgb(text), selected: rgb(selected) };
+            let p = for_contrast(theme);
+            assert_eq!((p.window, p.text, p.accent), (hex(window), hex(text), hex(selected)));
+            for back in [p.hover, p.selected].iter().chain(&p.frames) {
+                assert!(contrast(p.text, *back) >= 7.0, "{back:?} in {window:x}");
+                assert_ne!(*back, p.window);
+            }
+            for fill in p.kinds.iter().chain(&p.ages).chain([&p.line, &p.accent, &p.bar]) {
+                assert!(contrast(*fill, p.window) >= 3.0, "{fill:?} in {window:x}");
+                assert!(contrast(ink_on(*fill), *fill) >= 4.5, "{fill:?} in {window:x}");
+            }
+            // All of a bar can be seen, and how much of it is full.
+            assert!(contrast(p.line, p.bar) >= 1.8, "{window:x}");
+        }
+    }
 
     #[test]
     fn text_is_readable_everywhere() {

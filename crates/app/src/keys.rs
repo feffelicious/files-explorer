@@ -191,7 +191,7 @@ pub fn row(ctx: &Context) -> Option<Rect> {
 
 fn outline(painter: &egui::Painter, rect: Rect) {
     let palette = theme::palette(painter.ctx().global_style().visuals.dark_mode);
-    painter.rect_stroke(rect, 4.0, Stroke::new(2.0, palette.accent), StrokeKind::Inside);
+    painter.rect_stroke(rect, 4.0, Stroke::new(2.0, palette.focus()), StrokeKind::Inside);
 }
 
 /// Something is open in front of everything: a menu or a dialog.

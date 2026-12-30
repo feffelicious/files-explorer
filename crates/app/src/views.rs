@@ -166,11 +166,7 @@ fn plate(ui: &Ui, row: usize, response: &egui::Response, selected: bool, label: 
         n.set_position_in_set(row);
     });
     let plate = Part::Files.plate(response.rect);
-    if selected {
-        ui.painter().rect_filled(plate, 4.0, palette.selected);
-    } else if response.hovered() {
-        ui.painter().rect_filled(plate, 4.0, palette.hover);
-    }
+    theme::plate(ui.painter(), plate, 4, selected, response.hovered(), palette);
 }
 
 fn swatch(ui: &Ui, rect: Rect, kind: Kind, palette: &Palette) {

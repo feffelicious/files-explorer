@@ -54,7 +54,7 @@ struct Scene {
 /// Everything besides the layout that changes how blocks are drawn.
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
-    dark: bool,
+    palette: &'static Palette,
     /// How sizes are written.
     step: u64,
     by: ColorBy,
@@ -117,9 +117,8 @@ impl Treemap {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, palette.ground);
         let branches = if view.color_by == ColorBy::Folder { view.branches } else { [NONE; BRANCHES] };
-        let dark = ui.visuals().dark_mode;
         let step = settings::step();
-        let look = Look { dark, step, by: view.color_by, highlight: view.highlight, branches };
+        let look = Look { palette, step, by: view.color_by, highlight: view.highlight, branches };
         self.arrange(ui, disk, view.location, area, look);
         self.draw(ui, &painter, area);
         let scene = self.current.as_mut()?;
@@ -194,7 +193,7 @@ impl Treemap {
             *self = Self { disk: disk.id, ..Self::default() };
         }
         let same = |s: &Scene| s.layout.location == location && s.layout.size == size && s.scale == scale;
-        let palette = theme::palette(look.dark);
+        let palette = look.palette;
         let start = Instant::now();
         if self.outdated
             && self.zoom.is_none()

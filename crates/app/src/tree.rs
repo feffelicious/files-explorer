@@ -478,13 +478,11 @@ fn draw_row(
     });
     let painter = ui.painter_at(rect);
     let plate = Part::Tree.plate(rect);
+    theme::plate(&painter, plate, 4, selected, response.hovered(), palette);
     if selected {
-        painter.rect_filled(plate, 4.0, palette.selected);
         // The mark Windows 11 puts beside a selected list item.
         let mark = egui::Rect::from_center_size(pos2(plate.left() + 1.5, rect.center().y), vec2(3.0, 14.0));
         painter.rect_filled(mark, 1.5, palette.accent);
-    } else if response.hovered() {
-        painter.rect_filled(plate, 4.0, palette.hover);
     }
     let y = rect.center().y;
     let x = rect.left() + 12.0 + f32::from(row.depth) * columns.indent;

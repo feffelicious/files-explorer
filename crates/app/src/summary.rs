@@ -118,7 +118,7 @@ impl Summary {
         // The whole drive, with the part you are looking at picked out.
         let (rect, _) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, 3.0, theme::mix(palette.window, palette.text, 0.10));
+        painter.rect_filled(rect, 3.0, palette.track());
         let part = |bytes: u64| rect.width() * (bytes as f64 / capacity.max(1) as f64).min(1.0) as f32;
         let bar = |width: f32, color: Color32| {
             painter.rect_filled(Rect::from_min_size(rect.min, vec2(width.max(2.0), 10.0)), 3.0, color);
@@ -321,9 +321,7 @@ fn entry(
     });
     let plate = Part::TopFiles.plate(rect);
     let painter = ui.painter();
-    if on || response.hovered() {
-        painter.rect_filled(plate, 4.0, if on { palette.selected } else { palette.hover });
-    }
+    theme::plate(painter, plate, 4, on, response.hovered(), palette);
     let ink = if faded { palette.quiet } else { palette.text };
     let mut x = rect.left();
     if let Some(color) = color {

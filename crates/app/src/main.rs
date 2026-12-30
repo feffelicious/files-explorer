@@ -34,6 +34,7 @@ use disk::{Disk, count_text, size_text};
 use eframe::egui::{self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, Ui, pos2, vec2};
 use eframe::wgpu;
 use follow::State;
+use fx_shell::Contrast;
 use graphics::{Launch, Step};
 use measure::Measure;
 use scan::{Access, Event, Found, How, Job, Target, Why};
@@ -64,7 +65,14 @@ struct Arguments {
     /// Write down where the time goes until the window shows, and quit.
     time_start: bool,
     theme: Option<egui::Theme>,
+    /// Look as if Windows had a contrast theme.
+    contrast: bool,
 }
+
+/// The contrast theme that is called Night sky.
+const NIGHT_SKY: Contrast = Contrast { window: [0; 3], text: [255; 3], selected: [0xd6, 0xb4, 0xfd] };
+/// How often to ask Windows for its contrast theme. Without frames, not at all.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
 struct App {
     access: Arc<Access>,
@@ -72,6 +80,12 @@ struct App {
     drives: start::Drives,
     store: Option<Store>,
     settings: Settings,
+    /// Light or dark, as set or as asked for with an argument.
+    colours: egui::ThemePreference,
+    /// Goes before them.
+    contrast: Option<Contrast>,
+    looked: Option<Instant>,
+    try_contrast: bool,
     /// The page to change the settings, in front of everything else.
     settings_page: Option<settings::Page>,
     windows: Vec<Window>,
@@ -111,7 +125,8 @@ impl App {
         let settings = Settings::load(store.as_ref().map(Store::folder));
         settings.apply_sizes();
         // The frame of the window follows by itself.
-        cc.egui_ctx.set_theme(arguments.theme.map_or(settings.colours, Into::into));
+        let colours = arguments.theme.map_or(settings.colours, Into::into);
+        cc.egui_ctx.set_theme(colours);
         let mut gpu = "unknown graphics".to_owned();
         if let Some(state) = &cc.wgpu_render_state {
             gpu::init(state);
@@ -125,6 +140,10 @@ impl App {
             drives: start::Drives::new(arguments.made_up),
             store,
             settings,
+            colours,
+            contrast: None,
+            looked: None,
+            try_contrast: arguments.contrast,
             settings_page: None,
             windows: Vec::new(),
             showing: None,
@@ -141,6 +160,7 @@ impl App {
             launch,
             gpu,
         };
+        app.follow_theme(&cc.egui_ctx);
         app.access.may_ask(settings.ask);
         if let Some(target) = arguments.open {
             app.open(&cc.egui_ctx, target);
@@ -199,7 +219,10 @@ impl App {
             Change::To(new) => {
                 let old = std::mem::replace(&mut self.settings, new);
                 if old.colours != new.colours {
-                    ctx.set_theme(new.colours);
+                    self.colours = new.colours;
+                    if self.contrast.is_none() {
+                        ctx.set_theme(new.colours);
+                    }
                 }
                 if old.ask != new.ask {
                     self.access.may_ask(new.ask);
@@ -662,6 +685,21 @@ impl App {
         }
     }
 
+    /// A contrast theme can be turned on at any time, also with keys.
+    fn follow_theme(&mut self, ctx: &egui::Context) {
+        if self.looked.is_some_and(|t| t.elapsed() < LOOK_AGAIN) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let contrast = fx_shell::contrast().or(self.try_contrast.then_some(NIGHT_SKY));
+        if self.contrast != contrast {
+            self.contrast = contrast;
+            let closest = theme::follow(ctx, contrast);
+            ctx.set_theme(closest.map_or(self.colours, Into::into));
+            ctx.request_repaint();
+        }
+    }
+
     fn set_title(&mut self, ctx: &egui::Context) {
         let title = match &self.showing {
             _ if self.settings_page.is_some() => format!("Settings - {NAME}"),
@@ -796,6 +834,7 @@ impl eframe::App for App {
             }
         }
         self.receive();
+        self.follow_theme(ui.ctx());
         let work = frame.info().cpu_usage;
         let ctx = ui.ctx().clone();
         self.actions.update(&ctx, &mut self.windows);
@@ -1056,6 +1095,7 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
                 all.open.get_or_insert(Target::MadeUp(3_000_000));
             }
             "--time-start" => all.time_start = true,
+            "--contrast" => all.contrast = true,
             "--dark" => all.theme = Some(egui::Theme::Dark),
             "--light" => all.theme = Some(egui::Theme::Light),
             "--made-up" => all.made_up = Some(number()),

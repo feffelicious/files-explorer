@@ -1,4 +1,4 @@
-use crate::{Bin, Item, Refusal, Wide, is_plain, split};
+use crate::{Bin, Contrast, Item, Refusal, Wide, is_plain, split};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -12,6 +12,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{CloseHandle, E_ABORT, E_ACCESSDENIED, E_FAIL, HANDLE, MAX_PATH};
+use windows::Win32::Graphics::Gdi::{
+    COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
+};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -28,6 +31,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent,
 };
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_CANCELLED,
@@ -43,7 +47,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL, TranslateMessage,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SPI_GETHIGHCONTRAST, SW_SHOWNORMAL,
+    SystemParametersInfoW, TranslateMessage,
 };
 use windows::core::{HRESULT, PCWSTR, Ref, implement, w};
 
@@ -173,6 +178,27 @@ fn execute(verb: PCWSTR, file: &[u16], parameters: Option<&[u16]>, mask: u32) ->
 pub fn open(path: &[u16]) -> io::Result<()> {
     fs::symlink_metadata(to_path(path))?;
     start(path.to_vec())
+}
+
+/// The colours to use if Windows has a contrast theme. Fast enough to ask often.
+pub fn contrast() -> Option<Contrast> {
+    let size = size_of::<HIGHCONTRASTW>() as u32;
+    let mut theme = HIGHCONTRASTW { cbSize: size, ..Default::default() };
+    // SAFETY: the structure is as large as it says. The name in it belongs to Windows and is not read.
+    unsafe {
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, Some((&raw mut theme).cast()), Default::default())
+    }
+    .ok()?;
+    let color = |which: SYS_COLOR_INDEX| {
+        // SAFETY: only takes a number.
+        let [red, green, blue, _] = unsafe { GetSysColor(which) }.to_le_bytes();
+        [red, green, blue]
+    };
+    theme.dwFlags.contains(HCF_HIGHCONTRASTON).then(|| Contrast {
+        window: color(COLOR_WINDOW),
+        text: color(COLOR_WINDOWTEXT),
+        selected: color(COLOR_HIGHLIGHT),
+    })
 }
 
 /// Shows a page of the internet in the user's browser.
