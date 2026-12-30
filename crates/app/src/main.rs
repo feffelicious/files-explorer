@@ -9,6 +9,7 @@ mod disk;
 mod follow;
 mod gpu;
 mod graphics;
+mod keys;
 mod kinds;
 mod layout;
 mod measure;
@@ -43,7 +44,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 use stored::Store;
 use views::Pane;
-use window::{Action, ColorBy, View, Window, has_keys, outwards};
+use window::{Action, ColorBy, View, Window, outwards};
 
 const NAME: &str = "Files Explorer";
 /// Of the window, when the screen is large enough.
@@ -315,7 +316,7 @@ impl App {
             if self.settings_page.is_some() {
                 let text = RichText::new("Back").font(theme::regular(14.0));
                 let button = egui::Button::new(text).frame_when_inactive(false);
-                if settings::press(ui, button).on_hover_text("Esc").clicked() {
+                if ui.add(button).on_hover_text("Esc").clicked() {
                     self.settings_page = None;
                 }
                 return;
@@ -356,12 +357,15 @@ impl App {
         ui.set_min_width(180.0);
         if ui.add(egui::Button::new("Settings").shortcut_text("Ctrl+,")).clicked() {
             self.open_settings();
+            // By itself the menu closes only for the mouse.
+            ui.close();
         }
         ui.checkbox(&mut self.frame_times, "Show frame times");
         if self.window().is_some() && self.measure.is_none() {
             let hint = "Zooms, scrolls and resizes by itself for 16 seconds and times every frame.";
             if ui.button("Test smoothness").on_hover_text(hint).clicked() {
                 self.start_test();
+                ui.close();
             }
         }
     }
@@ -378,7 +382,8 @@ impl App {
         let mut wish = None;
         ui.horizontal_centered(|ui| {
             let say = |ui: &mut Ui, text: &str| {
-                ui.label(RichText::new(text).font(theme::regular(13.0)).color(palette.text));
+                let text = RichText::new(text).font(theme::regular(13.0)).color(palette.text);
+                keys::announce(&ui.label(text));
             };
             let buttons = |ui: &mut Ui, all: &[(&str, Wish)]| {
                 let layout = Layout::right_to_left(Align::Center);
@@ -425,7 +430,7 @@ impl App {
                         let text =
                             "The whole drive could not be read at once, so it was read folder by folder.";
                         say(ui, text);
-                        ui.label(RichText::new("Why?").color(palette.quiet)).on_hover_text(e);
+                        keys::label_with_hint(ui, RichText::new("Why?").color(palette.quiet), e);
                         wish = buttons(ui, &[("Hide", Wish::Hide), ("Try again", Wish::AskAgain)]);
                     }
                     _ => {}
@@ -494,7 +499,7 @@ impl App {
             if w.disk.is_filtered() {
                 let [found, all] = [&*w.disk, w.whole()].map(|d| count_text(d.files(root).into()));
                 let bytes = size_text(w.disk.bytes(root));
-                ui.label(text(format!("{found} of {all} files match, {bytes}")));
+                keys::announce(&ui.label(text(format!("{found} of {all} files match, {bytes}"))));
             } else {
                 ui.label(text(format!(
                     "{} files and folders",
@@ -562,7 +567,7 @@ impl App {
                     close = true;
                 }
             });
-        if !open || close {
+        if !open || close || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.report = None;
         }
     }
@@ -681,7 +686,7 @@ fn live(ui: &mut Ui, state: &State) {
         State::Ended(why) => ("Not live", false, why.as_str()),
     };
     let text = RichText::new(label).font(theme::regular(12.0)).color(palette.quiet);
-    let row = ui.horizontal_centered(|ui| {
+    ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
         if on {
@@ -689,9 +694,8 @@ fn live(ui: &mut Ui, state: &State) {
         } else {
             ui.painter().circle_stroke(dot.center(), 3.0, egui::Stroke::new(1.2, palette.quiet));
         }
-        ui.label(text);
+        keys::announce(&keys::label_with_hint(ui, text, hint));
     });
-    row.response.on_hover_text(hint);
 }
 
 /// What is gone since the scan.
@@ -705,7 +709,8 @@ fn deleted(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
     if count == 0 {
         return;
     }
-    ui.label(text(format!("{} deleted, {}", count_text(count), size_text(bytes)))).on_hover_ui(|ui| {
+    let label = text(format!("{} deleted, {}", count_text(count), size_text(bytes)));
+    keys::label_with_more(ui, label, |ui| {
         ui.set_max_width(320.0);
         ui.label("Everything deleted since the scan stays visible, crossed out, until you scan again (F5).");
         if recycled > 0 {
@@ -721,7 +726,7 @@ fn took(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
     let ago = |time: SystemTime| start::ago(time.elapsed().unwrap_or_default());
     let seconds = w.took.as_secs_f32();
     let Some(stored) = &w.stored else {
-        ui.label(text(format!("Scanned in {seconds:.1} s"))).on_hover_text(ago(w.scanned()));
+        keys::label_with_hint(ui, text(format!("Scanned in {seconds:.1} s")), &ago(w.scanned()));
         return;
     };
     let hint = format!(
@@ -733,7 +738,7 @@ fn took(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
     } else {
         format!("As it was {}", ago(w.as_of))
     };
-    ui.label(text(label)).on_hover_text(hint);
+    keys::label_with_hint(ui, text(label), &hint);
 }
 
 /// How far to trust the numbers.
@@ -741,10 +746,9 @@ fn accuracy(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
     let Some(rest) = w.unaccounted() else { return };
     let amount = size_text(rest.unsigned_abs());
     if w.how == How::WholeDrive {
-        ui.label(text(format!("{amount} not accounted for"))).on_hover_text(
-            "In use according to Windows, but not by any file found. Files change during a scan, so a \
-             little is normal.",
-        );
+        let hint = "In use according to Windows, but not by any file found. Files change during a scan, so a \
+                    little is normal.";
+        keys::label_with_hint(ui, text(format!("{amount} not accounted for")), hint);
         return;
     }
     let compared = if rest >= 0 {
@@ -752,8 +756,8 @@ fn accuracy(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
     } else {
         format!("They add up to {amount} more than what is in use on the drive.")
     };
-    ui.label(text("Sizes are estimates".into()))
-        .on_hover_text(format!("Folder listings do not tell everything about a file. {compared}"));
+    let hint = format!("Folder listings do not tell everything about a file. {compared}");
+    keys::label_with_hint(ui, text("Sizes are estimates".into()), &hint);
 }
 
 fn unreadable(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
@@ -765,7 +769,7 @@ fn unreadable(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
     } else {
         format!("{} folders could not be read", count_text(count as u64))
     };
-    ui.label(text(label)).on_hover_ui(|ui| {
+    keys::label_with_more(ui, text(label), |ui| {
         for &folder in all.iter().take(LISTED) {
             ui.label(disk.path(folder));
         }
@@ -799,6 +803,7 @@ impl eframe::App for App {
         self.catch_up(&ctx);
         self.arrivals(&ctx);
         self.set_title(&ctx);
+        keys::begin(&ctx);
         if self.job.is_some() {
             // The numbers go up.
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -877,6 +882,7 @@ impl eframe::App for App {
             CentralPanel::default().frame(bare).show(ui, |ui| self.pages(ui, frame));
             self.actions.notice(&ctx, ctx.content_rect());
             self.actions.dialogs(&ctx, None);
+            keys::end(&ctx);
             return;
         }
         if let Some(w) = self.windows.iter_mut().find(|w| Some(&w.target) == self.showing.as_ref()) {
@@ -885,6 +891,7 @@ impl eframe::App for App {
             self.actions.dialogs(&ctx, Some(w));
         }
         self.results(&ctx);
+        keys::end(&ctx);
     }
 }
 
@@ -895,11 +902,13 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
     let bare = Frame::new().fill(palette.window);
     let (mut action, mut command) = (None, None);
     let total = ui.available_width();
+    keys::edge(ui, "folders", Key::ArrowRight);
     Panel::left("folders")
         .default_size((total * 0.27).clamp(300.0, 460.0))
         .size_range(240.0..=760.0)
         .frame(bare)
         .show(ui, |ui| action = w.tree.ui(ui, &w.disk, &w.view, drive.scroll, w.pane != Pane::Files));
+    keys::edge(ui, "summary", Key::ArrowLeft);
     Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
         if w.view.selected().is_some() {
             let frame = bare.inner_margin(Margin::symmetric(16, 12));
@@ -947,21 +956,24 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
             }
         }
     });
-    let keys = has_keys(ui.ctx());
+    let free = keys::is_free(ui.ctx());
     let out = ui.input(|i| {
-        i.key_pressed(Key::Backspace) && keys || i.pointer.button_pressed(egui::PointerButton::Extra1)
+        i.key_pressed(Key::Backspace) && free || i.pointer.button_pressed(egui::PointerButton::Extra1)
     });
     if out {
         action = Some(Action::Out);
     }
-    let menu = matches!(action, Some(Action::Menu(_)));
+    let mut menu = matches!(action, Some(Action::Menu(_))).then_some(actions::At::Pointer);
     if let Some(action) = action {
         w.act(action);
         // The panes drew the old state.
         ui.ctx().request_repaint();
     }
-    if keys {
+    if free {
         command = command.or_else(|| actions.keys(ui, w));
+        if keys::for_selection(ui.ctx()) && actions::menu_key(ui) {
+            menu = Some(actions::At::Row(keys::row(ui.ctx()).unwrap_or(middle)));
+        }
     }
     command = command.or(actions.menu(ui, w, menu));
     if let Some(command) = command {
@@ -995,7 +1007,7 @@ fn nothing(ui: &mut Ui, w: &mut Window) -> Option<Action> {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.35);
         let text = format!("Nothing in {} matches", w.disk.name(w.view.location));
-        ui.label(RichText::new(text).font(theme::strong(16.0)));
+        keys::announce(&ui.label(RichText::new(text).font(theme::strong(16.0))));
         ui.add_space(8.0);
         if elsewhere && ui.button(format!("Look in all of {}", w.disk.name(root))).clicked() {
             action = Some(Action::Go(root));

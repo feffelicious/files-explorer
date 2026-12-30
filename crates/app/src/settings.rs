@@ -1,6 +1,7 @@
 //! What the user has chosen, kept for the next time, and the page to change it.
 
 use crate::disk::size_text;
+use crate::keys;
 use crate::start;
 use crate::stored::Store;
 use crate::theme;
@@ -121,7 +122,7 @@ impl Page {
                     (ThemePreference::Light, "Light"),
                     (ThemePreference::Dark, "Dark"),
                 ];
-                choices(ui, &mut new.colours, &all);
+                choices(ui, "Colours", &mut new.colours, &all);
             });
             let sizes = if now.decimal {
                 "1 GB is 1,000 MB. A drive sold as 1 TB shows as 1.00 TB, but Explorer calls it 931 GB."
@@ -129,7 +130,7 @@ impl Page {
                 "1 GB is 1,024 MB. A drive sold as 1 TB shows as 931 GB."
             };
             setting(ui, "Sizes", sizes, |ui| {
-                choices(ui, &mut new.decimal, &[(false, "As in Explorer"), (true, "Decimal")]);
+                choices(ui, "Sizes", &mut new.decimal, &[(false, "As in Explorer"), (true, "Decimal")]);
             });
 
             section(ui, "Drives");
@@ -146,7 +147,7 @@ impl Page {
                     }
                 };
                 setting(ui, "Remember drives", &text, |ui| {
-                    if switch(ui, &mut on, "Remember drives").clicked() {
+                    if switch(ui, &mut on, "Remember drives", &text).clicked() {
                         change = Some(Change::Remember(on));
                     }
                 });
@@ -155,14 +156,16 @@ impl Page {
                           is read at once and changes show up by themselves. Without them, it is read \
                           folder by folder, which is slower and leaves out protected folders.";
             setting(ui, "Ask for administrator rights", rights, |ui| {
-                switch(ui, &mut new.ask, "Ask for administrator rights");
+                switch(ui, &mut new.ask, "Ask for administrator rights", rights);
             });
 
             section(ui, "About");
             let version = concat!("Files Explorer ", env!("CARGO_PKG_VERSION"));
             let about = "Open source, under the MIT licence. The app itself never goes online.";
             setting(ui, version, about, |ui| {
-                if press(ui, egui::Button::new("Open its page on GitHub")).clicked() {
+                let response = ui.button("Open its page on GitHub");
+                keys::follow(&response);
+                if response.clicked() {
                     change = Some(Change::Source);
                 }
             });
@@ -202,20 +205,16 @@ fn setting(ui: &mut Ui, title: &str, text: &str, controls: impl FnOnce(&mut Ui))
     ui.add_space(14.0);
 }
 
-/// A button that shows when it has the keyboard.
-pub fn press(ui: &mut Ui, button: egui::Button<'_>) -> Response {
-    let response = ui.add(button);
-    theme::focus_ring(ui, &response, response.rect, 4);
-    response
-}
-
-/// Buttons of which one is always on.
-fn choices<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, all: &[(T, &str)]) {
+/// Buttons of which one is always on. `about` is what they are for.
+fn choices<T: Copy + PartialEq>(ui: &mut Ui, about: &str, value: &mut T, all: &[(T, &str)]) {
     for &(this, label) in all {
         let on = *value == this;
         let font = if on { theme::strong(13.0) } else { theme::regular(13.0) };
         let button = egui::Button::selectable(on, RichText::new(label).font(font)).corner_radius(4.0);
-        if press(ui, button).clicked() {
+        let response = ui.add(button);
+        keys::describe(&response, |n| n.set_label(format!("{about}, {}", label.to_lowercase())));
+        keys::follow(&response);
+        if response.clicked() {
             *value = this;
         }
     }
@@ -223,7 +222,7 @@ fn choices<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, all: &[(T, &str)]) {
 
 /// Like those in the settings of Windows, with a word for those who cannot
 /// tell by the colour.
-fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+fn switch(ui: &mut Ui, on: &mut bool, label: &str, text: &str) -> Response {
     let palette = theme::palette(ui.visuals().dark_mode);
     let (rect, mut response) = ui.allocate_exact_size(vec2(84.0, 26.0), Sense::click());
     if response.clicked() {
@@ -231,6 +230,8 @@ fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         response.mark_changed();
     }
     response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *on, label));
+    keys::describe(&response, |n| n.set_description(text));
+    keys::follow(&response);
     let track = egui::Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(40.0, 20.0));
     let painter = ui.painter();
     let (fill, line, knob) = if *on {
@@ -243,7 +244,7 @@ fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let x = if *on { track.right() - 10.0 } else { track.left() + 10.0 };
     let radius = if response.hovered() { 7.0 } else { 6.0 };
     painter.circle_filled(pos2(x, track.center().y), radius, knob);
-    theme::focus_ring(ui, &response, track.expand(2.0), 12);
+
     let word = if *on { "On" } else { "Off" };
     let beside = pos2(track.right() + 10.0, track.center().y);
     painter.text(beside, egui::Align2::LEFT_CENTER, word, theme::regular(13.0), palette.text);

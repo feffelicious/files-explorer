@@ -8,7 +8,9 @@ use crate::pace::Pace;
 use crate::settings;
 use crate::theme::{self, Palette, mix};
 use crate::{Action, ColorBy, View};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Pos2, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+};
 use fx_index::NONE;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -106,7 +108,11 @@ impl Treemap {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &View, pointer: Option<Pos2>) -> Option<Action> {
-        let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        // Not a stop for the Tab key, as all of it is in the tree as well.
+        let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::CLICK);
+        let what =
+            || format!("Map of {}. The list of folders and files has the same.", disk.name(view.location));
+        response.widget_info(|| WidgetInfo::labeled(Role::Image, true, what()));
         let palette = theme::palette(ui.visuals().dark_mode);
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, palette.ground);

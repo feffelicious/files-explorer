@@ -1,19 +1,21 @@
 //! What uses the space in the current location.
 
 use crate::disk::{AGE_LABELS, Disk, News, count_text, size_text};
+use crate::keys::{self, List, Part};
 use crate::kinds;
 use crate::layout::follow;
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::treemap::{self, BRANCHES, clipped, percent, text_at};
-use crate::{Action, ColorBy, View};
-use eframe::egui::{self, Align2, Color32, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use crate::{Action, ColorBy, View, views};
+use eframe::egui::{self, Align2, Color32, Key, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use fx_index::NONE;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::time::{Duration, Instant};
 
 const LISTED: usize = 6;
+const LINE: f32 = 24.0;
 /// How often the lists change while the drive is in use.
 const EVERY: Duration = Duration::from_secs(1);
 
@@ -30,6 +32,8 @@ pub struct Summary {
     files: Vec<u32>,
     outdated: bool,
     pace: Pace,
+    /// The colour that the keyboard is at.
+    category: Option<usize>,
 }
 
 impl Summary {
@@ -83,8 +87,8 @@ impl Summary {
                 self.usage(ui, disk, palette);
                 ui.add_space(20.0);
                 self.legend(ui, disk, view, palette);
-                let folder = self.list(ui, disk, view, palette, "Largest folders", &self.folders);
-                self.list(ui, disk, view, palette, "Largest files", &self.files).or(folder)
+                let folder = self.list(ui, disk, view, palette, Part::TopFolders, &self.folders);
+                self.list(ui, disk, view, palette, Part::TopFiles, &self.files).or(folder)
             })
         });
         shown.inner.inner
@@ -117,7 +121,7 @@ impl Summary {
         painter.rect_filled(rect, 3.0, theme::mix(palette.window, palette.text, 0.10));
         let part = |bytes: u64| rect.width() * (bytes as f64 / capacity.max(1) as f64).min(1.0) as f32;
         let bar = |width: f32, color: Color32| {
-            painter.rect_filled(egui::Rect::from_min_size(rect.min, vec2(width.max(2.0), 10.0)), 3.0, color);
+            painter.rect_filled(Rect::from_min_size(rect.min, vec2(width.max(2.0), 10.0)), 3.0, color);
         };
         bar(part(used), theme::mix(palette.window, palette.text, if whole_drive { 0.75 } else { 0.32 }));
         if !whole_drive {
@@ -141,7 +145,7 @@ impl Summary {
     }
 
     /// Doubles as the key to the treemap's colours. Click a row to pick it out.
-    fn legend(&self, ui: &mut Ui, disk: &Disk, view: &mut View, palette: &Palette) {
+    fn legend(&mut self, ui: &mut Ui, disk: &Disk, view: &mut View, palette: &Palette) {
         // A fixed height, so that the text lines up with the buttons after it.
         let row = vec2(ui.available_width(), 28.0);
         ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -154,8 +158,9 @@ impl Summary {
                 if on {
                     text = text.font(theme::strong(13.0));
                 }
-                let button = egui::Button::selectable(on, text).corner_radius(4.0);
-                if ui.add(button).clicked() {
+                let response = ui.add(egui::Button::selectable(on, text).corner_radius(4.0));
+                keys::describe(&response, |n| n.set_label(format!("Colour by {}", label.to_lowercase())));
+                if response.clicked() {
                     view.color_by = by;
                     view.highlight = None;
                 }
@@ -187,15 +192,30 @@ impl Summary {
         let total: u64 = rows.iter().map(|r| r.2).sum();
         self.stack(ui, view, palette, &rows, total);
         ui.add_space(6.0);
-        for (category, label, bytes) in rows {
-            let on = view.highlight == Some(category);
-            let faded = view.highlight.is_some() && !on;
-            let color = treemap::color(palette, view.color_by, category);
-            let response = entry(ui, palette, &label, "", &size_text(bytes), Some(color), on, faded);
-            if response.clicked() {
-                view.highlight = if on { None } else { Some(category) };
+        let (list, area) = begin(ui, Part::Colours, rows.len());
+        for (key, _) in list.presses(ui, &[&keys::STEPS[..], &[Key::Enter, Key::Space]].concat()) {
+            let now = rows.iter().position(|r| Some(r.0) == self.category);
+            if let Some(to) = keys::step(key, now, rows.len(), rows.len()) {
+                self.category = Some(rows[to].0);
+                ui.scroll_to_rect(line(area, to), None);
+            } else if now.is_some() {
+                view.highlight = self.category.filter(|_| view.highlight != self.category);
             }
         }
+        list.show(ui, ui.clip_rect(), Some(rows.len()), |ui, list| {
+            for (i, (category, label, bytes)) in rows.into_iter().enumerate() {
+                let on = view.highlight == Some(category);
+                let faded = view.highlight.is_some() && !on;
+                let color = treemap::color(palette, view.color_by, category);
+                let row = list.row(ui, category, LINE, self.category == Some(category));
+                let texts = [&label, "", &size_text(bytes)];
+                let response = entry(ui, palette, row, i, texts, Some(color), on, faded);
+                if response.clicked() {
+                    view.highlight = if on { None } else { Some(category) };
+                    self.category = Some(category);
+                }
+            }
+        });
     }
 
     fn stack(&self, ui: &mut Ui, view: &View, palette: &Palette, rows: &[(usize, String, u64)], total: u64) {
@@ -210,11 +230,7 @@ impl Summary {
             let faded = view.highlight.is_some_and(|h| h != *category);
             let color = treemap::color(palette, view.color_by, *category);
             let color = if faded { theme::mix(palette.window, color, 0.2) } else { color };
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(pos2(x, rect.top()), vec2(width, 12.0)),
-                2.0,
-                color,
-            );
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x, rect.top()), vec2(width, 12.0)), 2.0, color);
             x += width + gap;
         }
     }
@@ -225,17 +241,22 @@ impl Summary {
         disk: &Disk,
         view: &View,
         palette: &Palette,
-        title: &str,
+        part: Part,
         nodes: &[u32],
     ) -> Option<Action> {
         if nodes.is_empty() {
             return None;
         }
         ui.add_space(20.0);
-        ui.label(egui::RichText::new(title).font(theme::strong(14.0)));
+        ui.label(egui::RichText::new(part.name()).font(theme::strong(14.0)));
         ui.add_space(4.0);
         let mut action = None;
-        for &n in nodes {
+        let (list, area) = begin(ui, part, nodes.len());
+        if let Some((to, wanted)) = views::step(ui, &list, view, nodes) {
+            action = Some(wanted);
+            ui.scroll_to_rect(line(area, to), None);
+        }
+        let mut draw = |ui: &mut Ui, list: &mut List, i: usize, n: u32| {
             let parent = disk.tree.parent[n as usize];
             // Say where it is, unless that is right here.
             let direct = parent == self.location || parent == fx_index::NONE;
@@ -245,9 +266,9 @@ impl Summary {
                 Some(&top) if Some(top) == disk.recycle_bin() => "Recycle Bin".to_owned(),
                 _ => disk.name(parent),
             };
-            let selected = view.is_selected(n);
-            let response =
-                entry(ui, palette, &disk.name(n), &place, &size_text(disk.bytes(n)), None, selected, false);
+            let row = list.row(ui, n, LINE, view.at() == Some(n));
+            let texts = [&disk.name(n), &place[..], &size_text(disk.bytes(n))];
+            let response = entry(ui, palette, row, i, texts, None, view.is_selected(n), false);
             let response = response.on_hover_text(disk.path(n));
             if response.secondary_clicked() {
                 action = Some(Action::Menu(n));
@@ -256,40 +277,57 @@ impl Summary {
             } else if response.clicked() {
                 action = Some(view.pick(nodes.iter().copied(), n, ui.input(|i| i.modifiers)));
             }
-        }
+        };
+        list.show(ui, ui.clip_rect(), Some(nodes.len()), |ui, list| {
+            nodes.iter().enumerate().for_each(|(i, &n)| draw(ui, list, i, n));
+        });
         action
     }
 }
 
+/// Makes room for a list with so many rows, and says where that is.
+fn begin(ui: &Ui, part: Part, rows: usize) -> (List, Rect) {
+    let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), rows as f32 * LINE));
+    let list = part.begin(ui, area, false);
+    if list.arrived {
+        ui.scroll_to_rect(area, None);
+    }
+    (list, area)
+}
+
+fn line(area: Rect, row: usize) -> Rect {
+    Rect::from_min_size(area.min + vec2(0.0, row as f32 * LINE), vec2(area.width(), LINE))
+}
+
+/// Draws a row: its name, where that is, and its size.
 #[expect(clippy::too_many_arguments)]
 fn entry(
-    ui: &mut Ui,
+    ui: &Ui,
     palette: &Palette,
-    name: &str,
-    place: &str,
-    size: &str,
+    (rect, response): (Rect, egui::Response),
+    row: usize,
+    [name, place, size]: [&str; 3],
     color: Option<Color32>,
     on: bool,
     faded: bool,
 ) -> egui::Response {
-    let width = ui.available_width() + 12.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     response.widget_info(|| {
-        WidgetInfo::selected(Role::ListBoxOption, true, on, format!("{name} {place}, {size}"))
+        let place = if place.is_empty() { String::new() } else { format!(", in {place}") };
+        WidgetInfo::labeled(Role::ListBoxOption, true, format!("{name}, {size}{place}"))
     });
-    let plate =
-        egui::Rect::from_min_size(rect.min - vec2(6.0, 0.0), vec2(width, 24.0)).shrink2(vec2(0.0, 1.0));
+    keys::describe(&response, |n| {
+        n.set_selected(on);
+        n.set_position_in_set(row);
+    });
+    let plate = Part::TopFiles.plate(rect);
     let painter = ui.painter();
-    if on || response.hovered() || response.has_focus() {
+    if on || response.hovered() {
         painter.rect_filled(plate, 4.0, if on { palette.selected } else { palette.hover });
-    }
-    if response.has_focus() {
-        painter.rect_stroke(plate, 4.0, Stroke::new(1.0, palette.accent), StrokeKind::Inside);
     }
     let ink = if faded { palette.quiet } else { palette.text };
     let mut x = rect.left();
     if let Some(color) = color {
-        let swatch = egui::Rect::from_center_size(pos2(x + 5.0, rect.center().y), vec2(10.0, 10.0));
+        let swatch = Rect::from_center_size(pos2(x + 5.0, rect.center().y), vec2(10.0, 10.0));
         painter.rect_filled(swatch, 2.0, if faded { theme::mix(palette.window, color, 0.35) } else { color });
         x += 18.0;
     }

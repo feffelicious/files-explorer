@@ -18,9 +18,9 @@ Choose a drive, choose a folder, or drop a folder on the window.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.
 - Click a column's name in the folder tree to sort by it. More columns appear when you make that part wider.
-- The arrow keys work in the folder tree. F5 scans again and keeps your place.
+- F5 scans again and keeps your place.
 - Ctrl+comma opens the settings: light or dark colours, sizes as in Explorer or decimal, and what the program keeps and asks for.
-- **More** has light and dark colours, and a smoothness test that moves things around for 16 seconds and times every frame.
+- **More** has a smoothness test that moves things around for 16 seconds and times every frame.
 
 `files-explorer.exe --made-up` shows drives that do not exist, for trying it out. `files-explorer.exe --busy` shows one where files come and go all the time.
 
@@ -37,6 +37,21 @@ Right-click a file or folder anywhere, or use the keys. Ctrl+click selects sever
 | Delete | Moves it to the Recycle Bin |
 
 Before anything is moved to the Recycle Bin, you see what it is and how much space that frees. **Nothing is ever deleted for good.** If something cannot go to the Recycle Bin, it stays where it is and you are told why: it is too large, it is on a network drive, it is open in another program, it needs administrator rights, or Windows needs it. The space is free once you empty the Recycle Bin.
+
+### With the keyboard
+
+Everything works without a mouse, and with screen readers such as Narrator.
+
+| Key | What it does |
+| --- | --- |
+| Tab | Goes to the next button or list |
+| F6 | Goes straight to the next list, Shift+F6 to the one before |
+| Arrow keys, Home, End, Page up, Page down | Go from row to row. Left and right close and open folders |
+| Shift and those | Select everything in between |
+| Ctrl and those, then Ctrl+Space | Select separate files |
+| Menu key or Shift+F10 | Opens the menu for what is selected |
+| Backspace | Goes out to the folder above |
+| Left and right, on the edge between two parts of the window | Move that edge |
 
 ### Searching
 

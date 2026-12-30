@@ -2,6 +2,7 @@
 
 use crate::disk::{Disk, count_text, date_text, fate_in_full, size_text};
 use crate::follow::State;
+use crate::keys;
 use crate::scan::{How, Target};
 use crate::start;
 use crate::theme::{self, Palette};
@@ -57,6 +58,19 @@ impl Command {
             Command::Recycle => "Delete",
         }
     }
+}
+
+/// Where the menu opens.
+#[derive(Clone, Copy)]
+pub enum At {
+    Pointer,
+    /// Below the row that the keyboard is at.
+    Row(egui::Rect),
+}
+
+/// Whether the menu is asked for with the keyboard.
+pub fn menu_key(ui: &Ui) -> bool {
+    ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Menu) || i.consume_key(Modifiers::SHIFT, Key::F10))
 }
 
 /// One of the things that go to the Recycle Bin.
@@ -123,6 +137,7 @@ pub struct Actions {
     asking: Option<Plan>,
     /// The button has to be ready for the Enter key.
     first_look: bool,
+    menu_at: At,
     moving: Option<Moving>,
     outcome: Option<Outcome>,
     details: bool,
@@ -139,6 +154,7 @@ impl Default for Actions {
             preparing: None,
             asking: None,
             first_look: false,
+            menu_at: At::Pointer,
             moving: None,
             outcome: None,
             details: false,
@@ -235,7 +251,7 @@ impl Actions {
         // The keys for copying come as an event of their own.
         let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
         // It would press a button that has the focus as well.
-        let free = ui.memory(|m| m.focused().is_none());
+        let free = keys::for_selection(ui.ctx());
         let pressed =
             |c: &Command| (free || *c != Command::Open) && ui.input_mut(|i| i.consume_shortcut(&c.keys()));
         // The ones with more keys first, as the others would take them for theirs.
@@ -244,15 +260,24 @@ impl Actions {
     }
 
     /// The menu for what is selected. `open` when it was asked for in this frame.
-    pub fn menu(&self, ui: &Ui, w: &Window, open: bool) -> Option<Command> {
+    pub fn menu(&mut self, ui: &Ui, w: &Window, open: Option<At>) -> Option<Command> {
         let id = egui::Id::unique("files menu");
-        let anchor = egui::PopupAnchor::PointerFixed;
+        if let Some(at) = open {
+            self.menu_at = at;
+            // The keys are for the menu now.
+            ui.memory_mut(|m| m.focused().map(|f| m.surrender_focus(f)));
+            self.first_look = matches!(at, At::Row(_));
+        }
+        let anchor = match self.menu_at {
+            At::Pointer => egui::PopupAnchor::PointerFixed,
+            At::Row(row) => egui::PopupAnchor::ParentRect(row),
+        };
         let popup = Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
             .kind(egui::PopupKind::Menu)
             .layout(Layout::top_down_justified(Align::Min))
             .style(egui::containers::menu::menu_style)
             .gap(0.0)
-            .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
+            .open_memory(open.map(|_| egui::SetOpenCommand::Bool(true)));
         let lead = w.view.selected()?;
         let is_folder = w.whole().is_folder(lead);
         let shown = popup.show(|ui| {
@@ -277,8 +302,14 @@ impl Actions {
                 if let Some(why) = why {
                     response = response.on_disabled_hover_text(why);
                 }
+                if self.first_look && response.enabled() {
+                    self.first_look = false;
+                    response.request_focus();
+                }
                 if response.clicked() {
                     chosen = Some(command);
+                    // By itself it closes only for the mouse.
+                    ui.close();
                 }
             }
             chosen
@@ -512,8 +543,7 @@ impl Actions {
             } else {
                 format!("Move {} to the Recycle Bin?", called(&plan.items))
             };
-            ui.add(egui::Label::new(RichText::new(title).font(theme::strong(18.0))).wrap());
-            ui.add_space(8.0);
+            headline(ui, &title);
             for i in plan.items.iter().take(LISTED) {
                 listed(ui, palette, &i.name, &i.place, &size_text(i.bytes));
             }
@@ -662,7 +692,9 @@ impl Actions {
         let palette = theme::palette(ui.visuals().dark_mode);
         let line = |ui: &mut Ui, text: &str, width: f32| {
             let g = clipped(ui.painter(), text, theme::regular(13.0), palette.text, width);
-            ui.label(g).on_hover_text(text);
+            let response = ui.label(g).on_hover_text(text);
+            keys::describe(&response, |n| n.set_value(text));
+            keys::announce(&response);
         };
         if let Some(moving) = &self.moving {
             ui.add(egui::Spinner::new().size(14.0).color(palette.quiet));
@@ -712,8 +744,7 @@ impl Actions {
         };
         let modal = dialog(ctx, "not moved", |ui, palette| {
             let title = if outcome.failed.len() == 1 { "This was not moved" } else { "These were not moved" };
-            ui.label(RichText::new(title).font(theme::strong(18.0)));
-            ui.add_space(8.0);
+            headline(ui, title);
             let mut pressed = None;
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (i, (chosen, why)) in outcome.failed.iter().enumerate() {
@@ -824,9 +855,22 @@ fn dialog<T>(
     })
 }
 
+/// What a dialog is about, also for screen readers.
+fn headline(ui: &mut Ui, text: &str) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+        n.set_role(egui::Role::Dialog);
+        n.set_label(text);
+    });
+    ui.add(egui::Label::new(RichText::new(text).font(theme::strong(18.0))).wrap());
+    ui.add_space(8.0);
+}
+
 /// A name, where it is, and its size.
 fn listed(ui: &mut Ui, palette: &Palette, name: &str, place: &str, size: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), egui::Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name}, {size}, in {place}"))
+    });
     let painter = ui.painter_at(rect);
     let y = rect.center().y;
     let right = clipped(&painter, size, theme::regular(13.0), palette.text, 100.0);

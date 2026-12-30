@@ -1,14 +1,16 @@
 //! The largest files, and the types of files, as lists in place of the treemap.
 
 use crate::disk::{Disk, News, count_text, date_text, fate_in_full, fate_in_short, size_text, threads};
+use crate::keys::{self, List, Part};
 use crate::kinds::Kind;
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::tree::offset_for;
 use crate::treemap::{clipped, clipped_as, percent, text_at};
-use crate::window::{Action, View, has_keys, presses};
+use crate::window::{Action, View};
 use eframe::egui::{self, Align2, Key, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -97,6 +99,10 @@ pub struct Lists {
     types: Later<Vec<TypeRow>>,
     /// How far the list of files is scrolled.
     offset: f32,
+    /// The same for the list of types.
+    types_offset: f32,
+    /// The type that the keyboard is at.
+    extension: Option<String>,
 }
 
 pub enum Wish {
@@ -134,7 +140,8 @@ impl Lists {
             }
             Pane::Types => {
                 let rows = self.types.get(ui.ctx(), key, move || types_in(&shared, location))?;
-                types(ui, rows, disk.bytes(view.location), palette)
+                let place = (&mut self.extension, &mut self.types_offset);
+                types(ui, rows, disk.bytes(view.location), place, palette)
             }
         }
     }
@@ -151,17 +158,19 @@ fn header(ui: &mut Ui, columns: &[(f32, Align2, &str)], palette: &Palette) {
     painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, palette.line));
 }
 
-/// Allocates a row and draws its background.
-fn row(ui: &mut Ui, selected: bool, label: String, palette: &Palette) -> (Rect, egui::Response) {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, selected, &label));
-    let plate = rect.shrink2(vec2(4.0, 1.0));
+/// Names a row for screen readers and draws its background.
+fn plate(ui: &Ui, row: usize, response: &egui::Response, selected: bool, label: &str, palette: &Palette) {
+    response.widget_info(|| WidgetInfo::labeled(Role::ListBoxOption, true, label));
+    keys::describe(response, |n| {
+        n.set_selected(selected);
+        n.set_position_in_set(row);
+    });
+    let plate = Part::Files.plate(response.rect);
     if selected {
         ui.painter().rect_filled(plate, 4.0, palette.selected);
-    } else if response.hovered() || response.has_focus() {
+    } else if response.hovered() {
         ui.painter().rect_filled(plate, 4.0, palette.hover);
     }
-    (rect, response)
 }
 
 fn swatch(ui: &Ui, rect: Rect, kind: Kind, palette: &Palette) {
@@ -192,21 +201,30 @@ fn files(
     }
     header(ui, &columns, palette);
     let mut wish = None;
-    let mut list = egui::ScrollArea::vertical().auto_shrink(false);
-    if let Some((row, action)) = step(ui, view, rows) {
+    let mut scrolled = egui::ScrollArea::vertical().auto_shrink(false);
+    let area = ui.available_rect_before_wrap();
+    let list = Part::Files.begin(ui, area, true);
+    let mut to = view.at().filter(|_| list.arrived).and_then(|at| rows.iter().position(|&r| r == at));
+    if let Some((row, action)) = step(ui, &list, view, rows) {
         wish = Some(Wish::Do(action));
-        if let Some(offset) = offset_for(row, ROW, *offset, ui.available_height()) {
-            list = list.vertical_scroll_offset(offset);
-        }
+        to = Some(row);
     }
-    let out = list.show_rows(ui, ROW, rows.len(), |ui, range| {
-        for &node in &rows[range] {
+    if let Some(offset) = to.and_then(|row| offset_for(row, ROW, *offset, ui.available_height())) {
+        scrolled = scrolled.vertical_scroll_offset(offset);
+    }
+    let mut draw = |ui: &mut Ui, list: &mut List, range: Range<usize>| {
+        for i in range {
+            let node = rows[i];
             let was = disk.was(node);
             let ink = if was.is_some() { palette.quiet } else { palette.text };
             let (name, bytes) = (disk.name(node), size_text(disk.bytes_then(node)));
             let parent = disk.tree.parent[node as usize];
-            let selected = view.is_selected(node);
-            let (rect, response) = row(ui, selected, format!("{name}, {bytes}"), palette);
+            let label = match was {
+                Some(was) => format!("{name}, {}", fate_in_full(was)),
+                None => format!("{name}, {bytes}, in {}", disk.path(parent)),
+            };
+            let (rect, response) = list.row(ui, node, ROW, view.at() == Some(node));
+            plate(ui, i, &response, view.is_selected(node), &label, palette);
             if was.is_none() {
                 swatch(ui, rect, disk.kind(node), palette);
             }
@@ -242,7 +260,11 @@ fn files(
                 ui.label(disk.path(node));
             });
         }
-    });
+    };
+    let all = |ui: &mut Ui, list: &mut List| {
+        scrolled.show_rows(ui, ROW, rows.len(), |ui, range| draw(ui, list, range))
+    };
+    let out = list.show(ui, area, Some(rows.len()), all);
     *offset = out.state.clamped_offset().y;
     wish
 }
@@ -265,26 +287,32 @@ fn with_gone(disk: &Disk, location: u32, count: usize) -> Vec<u32> {
     files
 }
 
-/// The row that the arrow keys ask for, and what to do with it.
-fn step(ui: &Ui, view: &View, rows: &[u32]) -> Option<(usize, Action)> {
-    if !has_keys(ui.ctx()) || rows.is_empty() {
-        return None;
-    }
-    let at = view.selected().and_then(|s| rows.iter().position(|&r| r == s));
+/// The row that the keys ask for in a list of files or folders, and what to do
+/// with it.
+pub fn step(ui: &Ui, list: &List, view: &View, rows: &[u32]) -> Option<(usize, Action)> {
+    let page = keys::page(ui, ROW);
+    let at = view.at().and_then(|s| rows.iter().position(|&r| r == s));
     let mut last: Option<(usize, Action)> = None;
-    for (key, held) in presses(ui, &[Key::ArrowDown, Key::ArrowUp]) {
-        let to = match (last.as_ref().map(|l| l.0).or(at), key) {
-            (None, _) => 0,
-            (Some(i), Key::ArrowDown) => (i + 1).min(rows.len() - 1),
-            (Some(i), _) => i.saturating_sub(1),
-        };
-        let action = view.step(rows.iter().copied(), rows[to], held, last.as_ref().map(|l| &l.1));
-        last = Some((to, action));
+    for (key, held) in list.presses(ui, &[&keys::STEPS[..], &[Key::Space]].concat()) {
+        let at = last.as_ref().map(|l| l.0).or(at);
+        if let Some(to) = keys::step(key, at, rows.len(), page) {
+            let action = view.step(rows.iter().copied(), rows[to], held, last.as_ref().map(|l| &l.1));
+            last = Some((to, action));
+        } else if let Some(at) = at {
+            last = Some((at, view.press(rows[at], held)));
+        }
     }
     last
 }
 
-fn types(ui: &mut Ui, rows: &[TypeRow], total: u64, palette: &Palette) -> Option<Wish> {
+/// `place`: the type that the keyboard is at, and how far the list is scrolled.
+fn types(
+    ui: &mut Ui,
+    rows: &[TypeRow],
+    total: u64,
+    (at, offset): (&mut Option<String>, &mut f32),
+    palette: &Palette,
+) -> Option<Wish> {
     let width = ui.available_width() - 14.0;
     let (counts, kinds) = (width > 360.0, width > 480.0);
     let bar_width = ((width - 480.0) * 0.6).clamp(0.0, 120.0);
@@ -305,12 +333,33 @@ fn types(ui: &mut Ui, rows: &[TypeRow], total: u64, palette: &Palette) -> Option
     header(ui, &columns, palette);
     let most = rows.first().map_or(1, |r| r.bytes).max(1);
     let mut wish = None;
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, rows.len(), |ui, range| {
-        for r in &rows[range] {
+    let find = |r: &TypeRow| (!r.extension.is_empty()).then(|| Wish::Find(r.extension.clone()));
+    let mut scrolled = egui::ScrollArea::vertical().auto_shrink(false);
+    let area = ui.available_rect_before_wrap();
+    let list = Part::Types.begin(ui, area, false);
+    let page = keys::page(ui, ROW);
+    for (key, _) in list.presses(ui, &[&keys::STEPS[..], &[Key::Enter, Key::Space]].concat()) {
+        let now = at.as_ref().and_then(|at| rows.iter().position(|r| r.extension == *at));
+        if let Some(to) = keys::step(key, now, rows.len(), page) {
+            *at = Some(rows[to].extension.clone());
+            if let Some(offset) = offset_for(to, ROW, *offset, ui.available_height()) {
+                scrolled = scrolled.vertical_scroll_offset(offset);
+            }
+        } else if let Some(now) = now {
+            wish = find(&rows[now]);
+        }
+    }
+    let mut draw = |ui: &mut Ui, list: &mut List, range: Range<usize>| {
+        for i in range {
+            let r = &rows[i];
             let none = r.extension.is_empty();
             let name = if none { "No extension".to_owned() } else { format!(".{}", r.extension) };
             let bytes = size_text(r.bytes);
-            let (rect, response) = row(ui, false, format!("{name}, {bytes}"), palette);
+            let part = percent(r.bytes, total);
+            let files = count_text(r.files);
+            let label = format!("{name}, {}, {bytes}, {part}, {files} files", r.kind.label());
+            let (rect, response) = list.row(ui, &r.extension, ROW, at.as_ref() == Some(&r.extension));
+            plate(ui, i, &response, false, &label, palette);
             swatch(ui, rect, r.kind, palette);
             let painter = ui.painter_at(rect);
             let y = rect.center().y;
@@ -323,10 +372,10 @@ fn types(ui: &mut Ui, rows: &[TypeRow], total: u64, palette: &Palette) -> Option
                 put(kind, Align2::LEFT_CENTER, r.kind.label(), palette.quiet, bar - kind - 12.0);
             }
             if counts {
-                put(count, Align2::RIGHT_CENTER, &count_text(r.files), palette.text, 90.0);
+                put(count, Align2::RIGHT_CENTER, &files, palette.text, 90.0);
             }
             put(size, Align2::RIGHT_CENTER, &bytes, palette.text, 90.0);
-            put(share, Align2::RIGHT_CENTER, &percent(r.bytes, total), palette.text, 60.0);
+            put(share, Align2::RIGHT_CENTER, &part, palette.text, 60.0);
             // Longest for the first, so that differences further down can be seen.
             let length = bar_width * (r.bytes as f64 / most as f64) as f32;
             if length >= 1.0 {
@@ -335,10 +384,15 @@ fn types(ui: &mut Ui, rows: &[TypeRow], total: u64, palette: &Palette) -> Option
                 painter.rect_filled(filled, 2.0, palette.kinds[r.kind as usize]);
             }
             if !none && response.on_hover_text("Click to see where they are").clicked() {
-                wish = Some(Wish::Find(r.extension.clone()));
+                wish = find(r);
             }
         }
-    });
+    };
+    let all = |ui: &mut Ui, list: &mut List| {
+        scrolled.show_rows(ui, ROW, rows.len(), |ui, range| draw(ui, list, range))
+    };
+    let out = list.show(ui, area, Some(rows.len()), all);
+    *offset = out.state.clamped_offset().y;
     wish
 }
 

@@ -48,6 +48,8 @@ pub struct View {
     also: BTreeSet<u32>,
     /// Where a range of selected rows begins.
     anchor: Option<u32>,
+    /// Where the keyboard is, if that is not what is selected.
+    at: Option<u32>,
     /// Counts the changes of what is selected.
     changes: u32,
     pub color_by: ColorBy,
@@ -64,6 +66,7 @@ impl View {
             selected: None,
             also: BTreeSet::new(),
             anchor: None,
+            at: None,
             changes: 0,
             color_by: ColorBy::Type,
             highlight: None,
@@ -73,6 +76,11 @@ impl View {
 
     pub fn selected(&self) -> Option<u32> {
         self.selected
+    }
+
+    /// Where the keyboard is.
+    pub fn at(&self) -> Option<u32> {
+        self.at.or(self.selected)
     }
 
     pub fn is_selected(&self, node: u32) -> bool {
@@ -101,6 +109,7 @@ impl View {
 
     fn select_all(&mut self, last: Option<u32>, mut also: BTreeSet<u32>) {
         last.map(|n| also.remove(&n));
+        self.at = None;
         if self.selected != last || self.also != also {
             self.changes += 1;
             (self.selected, self.also) = (last, also);
@@ -116,12 +125,17 @@ impl View {
             also.extend(last.replace(node));
         }
         self.changes += 1;
-        (self.selected, self.also, self.anchor) = (last, also, Some(node));
+        (self.selected, self.also, self.anchor, self.at) = (last, also, Some(node), Some(node));
     }
 
     /// What a click on one of the rows of a list asks for.
     pub fn pick(&self, rows: impl Iterator<Item = u32>, node: u32, held: Modifiers) -> Action {
         if held.command { Action::Toggle(node) } else { self.step(rows, node, held, None) }
+    }
+
+    /// What the Space key asks for.
+    pub fn press(&self, node: u32, held: Modifiers) -> Action {
+        if held.command { Action::Toggle(node) } else { Action::Select(node) }
     }
 
     /// What a step to one of the rows of a list asks for, after another step
@@ -137,6 +151,10 @@ impl View {
             Some(Action::Select(n) | Action::Range(_, n, _)) => Some(*n),
             _ => self.anchor,
         };
+        if held.command && !held.shift {
+            // The next one may be further away.
+            return Action::Point(node);
+        }
         let Some(anchor) = anchor.filter(|_| held.shift) else { return Action::Select(node) };
         let mut ends = if anchor == node { 1 } else { 2 };
         let mut range = Vec::new();
@@ -163,35 +181,11 @@ pub fn tops(disk: &Disk, nodes: impl Iterator<Item = u32>) -> Vec<u32> {
     all.iter().copied().filter(is_top).collect()
 }
 
-/// Whether keys are for the panes, and not for a text, a menu or a dialog.
-pub fn has_keys(ctx: &egui::Context) -> bool {
-    !ctx.text_edit_focused()
-        && !egui::Popup::is_any_open(ctx)
-        && ctx.memory(|m| m.top_modal_layer().is_none())
-}
-
-/// Which of these keys were pressed since the last frame, in that order, and
-/// what was held with each. After a slow frame that can be several, and Shift
-/// may be up again by now.
-pub fn presses(ui: &egui::Ui, keys: &[egui::Key]) -> Vec<(egui::Key, Modifiers)> {
-    let mut all = Vec::new();
-    ui.input_mut(|i| {
-        i.events.retain(|e| match e {
-            egui::Event::Key { key, pressed: true, modifiers, .. }
-                if keys.contains(key) && modifiers.matches_logically(Modifiers::NONE) =>
-            {
-                all.push((*key, *modifiers));
-                false
-            }
-            _ => true,
-        });
-    });
-    all
-}
-
 #[derive(Clone)]
 pub enum Action {
     Select(u32),
+    /// Go there with the keyboard, but leave selected what is.
+    Point(u32),
     /// Select it too, or not any more.
     Toggle(u32),
     /// Select all of these. The last one clicked is the second value.
@@ -566,6 +560,7 @@ impl Window {
     pub fn act(&mut self, action: Action) {
         match action {
             Action::Select(node) => self.view.select(Some(node)),
+            Action::Point(node) => self.view.at = Some(node),
             Action::Toggle(node) => self.view.toggle(node),
             Action::Range(nodes, first, last) => {
                 self.view.select_all(Some(last), nodes.into_iter().collect());

@@ -2,13 +2,14 @@
 
 use crate::disk::{count_text, size_text};
 use crate::follow::State;
+use crate::keys;
 use crate::kinds::{ALL, COUNT, Kind};
 use crate::scan::{Job, Step, Target};
 use crate::stored::{About, Store};
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, text_at};
 use crate::window::Window;
-use eframe::egui::{self, Align2, Color32, Rect, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use fx_volume::drives::{Kind as DriveKind, Volume};
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -162,7 +163,7 @@ pub fn page(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// A wide clickable row, with its background and focus ring.
+/// A wide clickable row, with its background.
 fn row(ui: &mut Ui, height: f32, enabled: bool, label: &str, palette: &Palette) -> (Rect, egui::Response) {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (inner, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -170,13 +171,11 @@ fn row(ui: &mut Ui, height: f32, enabled: bool, label: &str, palette: &Palette) 
     let rect = inner.expand2(vec2(12.0, 0.0));
     let response = ui.interact(rect, ui.scope_id().with(label), sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    keys::follow(&response);
     if enabled && response.hovered() {
         ui.painter().rect_filled(rect, 6.0, palette.hover);
     }
-    if response.has_focus() {
-        let ring = Stroke::new(2.0, palette.accent);
-        ui.painter().rect_stroke(rect, 6.0, ring, egui::StrokeKind::Inside);
-    }
+
     (inner, response)
 }
 
@@ -225,6 +224,7 @@ fn drive_row(
             _ => "Empty",
         };
         write(left, bar + 2.0, Align2::LEFT_CENTER, why, small, palette.quiet);
+        keys::describe(&response, |n| n.set_description(why));
         return response;
     };
     let used = volume.capacity.saturating_sub(volume.free);
@@ -260,6 +260,7 @@ fn drive_row(
     } else {
         "Not scanned yet".to_owned()
     };
+    keys::describe(&response, |n| n.set_description(format!("{free}. {state}")));
     write(left, second, Align2::LEFT_CENTER, &state, small.clone(), palette.quiet);
     write(rect.right(), second, Align2::RIGHT_CENTER, &volume.file_system, small, palette.quiet);
     response
@@ -307,6 +308,7 @@ fn folder_row(ui: &mut Ui, window: &Window, job: Option<&Job>, palette: &Palette
         Some(job) => reading(job),
         None => format!("{size}, scanned {}", ago(window.as_of.elapsed().unwrap_or_default())),
     };
+    keys::describe(&response, |n| n.set_description(&*when));
     let when = painter.layout_no_wrap(when, theme::regular(12.0), palette.quiet);
     text_at(painter, pos2(rect.right(), y), Align2::RIGHT_CENTER, when, palette.quiet);
     response
@@ -343,7 +345,15 @@ pub fn progress_bar(ui: &mut Ui, width: f32, fraction: f32) {
     let palette = theme::palette(ui.visuals().dark_mode);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
     let percent = f64::from(fraction * 100.0).round();
-    response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, format!("{percent}%")));
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ProgressIndicator, true, "Progress");
+        info.value = Some(percent);
+        info
+    });
+    keys::describe(&response, |n| {
+        n.set_min_numeric_value(0.0);
+        n.set_max_numeric_value(100.0);
+    });
     let track: Color32 = theme::mix(palette.window, palette.text, 0.14);
     ui.painter().rect_filled(rect, 3.0, track);
     let done = rect.with_max_x(rect.left() + rect.width() * fraction.clamp(0.0, 1.0));
@@ -359,14 +369,15 @@ pub fn waiting(ui: &mut Ui, job: &Job) -> bool {
     page(ui, |ui| {
         let name = job.target.name();
         if status.step == Step::Asking {
-            ui.label(RichText::new(format!("May {name} be read as a whole?")).font(theme::strong(20.0)));
+            let title = format!("May {name} be read as a whole?");
+            keys::announce(&ui.label(RichText::new(title).font(theme::strong(20.0))));
             ui.add_space(8.0);
             let text = "Windows is asking for administrator rights. With them, reading the whole drive takes \
                         seconds. Without, it goes folder by folder, which takes longer and leaves out \
                         protected folders.\n\nNothing on the drive is changed either way.";
             ui.label(quiet(text));
         } else {
-            ui.label(RichText::new(format!("Reading {name}")).font(theme::strong(20.0)));
+            keys::announce(&ui.label(RichText::new(format!("Reading {name}")).font(theme::strong(20.0))));
             ui.add_space(12.0);
             // Without a way to tell how much is left, the numbers have to do.
             if let Some(fraction) = status.fraction {
@@ -396,7 +407,8 @@ pub fn failed(ui: &mut Ui, target: &Target, why: &str) -> Option<After> {
     let palette = theme::palette(ui.visuals().dark_mode);
     let mut after = None;
     page(ui, |ui| {
-        ui.label(RichText::new(format!("{} could not be read", target.name())).font(theme::strong(20.0)));
+        let title = format!("{} could not be read", target.name());
+        keys::announce(&ui.label(RichText::new(title).font(theme::strong(20.0))));
         ui.add_space(8.0);
         ui.label(RichText::new(why).font(theme::regular(14.0)).color(palette.quiet));
         ui.add_space(12.0);

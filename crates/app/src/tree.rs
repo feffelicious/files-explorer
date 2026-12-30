@@ -1,12 +1,12 @@
 //! The folder tree: only the rows on screen are laid out.
 
 use crate::disk::{Disk, News, count_text, date_text, fate_in_full, fate_in_short, size_text};
+use crate::keys::{self, List, Part};
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, clipped_as, text_at};
-use crate::window::{has_keys, presses};
 use crate::{Action, View};
-use eframe::egui::{self, Align2, Key, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align2, Key, Role, Sense, Stroke, Ui, WidgetInfo, accesskit, pos2, vec2};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,8 @@ pub struct Tree {
     order: (Column, bool),
     expanded: HashSet<u32>,
     rows: Vec<Row>,
-    selected: Option<u32>,
+    /// Where the keyboard was in the last frame.
+    at: Option<u32>,
     scroll_to: Option<usize>,
     offset: f32,
     /// Scroll to `offset` once.
@@ -51,7 +52,7 @@ impl Tree {
             order: (Column::Bytes, true),
             expanded,
             rows: Vec::new(),
-            selected: None,
+            at: None,
             scroll_to: None,
             offset: 0.0,
             deepest: 0,
@@ -169,10 +170,10 @@ impl Tree {
         old: &Self,
         disk: &Disk,
         open: impl Iterator<Item = u32>,
-        selected: Option<u32>,
+        at: Option<u32>,
     ) {
         self.expanded.extend(open);
-        self.selected = selected;
+        self.at = at;
         self.order = old.order;
         self.offset = old.offset;
         self.restore = true;
@@ -198,43 +199,42 @@ impl Tree {
         self.scroll_to = self.rows.iter().position(|r| r.node == node);
     }
 
-    fn keys(&mut self, ui: &Ui, disk: &Disk, view: &View) -> Option<Action> {
-        let mut at = view.selected();
+    fn keys(&mut self, ui: &Ui, list: &List, disk: &Disk, view: &View) -> Option<Action> {
+        const OTHERS: [Key; 3] = [Key::ArrowLeft, Key::ArrowRight, Key::Space];
+        let page = keys::page(ui, ROW);
+        let mut at = view.at();
         let mut action = None;
-        for (key, held) in presses(ui, &[Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight]) {
+        for (key, held) in list.presses(ui, &[&keys::STEPS[..], &OTHERS].concat()) {
             let row = at.and_then(|s| self.rows.iter().position(|r| r.node == s));
-            let to = match (key, row) {
-                (Key::ArrowDown, Some(i)) => (i + 1).min(self.rows.len() - 1),
-                (Key::ArrowUp, Some(i)) => i.saturating_sub(1),
-                (Key::ArrowDown | Key::ArrowUp, None) => 0,
-                (_, None) => continue,
-                (_, Some(i)) => {
-                    let node = self.rows[i].node;
-                    let is_open = self.expanded.contains(&node);
-                    if is_open == (key == Key::ArrowLeft) && disk.is_folder(node) {
-                        self.toggle(disk, node);
-                    } else if key == Key::ArrowLeft && node != disk.tree.root {
-                        at = Some(disk.tree.parent[node as usize]);
-                        action = at.map(Action::Select);
-                    }
-                    continue;
-                }
-            };
-            let Some(node) = self.rows.get(to).map(|r| r.node) else { continue };
-            at = Some(node);
-            action = Some(view.step(self.rows.iter().map(|r| r.node), node, held, action.as_ref()));
+            let to = keys::step(key, row, self.rows.len(), page);
+            if let Some(node) = to.map(|i| self.rows[i].node) {
+                at = Some(node);
+                action = Some(view.step(self.rows.iter().map(|r| r.node), node, held, action.as_ref()));
+                continue;
+            }
+            let Some(node) = row.map(|i| self.rows[i].node) else { continue };
+            let is_open = self.expanded.contains(&node);
+            if key == Key::Space {
+                action = Some(view.press(node, held));
+            } else if is_open == (key == Key::ArrowLeft) && disk.is_folder(node) {
+                self.toggle(disk, node);
+            } else if key == Key::ArrowLeft && node != disk.tree.root {
+                let up = disk.tree.parent[node as usize];
+                at = Some(up);
+                action = Some(view.step(std::iter::empty(), up, held, None));
+            }
         }
         action
     }
 
-    /// `keys`: whether the arrow keys are for the tree.
+    /// `usual`: whether the keys are for the tree if nothing has the focus.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         disk: &Disk,
         view: &View,
         scroll: Option<f32>,
-        keys: bool,
+        usual: bool,
     ) -> Option<Action> {
         let palette = theme::palette(ui.visuals().dark_mode);
         if self.disk != disk.id {
@@ -242,46 +242,53 @@ impl Tree {
         } else if self.outdated && self.pace.is_due(ui.ctx()) {
             self.list_in_place(disk);
         }
-        let keys = keys && has_keys(ui.ctx());
-        let mut action = if keys { self.keys(ui, disk, view) } else { None };
-        if self.selected != view.selected() {
-            self.selected = view.selected();
-            if let Some(node) = self.selected {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let width = ui.available_width();
+        self.header(ui, &Columns::new(width - 12.0, self.deepest), disk, palette);
+        let area = ui.available_rect_before_wrap();
+        let list = Part::Tree.begin(ui, area, usual);
+        let mut action = self.keys(ui, &list, disk, view);
+        let columns = Columns::new(width - 12.0, self.deepest);
+        if self.at != view.at() || list.arrived {
+            self.at = view.at();
+            if let Some(node) = self.at {
                 self.reveal(disk, node);
             }
         }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let width = ui.available_width();
-        let columns = Columns::new(width - 12.0, self.deepest);
-        self.header(ui, &columns, disk, palette);
-        let mut list = egui::ScrollArea::vertical().auto_shrink(false);
+        let mut scrolled = egui::ScrollArea::vertical().auto_shrink(false);
         if std::mem::take(&mut self.restore) {
-            list = list.vertical_scroll_offset(self.offset);
+            scrolled = scrolled.vertical_scroll_offset(self.offset);
         } else if let Some(offset) = scroll {
-            list = list.vertical_scroll_offset(offset);
+            scrolled = scrolled.vertical_scroll_offset(offset);
         } else if let Some(row) = self.scroll_to.take()
             && let Some(offset) = offset_for(row, ROW, self.offset, ui.available_height())
         {
-            list = list.vertical_scroll_offset(offset);
+            scrolled = scrolled.vertical_scroll_offset(offset);
         }
         let (mut toggle, mut clicked) = (None, None);
         self.hovered = None;
         let hovered = &mut self.hovered;
-        let out = list.show_rows(ui, ROW, self.rows.len(), |ui, range| {
-            for row in &self.rows[range] {
-                let open = self.expanded.contains(&row.node);
-                if ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(width, ROW))) {
-                    *hovered = Some(row.node);
+        let rows = |ui: &mut Ui, list: &mut List| {
+            scrolled.show_rows(ui, ROW, self.rows.len(), |ui, range| {
+                for row in &self.rows[range] {
+                    let open = self.expanded.contains(&row.node);
+                    if ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, vec2(width, ROW)))
+                    {
+                        *hovered = Some(row.node);
+                    }
+                    let place = list.row(ui, row.node, ROW, view.at() == Some(row.node));
+                    match draw_row(ui, place, disk, view, row, open, &columns, palette) {
+                        Some(Hit::Chevron) => toggle = Some(row.node),
+                        Some(Hit::Menu) => action = Some(Action::Menu(row.node)),
+                        Some(Hit::Open) => action = Some(Action::Go(row.node)),
+                        Some(Hit::Row) => clicked = Some(row.node),
+                        None => {}
+                    }
                 }
-                match draw_row(ui, disk, view, row, open, &columns, palette) {
-                    Some(Hit::Chevron) => toggle = Some(row.node),
-                    Some(Hit::Menu) => action = Some(Action::Menu(row.node)),
-                    Some(Hit::Open) => action = Some(Action::Go(row.node)),
-                    Some(Hit::Row) => clicked = Some(row.node),
-                    None => {}
-                }
-            }
-        });
+            })
+        };
+        // Which one of how many says little, as they are on different levels.
+        let out = list.show(ui, area, None, rows);
         self.offset = out.state.clamped_offset().y;
         if let Some(node) = clicked {
             let held = ui.input(|i| i.modifiers);
@@ -307,6 +314,12 @@ impl Tree {
             let label = column.label();
             let response = ui.interact(part, ui.scope_id().with(label), Sense::click());
             response.widget_info(|| WidgetInfo::labeled(Role::ColumnHeader, true, label));
+            keys::describe(&response, |n| {
+                use accesskit::SortDirection::{Ascending, Descending};
+                if self.order.0 == column {
+                    n.set_sort_direction(if self.order.1 { Descending } else { Ascending });
+                }
+            });
             if response.clicked() {
                 let downwards = if self.order.0 == column { !self.order.1 } else { column != Column::Name };
                 self.order = (column, downwards);
@@ -432,8 +445,10 @@ enum Hit {
     Menu,
 }
 
+#[expect(clippy::too_many_arguments)]
 fn draw_row(
-    ui: &mut Ui,
+    ui: &Ui,
+    (rect, response): (egui::Rect, egui::Response),
     disk: &Disk,
     view: &View,
     row: &Row,
@@ -442,7 +457,6 @@ fn draw_row(
     palette: &Palette,
 ) -> Option<Hit> {
     let node = row.node;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let selected = view.is_selected(node);
     let folder = disk.is_folder(node);
     let was = disk.was(node);
@@ -453,15 +467,23 @@ fn draw_row(
         Some(was) => format!("{name}, {}", fate_in_full(was)),
         None => format!("{name}, {bytes}"),
     };
-    response.widget_info(|| WidgetInfo::selected(Role::TreeItem, true, selected, label()));
+    response.widget_info(|| WidgetInfo::labeled(Role::TreeItem, true, label()));
+    keys::describe(&response, |n| {
+        n.set_selected(selected);
+        n.set_level(row.depth.into());
+        if folder {
+            n.set_expanded(open);
+            n.add_action(if open { accesskit::Action::Collapse } else { accesskit::Action::Expand });
+        }
+    });
     let painter = ui.painter_at(rect);
-    let plate = rect.shrink2(vec2(4.0, 1.0));
+    let plate = Part::Tree.plate(rect);
     if selected {
         painter.rect_filled(plate, 4.0, palette.selected);
         // The mark Windows 11 puts beside a selected list item.
         let mark = egui::Rect::from_center_size(pos2(plate.left() + 1.5, rect.center().y), vec2(3.0, 14.0));
         painter.rect_filled(mark, 1.5, palette.accent);
-    } else if response.hovered() || response.has_focus() {
+    } else if response.hovered() {
         painter.rect_filled(plate, 4.0, palette.hover);
     }
     let y = rect.center().y;
@@ -524,7 +546,11 @@ fn draw_row(
     };
     let on_chevron = response.interact_pointer_pos().is_some_and(|p| p.x < text_x && p.x > x - 6.0);
     let on_chevron = folder && on_chevron;
-    if response.secondary_clicked() {
+    // What a screen reader asks for.
+    let other = if open { accesskit::Action::Collapse } else { accesskit::Action::Expand };
+    if folder && ui.input(|i| i.has_accesskit_action_request(response.id, other)) {
+        Some(Hit::Chevron)
+    } else if response.secondary_clicked() {
         Some(Hit::Menu)
     } else if response.double_clicked() && folder && !on_chevron {
         Some(Hit::Open)
@@ -586,7 +612,8 @@ mod tests {
             let input = egui::RawInput { events: keys.iter().map(event).collect(), ..Default::default() };
             let mut action = None;
             let mut out = egui::Context::default().run_ui(input, |ui| {
-                action = action.take().or(w.tree.keys(ui, &w.disk, &w.view));
+                let list = Part::Tree.begin(ui, ui.max_rect(), true);
+                action = action.take().or(w.tree.keys(ui, &list, &w.disk, &w.view));
             });
             out.textures_delta.clear();
             action.into_iter().for_each(|a| w.act(a));
