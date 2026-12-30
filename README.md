@@ -13,7 +13,7 @@ Choose a drive, choose a folder, or drop a folder on the window.
 - **For NTFS drives, Windows asks for administrator rights**, once each time you start the program. With them the whole drive is read in seconds. If you say no, it is read folder by folder: slower, and without protected folders.
 - Only a small helper gets those rights. It can do nothing but read which files there are and which of them change, and it ends with the program. It changes nothing on the drive.
 - **What changes on such a drive shows up by itself**, usually within a second. The status bar says "Live". Folders, network drives and other file systems need F5 for that.
-- **What is deleted meanwhile stays in its place, crossed out**, until the next scan. It no longer counts towards any total.
+- **What is deleted meanwhile stays in its place, crossed out**, until you scan again. It no longer counts towards any total.
 - **The next time, the drive opens as it was**, and catches up with what has changed. For that the program keeps a list of all files in `%LOCALAPPDATA%\Files Explorer`, about 20 bytes for each. **Remember drives** under **More** turns that off and deletes it.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.

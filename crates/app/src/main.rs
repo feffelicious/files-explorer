@@ -183,19 +183,22 @@ impl App {
         {
             let target = w.target.clone();
             self.scan(ctx, target, true);
+            if let Some(job) = &mut self.job {
+                job.by_itself = true;
+            }
         }
     }
 
     fn receive(&mut self) {
-        while let Some((event, target)) = self.job.as_ref().and_then(|j| Some((j.event()?, j.target.clone())))
-        {
+        while let Some((event, job)) = self.job.as_ref().and_then(|j| Some((j.event()?, j))) {
+            let (target, by_itself) = (job.target.clone(), job.by_itself);
             if !matches!(event, Event::SoFar(_)) {
                 self.job = None;
             }
             match event {
-                Event::SoFar(found) => self.place(target, *found),
+                Event::SoFar(found) => self.place(target, *found, by_itself),
                 Event::Done(found) => {
-                    self.place(target, *found);
+                    self.place(target, *found, by_itself);
                     if self.test {
                         self.start_test();
                     }
@@ -210,7 +213,9 @@ impl App {
         }
     }
 
-    fn place(&mut self, target: Target, found: Found) {
+    /// What is deleted stays visible until the user wants another scan, so it
+    /// has to outlast one that comes `by_itself`.
+    fn place(&mut self, target: Target, found: Found, by_itself: bool) {
         let old = self.windows.iter().position(|w| w.target == target);
         // Rather all of an earlier scan than a part of this one.
         if !found.complete && old.is_some_and(|i| self.windows[i].complete) {
@@ -218,6 +223,9 @@ impl App {
         }
         let mut new = Window::new(target, found);
         if let Some(i) = old {
+            if by_itself {
+                new.carry_over(&self.windows[i]);
+            }
             new.continue_from(&self.windows[i]);
             self.windows[i] = new;
             return;

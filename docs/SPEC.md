@@ -134,7 +134,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U12** Items too small to draw are merged into one marked "smaller items" block with its total. Nothing disappears silently.
 - **U13** Colour by file type (default), age or folder. The palette must work with common colour vision deficiencies, in light and dark themes. Any two colours can touch, which limits it to six types plus grey for the rest. On the first real drive, half the space ended up grey, because games use their own file extensions, so for file types that are not known, the folder decides: `steamapps` and other game libraries, `Program Files` and `Windows`, and folders such as `node_modules`. Clicking a type or age in the summary fades everything else.
 - **U14** Live updates change sizes in place but keep the arrangement. Every folder is judged by itself: its contents are arranged anew only when blocks worth more than a quarter of its area have changed places in size, or when it has grown or shrunk by half. What is new joins the last row. The picture then fades over instead of jumping. Blocks follow about twice a second, the folder tree and the summary once, the lists every two seconds, and each of them at once if something it shows is gone, so that nobody clicks on it. The row under the pointer stays under the pointer. With colours by folder, each folder keeps its colour for as long as it is there.
-- **U27** What is deleted while it is on the screen stays in its place in every pane, crossed out and without colour, and says whether it was deleted or is in the Recycle Bin. It counts for nothing. A folder takes its contents along and leaves one block. A new scan and a reopened drive start without them. Programs create and delete small files all the time, so files below 10 MB that came after the scan leave nothing behind, and of the rest the 5,000 largest are kept.
+- **U27** What is deleted while it is on the screen stays in its place in every pane, crossed out and without colour, and says whether it was deleted or is in the Recycle Bin. It counts for nothing. A folder takes its contents along and leaves one block. A scan that the user asks for and a reopened drive start without them. When a drive has to be read again by itself (6.4), they stay, and what has gone in the meantime is marked as well. Programs create and delete small files all the time, so files below 10 MB that came after the scan leave nothing behind, and of the rest the 20,000 largest are kept. The others still count in the block that their folder leaves behind when it is deleted as well.
 
 ### 5.4 Search and filters
 
@@ -229,8 +229,8 @@ The journal also says nothing when Windows writes a compressed or sparse file fr
 A full rescan happens automatically, with a stated reason, while the stored index is on the screen, when:
 
 - the journal has been recreated (different ID), or has already discarded the needed position. Windows usually keeps 32 MB of it, which was enough for several times the 50,000 files of P5,
-- the space in use has drifted away from what the files add up to, by more than 1% of the drive. That happens when another operating system has written to it, which leaves nothing in the journal,
-- the last full scan was over a week ago, to be safe.
+- the space in use has drifted away from what the files add up to since the drive was kept, by more than 1% of it and for over 10 seconds. That happens when another operating system has written to it, which leaves nothing in the journal. It is only checked when a drive is reopened, until it fits once. Afterwards nothing can be missed, and while a large game is being deleted the two numbers are never from the same moment,
+- the last full scan was over a week ago, to be safe. This too is only checked when a drive is reopened.
 
 If the volume's serial number or size is another one, or the stored index is damaged or from an incompatible version, it is not used at all.
 

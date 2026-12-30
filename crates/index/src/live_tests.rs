@@ -4,7 +4,7 @@
 use super::*;
 use crate::model::Model;
 use crate::{Gone, Totals};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type Facts = (u32, u16, u32, u64, u64, u64, u32);
 
@@ -116,6 +116,20 @@ fn check_report(before: &[(Facts, u32, Vec<u8>)], t: &Tree, a: &Applied) {
     }
 }
 
+fn path(t: &Tree, node: u32) -> String {
+    let mut names: Vec<_> = above(t, node).map(|n| String::from_utf8_lossy(t.name(n))).collect();
+    names.reverse();
+    names.join("/")
+}
+
+fn all_gone(t: &Tree) -> BTreeMap<String, Gone> {
+    t.gone.iter().map(|(&n, was)| (path(t, n), *was)).collect()
+}
+
+fn paths(t: &Tree, nodes: &HashSet<u32>) -> BTreeSet<String> {
+    nodes.iter().filter(|&&n| t.record[n as usize] < GONE).map(|&n| path(t, n)).collect()
+}
+
 fn run(seed: u64, steps: usize, keep: bool) {
     let mut model = Model::new(seed);
     if keep {
@@ -155,6 +169,22 @@ fn run(seed: u64, steps: usize, keep: bool) {
         check_gone(&tree, &live);
         if position < model.end() {
             continue;
+        }
+        if keep {
+            // Nothing is lost if another scan takes over.
+            let mut fresh = model.tree();
+            let mut other = Live::new(&fresh);
+            other.carry_over(&mut fresh, &tree, &live);
+            check(&fresh);
+            check_gone(&fresh, &other);
+            assert_eq!(all_gone(&fresh), all_gone(&tree), "seed {seed}, step {step}");
+            let (kept, before) = (other.kept.as_ref().unwrap(), live.kept.as_ref().unwrap());
+            assert_eq!(paths(&fresh, &kept.new), paths(&tree, &before.new));
+            let used = |k: &gone::Kept| k.rest.values().filter(|r| **r != (0, 0, 0)).count();
+            assert_eq!(used(kept), used(before));
+            if step % 3 == 0 {
+                (tree, live) = (fresh, other);
+            }
         }
         let gone: usize = tree.gone.keys().map(|&n| tree.name(n).len()).sum();
         let count = tree.gone.len();
@@ -243,6 +273,16 @@ impl Drive {
             check_gone(&self.tree, &self.live);
         }
         last
+    }
+
+    /// Has another scan take over, without the news of what has happened.
+    fn read_again(&mut self) {
+        let mut tree = self.model.tree();
+        let mut live = Live::new(&tree);
+        live.carry_over(&mut tree, &self.tree, &self.live);
+        check(&tree);
+        check_gone(&tree, &live);
+        (self.tree, self.live, self.position) = (tree, live, self.model.end());
     }
 
     fn at(&self, path: &str) -> Option<u32> {
@@ -371,6 +411,70 @@ fn small_files_that_come_and_go_leave_nothing() {
     d.model.rename(d.find(d.folder, "film.mp4"), ROOT_RECORD, "film.mp4");
     d.follow(1000);
     assert_eq!(d.tree.gone.len(), 1);
+}
+
+#[test]
+fn another_scan_knows_what_is_gone() {
+    let mut d = Drive::new();
+    let trip = d.find(d.folder, "trip");
+    d.model.create(trip, "new.tmp", false, 5000);
+    d.model.delete(d.find(trip, "0.jpg"));
+    d.follow(1000);
+    // Of this only the other scan knows.
+    let kept = d.model.create(ROOT_RECORD, "kept", true, 0);
+    d.model.rename(d.find(trip, "1.jpg"), kept, "1.jpg");
+    d.model.rename(d.find(trip, "2.jpg"), d.bin, "$R222222.jpg");
+    d.model.delete(d.find(trip, "3.jpg"));
+    d.model.delete(d.find(trip, "new.tmp"));
+    d.model.delete(d.find(d.folder, "film.mp4"));
+    d.model.create(d.folder, "film.mp4", false, 7);
+    d.read_again();
+    let gone: Vec<_> = all_gone(&d.tree).into_iter().map(|(p, was)| (p, was.recycled)).collect();
+    let at = |name: &str| path(&d.tree, d.at("Anna/trip").unwrap()) + "/" + name;
+    assert_eq!(gone, [(at("0.jpg"), false), (at("2.jpg"), true), (at("3.jpg"), false)]);
+    // It goes on like the first one.
+    d.model.delete(d.find(trip, "4.jpg"));
+    d.follow(1000);
+    assert_eq!(d.tree.gone.len(), 4);
+    d.model.rename(d.find(d.bin, "$R222222.jpg"), trip, "2.jpg");
+    d.follow(1000);
+    assert!(d.gone("Anna/trip/2.jpg").is_none() && d.at("Anna/trip/2.jpg").is_some());
+    // The folder goes with all that was in it, apart from what is somewhere else.
+    for i in [2, 5, 6, 7, 8, 9] {
+        d.model.delete(d.find(trip, &format!("{i}.jpg")));
+    }
+    d.model.delete(trip);
+    d.read_again();
+    let was = d.gone("Anna/trip").unwrap();
+    assert_eq!((was.files, was.size, was.folder, d.tree.gone.len()), (9, 9 * BIG, true, 1));
+}
+
+#[test]
+fn what_was_forgotten_still_counts_for_the_folder() {
+    for again in [false, true] {
+        let mut d = Drive::new();
+        let game = d.model.create(d.folder, "game", true, 0);
+        for i in 0..200 {
+            d.model.create(game, &format!("{i}.pak"), false, BIG + i);
+        }
+        d.follow(1000);
+        for i in 0..200 {
+            d.model.delete(d.find(game, &format!("{i}.pak")));
+            if i % 10 == 0 {
+                d.follow(3);
+            }
+        }
+        d.follow(1000);
+        assert!((gone::MOST / 2..=gone::MOST).contains(&d.tree.gone.len()));
+        d.model.delete(game);
+        if again {
+            d.read_again()
+        } else {
+            drop(d.follow(1000))
+        }
+        let was = d.gone("Anna/game").unwrap();
+        assert_eq!((was.files, was.size, d.tree.gone.len()), (200, (0..200).map(|i| BIG + i).sum(), 1));
+    }
 }
 
 #[test]

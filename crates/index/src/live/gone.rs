@@ -11,15 +11,15 @@ use std::collections::{HashMap, HashSet};
 
 /// Files smaller than this leave nothing behind if they have come only since.
 /// Programs make small files and delete them again all the time.
-const LARGE: u64 = if cfg!(test) { 50_000 } else { 10_000_000 };
+pub(super) const LARGE: u64 = if cfg!(test) { 50_000 } else { 10_000_000 };
 /// If there are more than this, the smallest are forgotten.
-const MOST: usize = if cfg!(test) { 60 } else { 5000 };
+pub(super) const MOST: usize = if cfg!(test) { 60 } else { 20_000 };
 
 /// What has to be known besides [`Tree::gone`].
 #[derive(Default)]
 pub struct Kept {
     /// Nodes for what has come since the beginning.
-    new: HashSet<u32>,
+    pub(super) new: HashSet<u32>,
     /// For each folder, what is gone from it, by name in lower case.
     pub(super) places: HashMap<u32, HashMap<Vec<u8>, u32>>,
     /// For files and folders in the Recycle Bin, by record, the node in their old place.
@@ -27,6 +27,16 @@ pub struct Kept {
     /// What was left in a folder that is gone, as the news of it is still to
     /// come, and the node in the place of the folder.
     pub(super) left: HashMap<u32, u32>,
+    /// What was forgotten of each folder, as there was too much. It counts
+    /// again when the folder itself is gone.
+    pub(super) rest: HashMap<u32, Numbers>,
+}
+
+impl Kept {
+    /// Forgets something that is gone from a folder.
+    pub(super) fn leave_out(&mut self, folder: u32, was: &Gone) {
+        plus(self.rest.entry(folder).or_default(), (was.size, was.allocated, was.files));
+    }
 }
 
 /// Something that is gone, or has gone to another folder.
@@ -58,7 +68,7 @@ impl Leaving {
     }
 }
 
-fn plus(a: &mut Numbers, b: Numbers) {
+pub(super) fn plus(a: &mut Numbers, b: Numbers) {
     *a = (a.0.wrapping_add(b.0), a.1.wrapping_add(b.1), a.2.wrapping_add(b.2));
 }
 
@@ -121,9 +131,12 @@ impl Live {
         let mut drop = Vec::new();
 
         let mut top: HashMap<u32, usize> = HashMap::new();
-        for (i, l) in leaving.iter().enumerate() {
+        for (i, l) in leaving.iter_mut().enumerate() {
             if !l.moved {
                 top.insert(l.node, i);
+                if let Some(rest) = kept.rest.remove(&l.node) {
+                    plus(&mut l.numbers, rest);
+                }
             }
             let Some(&place) = kept.recycled.get(&l.record) else { continue };
             if !l.moved {
@@ -210,27 +223,13 @@ impl Live {
         for (folder, i) in places.into_iter().flat_map(|(f, names)| names.into_values().map(move |i| (f, i)))
         {
             let l = &leaving[i];
-            let node = self.create(tree, GONE, &l.name);
-            let n = node as usize;
-            tree.parent[n] = folder;
-            tree.next_sibling[n] = std::mem::replace(&mut tree.first_child[folder as usize], node);
-            tree.attributes[n] = l.attributes & !FILE_ATTRIBUTE_DIRECTORY;
-            tree.modified[n] = l.modified;
             let (size, allocated, files) = l.numbers;
             let folder_itself = l.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-            tree.gone.insert(
-                node,
-                Gone { record: l.record, size, allocated, files, folder: folder_itself, recycled: l.moved },
-            );
-            let kept = self.kept.get_or_insert_default();
-            kept.places.entry(folder).or_default().insert(lower(&l.name), node);
-            if l.moved {
-                kept.recycled.insert(l.record, node);
-            }
+            let was =
+                Gone { record: l.record, size, allocated, files, folder: folder_itself, recycled: l.moved };
+            let node = self.leave(tree, folder, &l.name, (l.attributes, l.modified), was, &mut round.applied);
             behind.insert(i, node);
-            round.applied.added.push(node);
             round.applied.replaced.push((l.node, node));
-            round.applied.folders.push(folder);
         }
         for (node, folder) in std::mem::take(&mut round.left) {
             let place = top.get(&folder).and_then(|&i| behind.get(&with[i]));
@@ -242,7 +241,11 @@ impl Live {
             let mut all: Vec<(u64, u32)> = tree.gone.iter().map(|(&n, g)| (g.allocated, n)).collect();
             all.sort_unstable();
             for &(_, place) in &all[..MOST / 2] {
-                relink.push(tree.parent[place as usize]);
+                let folder = tree.parent[place as usize];
+                relink.push(folder);
+                if let (Some(was), Some(kept)) = (tree.gone.get(&place), &mut self.kept) {
+                    kept.leave_out(folder, was);
+                }
                 self.forget(tree, place, &mut round.applied);
             }
             // Those that were there for only a moment.
@@ -260,6 +263,33 @@ impl Live {
                 round.applied.folders.push(folder);
             }
         }
+    }
+
+    /// Leaves something in a folder in place of what is gone. `about` are its attributes and date.
+    pub(super) fn leave(
+        &mut self,
+        tree: &mut Tree,
+        folder: u32,
+        name: &[u8],
+        about: (u32, u64),
+        was: Gone,
+        applied: &mut Applied,
+    ) -> u32 {
+        let node = self.create(tree, GONE, name);
+        let n = node as usize;
+        tree.parent[n] = folder;
+        tree.next_sibling[n] = std::mem::replace(&mut tree.first_child[folder as usize], node);
+        tree.attributes[n] = about.0 & !FILE_ATTRIBUTE_DIRECTORY;
+        tree.modified[n] = about.1;
+        let kept = self.kept.get_or_insert_default();
+        kept.places.entry(folder).or_default().insert(lower(name), node);
+        if was.recycled {
+            kept.recycled.insert(was.record, node);
+        }
+        tree.gone.insert(node, was);
+        applied.added.push(node);
+        applied.folders.push(folder);
+        node
     }
 
     /// What there would be to say if these had gone to the Recycle Bin, for

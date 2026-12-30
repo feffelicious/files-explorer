@@ -17,9 +17,9 @@ const CAPACITY: Duration = Duration::from_secs(1);
 /// Capacity and bytes in use.
 pub type Capacity = (u64, u64);
 
-pub struct Fresh {
-    pub changes: Changes,
-    pub capacity: Option<Capacity>,
+pub enum Fresh {
+    Changes(Box<Changes>),
+    Capacity(Capacity),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,21 +60,35 @@ impl Follow {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         // As long as the window does not take them, the changes are better off in the journal.
-        let (send, news) = sync_channel(0);
+        let (send, news) = sync_channel(1);
+        // Tells that something has changed since it was last asked how full the drive is.
+        let (changed, ask) = sync_channel(1);
+        let (send_capacity, wake_too) = (send.clone(), wake.clone());
         std::thread::spawn(move || {
-            let mut asked = None::<Instant>;
             loop {
                 let changes = next();
                 let last = changes.is_err();
-                let capacity = asked.is_none_or(|t| t.elapsed() > CAPACITY).then(|| {
-                    asked = Some(Instant::now());
-                    capacity()
-                });
-                let fresh = changes.map(|changes| Fresh { changes, capacity: capacity.flatten() });
+                if send.send(changes.map(|c| Fresh::Changes(Box::new(c)))).is_err() || last {
+                    return wake();
+                }
                 wake();
-                if send.send(fresh).is_err() || last {
+                let _ = changed.try_send(());
+            }
+        });
+        std::thread::spawn(move || {
+            let mut asked = None::<Instant>;
+            // The answer always comes after the last change, so that both fit together in the end.
+            while ask.recv().is_ok() {
+                if let Some(rest) = asked.and_then(|t| CAPACITY.checked_sub(t.elapsed())) {
+                    std::thread::sleep(rest);
+                    let _ = ask.try_recv();
+                }
+                asked = Some(Instant::now());
+                let Some(capacity) = capacity() else { continue };
+                if send_capacity.send(Ok(Fresh::Capacity(capacity))).is_err() {
                     return;
                 }
+                wake_too();
             }
         });
         Self {
@@ -165,7 +179,7 @@ mod tests {
         follow.from_store = from_store;
         let mut all = vec![follow.state.clone()];
         while matches!(follow.state, State::CatchingUp | State::Live) {
-            if follow.next().is_some_and(|fresh| fresh.changes.up_to_date) {
+            if matches!(follow.next(), Some(Fresh::Changes(c)) if c.up_to_date) {
                 follow.state = State::Live;
             }
             if all.last() != Some(&follow.state) {
@@ -175,6 +189,35 @@ mod tests {
         }
         assert!(follow.next().is_none());
         all
+    }
+
+    #[test]
+    fn the_last_change_is_followed_by_how_full_it_is() {
+        let disk = crate::synthetic::disk(1_000);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let next = move || match wait.recv() {
+            Ok(()) => Ok(Changes::default()),
+            Err(_) => Err(io::ErrorKind::Interrupted.into()),
+        };
+        let clock = Instant::now();
+        let capacity = move || Some((1, clock.elapsed().as_micros() as u64));
+        let mut follow = Follow::start(&disk, next, || {}, capacity, Arc::new(|| {}));
+        let mut last = 0;
+        for _ in 0..5 {
+            last = clock.elapsed().as_micros() as u64;
+            go.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (mut changes, mut asked) = (0, Vec::new());
+        while changes < 5 || asked.last().is_none_or(|&t| t < last) {
+            assert!(clock.elapsed() < 20 * CAPACITY);
+            match follow.next() {
+                Some(Fresh::Changes(_)) => changes += 1,
+                Some(Fresh::Capacity((_, t))) => asked.push(t),
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        assert!(asked.len() < 5, "not after every change");
     }
 
     #[test]

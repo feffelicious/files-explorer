@@ -10,6 +10,7 @@ use crate::{GONE, Lost, NONE, Tree};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FileEntry, ROOT_RECORD};
 use std::collections::HashMap;
 
+mod carry;
 mod gone;
 
 /// Record number of nodes that stand for nothing. They are used again later.

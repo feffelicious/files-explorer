@@ -550,7 +550,7 @@ mod tests {
         let (mut moved, mut arranged, mut appeared) = (0, 0, false);
         for _ in 0..150 {
             let changes = busy.next();
-            let news = crate::disk::apply(&mut disk, &mut shown, &mut live, &changes, None).unwrap();
+            let news = crate::disk::apply(&mut disk, &mut shown, &mut live, &changes).unwrap();
             contents.forget(&news);
             let next = layout.again(&disk, &mut contents, &m);
             check(&next);

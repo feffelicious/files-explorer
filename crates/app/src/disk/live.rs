@@ -43,9 +43,24 @@ pub fn apply(
     shown: &mut Arc<Disk>,
     live: &mut Live,
     changes: &Changes,
-    capacity: Option<(u64, u64)>,
 ) -> Option<News> {
-    change(whole, shown, capacity, |tree| live.apply(tree, &changes.records, &changes.now))
+    change(whole, shown, None, |tree| live.apply(tree, &changes.records, &changes.now))
+}
+
+/// The same for the drive's capacity and the bytes in use.
+pub fn fill(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, capacity: (u64, u64)) -> Option<News> {
+    change(whole, shown, Some(capacity), |_| Applied::default())
+}
+
+/// The same for what is gone, according to an earlier look at the same drive.
+pub fn carry_over(
+    whole: &mut Arc<Disk>,
+    shown: &mut Arc<Disk>,
+    live: &mut Live,
+    before: &Disk,
+    then: &Live,
+) -> Option<News> {
+    change(whole, shown, None, |tree| live.carry_over(tree, &before.tree, then))
 }
 
 /// The same for what the user has moved to the Recycle Bin, on a drive that nobody follows.
@@ -389,14 +404,11 @@ mod tests {
             let end =
                 if step % 3 == 0 { model.end() } else { position + model.below(model.end() - position + 1) };
             let someone = whole.clone();
-            assert!(
-                apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end), None).is_none()
-            );
+            assert!(apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end)).is_none());
             assert_eq!((shown.is_filtered(), shown.tree.len()), (search.is_some(), whole.tree.len()));
             drop(someone);
             let version = whole.version;
-            let news =
-                apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end), None).unwrap();
+            let news = apply(&mut whole, &mut shown, &mut live, &changes(&model, position..end)).unwrap();
             assert_eq!((whole.version, shown.version), (version + 1, version + 1));
             assert!(news.folders.iter().all(|&f| f == whole.tree.root
                 || news.folders.contains(&whole.tree.parent[f as usize])
@@ -419,6 +431,25 @@ mod tests {
                     let version = shown.version;
                     shown = Arc::new(Disk { version, ..part });
                 }
+                if step % 4 == 0 {
+                    // The drive is read again while someone looks at it.
+                    let mut again = Arc::new(new);
+                    let mut other = Live::new(&again.tree);
+                    let mut all = again.clone();
+                    carry_over(&mut again, &mut all, &mut other, &whole, &live).unwrap();
+                    check_order(&again);
+                    check_sums(&again);
+                    check_gone(&again);
+                    let gone = |disk: &Disk| -> BTreeMap<String, u64> {
+                        disk.tree.gone.iter().map(|(&n, was)| (disk.path(n), was.allocated)).collect()
+                    };
+                    assert_eq!(gone(&again), gone(&whole));
+                    drop(all);
+                    (whole, live) = (again, other);
+                    let version = whole.version;
+                    let part = filter(&whole).map(|part| Arc::new(Disk { version, ..part }));
+                    shown = part.unwrap_or_else(|| whole.clone());
+                }
             }
         }
         assert!(whole.fixed.free.len() < 2000);
@@ -437,7 +468,7 @@ mod tests {
         for _ in 0..200 {
             let changes = busy.next();
             let start = std::time::Instant::now();
-            let news = apply(&mut whole, &mut shown, &mut live, &changes, None).unwrap();
+            let news = apply(&mut whole, &mut shown, &mut live, &changes).unwrap();
             let time = start.elapsed().as_secs_f64() * 1e3;
             let inside: usize = news.folders.iter().map(|&f| whole.children(f).count()).sum();
             times.push((time, changes.records.len(), news.folders.len(), inside));
@@ -506,7 +537,7 @@ mod tests {
                 now.links.retain(|l| all.contains(&l.record));
                 let part = Changes { records: records.to_vec(), now, ..changes };
                 let start = std::time::Instant::now();
-                apply(&mut whole, &mut shown, &mut live, &part, None).unwrap();
+                apply(&mut whole, &mut shown, &mut live, &part).unwrap();
                 times.push(start.elapsed().as_secs_f64() * 1e3);
             }
             let most = times.iter().copied().fold(0.0, f64::max);
@@ -530,5 +561,17 @@ mod tests {
         time(&model, "50,000 new files all over the place");
         model.rename(many, folders[100], "moved");
         time(&model, "the folder with half a million moves");
+        let mut again = Arc::new(Disk::new("C:".into(), model.tree(), synthetic::NOW));
+        let mut all = again.clone();
+        let mut other = Live::new(&again.tree);
+        live.keep_gone();
+        for i in 0..100_000 {
+            model.delete(many + 1 + i);
+        }
+        let late = changes(&model, position..model.end());
+        apply(&mut whole, &mut shown, &mut live, &late).unwrap();
+        let start = std::time::Instant::now();
+        carry_over(&mut again, &mut all, &mut other, &whole, &live).unwrap();
+        println!("another scan takes over: {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
     }
 }

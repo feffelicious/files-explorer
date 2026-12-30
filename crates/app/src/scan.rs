@@ -257,6 +257,8 @@ pub struct Status {
 /// A scan. Dropping it stops the scan.
 pub struct Job {
     pub target: Target,
+    /// Not because the user wants to begin anew.
+    pub by_itself: bool,
     pub started: Instant,
     progress: Arc<Progress>,
     events: Receiver<Event>,
@@ -287,7 +289,7 @@ impl Job {
                 Err(_) => Event::Failed("This is a mistake in Files Explorer.".to_owned()),
             });
         });
-        Self { target, started: Instant::now(), progress, events }
+        Self { target, by_itself: false, started: Instant::now(), progress, events }
     }
 
     pub fn status(&self) -> Status {

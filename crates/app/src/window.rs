@@ -1,7 +1,7 @@
 //! The result of one scan and how the user looks at it.
 
 use crate::disk::{self, Disk, News};
-use crate::follow::{Follow, State};
+use crate::follow::{Follow, Fresh, State};
 use crate::pace::Pace;
 use crate::scan::{Found, How, Target};
 use crate::search::Search;
@@ -27,6 +27,8 @@ const TRUSTED: Duration = Duration::from_secs(7 * 24 * 3600);
 /// What is in use and what the files add up to may drift apart by one part in
 /// so many of the drive. If it is more, something else has written to it.
 const APART: u64 = 100;
+/// And only if it stays that way for so long.
+const SURE: Duration = Duration::from_secs(10);
 /// How often to search again while the drive is in use.
 const SEARCH_EVERY: Duration = Duration::from_secs(1);
 
@@ -223,6 +225,10 @@ pub struct Window {
     serial: Option<u32>,
     /// Up to where it was kept for the next time.
     pub kept: Option<Position>,
+    /// Whether what was kept from an earlier time still has to prove right.
+    unsure: bool,
+    /// Since when it does not seem to be.
+    apart: Option<Instant>,
     /// The longest time that a frame has spent on changes.
     pub slowest: Duration,
     pub how: How,
@@ -257,6 +263,8 @@ impl Window {
             as_of: stored.as_ref().map_or_else(SystemTime::now, |s| s.as_of),
             scanned: stored.as_ref().map_or_else(SystemTime::now, |s| s.scanned),
             kept: stored.as_ref().map(|s| s.position),
+            unsure: stored.is_some(),
+            apart: None,
             stored,
             serial,
             slowest: Duration::ZERO,
@@ -293,6 +301,20 @@ impl Window {
         self.view.highlight = old.view.highlight;
         let open = old.tree.expanded().filter_map(|n| same.get(&n).copied());
         self.tree.continue_from(&old.tree, &self.disk, open, self.view.selected);
+    }
+
+    /// Marks what is gone according to `old`, an earlier look at the same
+    /// drive, and what has gone since. For a drive that is read again without
+    /// the user having asked for it.
+    pub fn carry_over(&mut self, old: &Self) {
+        if (&self.how, self.serial) != (&old.how, old.serial) {
+            return;
+        }
+        let (Some(follow), Some(then)) = (&mut self.follow, &old.follow) else { return };
+        let (whole, shown) = (&mut self.whole, &mut self.disk);
+        if let Some(news) = disk::carry_over(whole, shown, &mut follow.live, &old.whole, &then.live) {
+            self.tell(&news);
+        }
     }
 
     /// How much would be free without these files and folders, and how many of
@@ -338,21 +360,28 @@ impl Window {
 
     /// Whether it has to be read again. Says so only once.
     pub fn has_to_be_read_again(&mut self) -> bool {
-        let Some(state) = self.follow.as_ref().map(|f| &f.state) else { return false };
-        let apart = |s: &About| self.unaccounted().map_or(0, |now| now.abs_diff(s.unaccounted));
-        let why = match (state, &self.stored) {
-            _ if self.again.is_some() => return false,
-            (State::Behind, _) => "as more has changed than Windows kept track of",
-            (State::Live, Some(s)) if apart(s) > s.capacity / APART => {
-                "as something has changed that Windows does not know of"
-            }
-            (State::Live, Some(s)) if s.scanned.elapsed().is_ok_and(|t| t > TRUSTED) => {
-                "to be sure, as the last time was over a week ago"
-            }
-            _ => return false,
-        };
-        self.again = Some(why);
-        true
+        if self.again.is_none() {
+            self.again = self.why_again(Instant::now());
+            return self.again.is_some();
+        }
+        false
+    }
+
+    fn why_again(&mut self, now: Instant) -> Option<&'static str> {
+        let state = &self.follow.as_ref()?.state;
+        if *state == State::Behind {
+            return Some("as more has changed than Windows kept track of");
+        }
+        // Something can only have been missed while nobody was looking.
+        let stored = self.stored.as_ref().filter(|_| self.unsure && *state == State::Live)?;
+        if self.unaccounted().map_or(0, |n| n.abs_diff(stored.unaccounted)) > stored.capacity / APART {
+            // While much is written or deleted, the two numbers are not from the same moment.
+            let since = *self.apart.get_or_insert(now);
+            return (now - since > SURE).then_some("as something has changed that Windows does not know of");
+        }
+        self.unsure = false;
+        let old = stored.scanned.elapsed().is_ok_and(|t| t > TRUSTED);
+        old.then_some("to be sure, as the last time was over a week ago")
     }
 
     /// Keeps what there is for the next time, if enough has changed since the last time.
@@ -361,7 +390,7 @@ impl Window {
         let (Some(serial), Some(position)) = (self.serial, follow.position) else { return };
         let recent =
             |k: Position| k.journal == position.journal && position.next.saturating_sub(k.next) < KEEP_EVERY;
-        if self.kept.is_some_and(recent) || self.again.is_some() {
+        if self.kept.is_some_and(recent) || self.again.is_some() || self.unsure {
             return;
         }
         self.kept = Some(position);
@@ -406,6 +435,9 @@ impl Window {
             // Something in the background still uses the old state.
             ctx.request_repaint_after(Duration::from_millis(5));
         }
+        if self.unsure && self.apart.is_some() {
+            ctx.request_repaint_after(SURE / 4);
+        }
         if self.outdated && self.disk.is_filtered() && self.pace.is_due(ctx) {
             self.outdated = false;
             self.search.again(&self.whole, ctx);
@@ -441,13 +473,14 @@ impl Window {
         while start.elapsed() < AT_ONCE {
             let Some(fresh) = follow.next() else { break };
             let ways = Ways::new(&self.disk, &self.view);
-            let changes = &fresh.changes;
-            let (up_to_date, position) = (changes.up_to_date, changes.position);
-            let news = if changes.records.is_empty() && fresh.capacity.is_none() {
-                Some(News::default())
-            } else {
-                any |= !changes.records.is_empty();
-                disk::apply(&mut self.whole, &mut self.disk, &mut follow.live, changes, fresh.capacity)
+            let (whole, shown) = (&mut self.whole, &mut self.disk);
+            let news = match &fresh {
+                Fresh::Capacity(capacity) => disk::fill(whole, shown, *capacity),
+                Fresh::Changes(changes) if changes.records.is_empty() => Some(News::default()),
+                Fresh::Changes(changes) => {
+                    any = true;
+                    disk::apply(whole, shown, &mut follow.live, changes)
+                }
             };
             let Some(news) = news else {
                 // Something in the background still uses the old state.
@@ -455,8 +488,10 @@ impl Window {
                 ctx.request_repaint_after(Duration::from_millis(5));
                 break;
             };
-            follow.position = Some(position);
-            if up_to_date {
+            if let Fresh::Changes(changes) = &fresh {
+                follow.position = Some(changes.position);
+            }
+            if matches!(&fresh, Fresh::Changes(changes) if changes.up_to_date) {
                 follow.state = State::Live;
                 // From here on, what is deleted stays visible.
                 follow.live.keep_gone();
@@ -688,9 +723,7 @@ mod tests {
         let again = |state: State, days: u64, drift: i64| {
             let mut w = made_up(2_000);
             let bytes = w.whole.bytes(w.whole.tree.root);
-            w.disk = Arc::default();
-            Arc::get_mut(&mut w.whole).unwrap().capacity = Some((CAPACITY, bytes + 5_000_000));
-            w.disk = w.whole.clone();
+            disk::fill(&mut w.whole, &mut w.disk, (CAPACITY, bytes + 5_000_000)).unwrap();
             let mut follow = Follow::failed(&w.disk, &std::io::ErrorKind::Other.into());
             follow.state = state;
             w.follow = Some(follow);
@@ -704,9 +737,16 @@ mod tests {
                 unaccounted: 5_000_000 + drift,
                 by_kind: Default::default(),
             });
-            let first = w.has_to_be_read_again().then(|| w.again.unwrap());
-            assert!(!w.has_to_be_read_again(), "says so only once");
-            first
+            w.unsure = true;
+            let start = Instant::now();
+            let why = w.why_again(start).or_else(|| w.why_again(start + 2 * SURE));
+            // Once it has proved right, whatever happens can be seen.
+            if why.is_none() && !w.unsure {
+                disk::fill(&mut w.whole, &mut w.disk, (CAPACITY, CAPACITY / 2)).unwrap();
+                assert_eq!(w.why_again(start + 4 * SURE), None);
+                assert_eq!(w.why_again(start + 9 * SURE), None);
+            }
+            why
         };
         let part = (CAPACITY / APART) as i64;
         assert_eq!(again(State::Live, 1, part / 2), None);
@@ -717,6 +757,82 @@ mod tests {
         // First what is still to come, and only if it can come.
         assert_eq!(again(State::CatchingUp, 8, part * 2), None);
         assert_eq!(again(State::Declined, 8, part * 2), None);
+    }
+
+    #[test]
+    fn a_large_deletion_needs_no_new_scan() {
+        let mut w = made_up(2_000);
+        let bytes = w.whole.bytes(w.whole.tree.root);
+        let fill = |w: &mut Window, used| {
+            disk::fill(&mut w.whole, &mut w.disk, (bytes * 2, used)).unwrap();
+        };
+        fill(&mut w, bytes);
+        w.follow = Some(Follow::failed(&w.disk, &std::io::ErrorKind::Other.into()));
+        w.follow.as_mut().unwrap().state = State::Live;
+        w.stored = Some(About {
+            serial: 1,
+            capacity: bytes * 2,
+            position: Position::default(),
+            as_of: SystemTime::now(),
+            scanned: SystemTime::now(),
+            unaccounted: 0,
+            by_kind: Default::default(),
+        });
+        w.unsure = true;
+        // It goes on while the drive is opened, and the news of it is late.
+        let start = Instant::now();
+        fill(&mut w, bytes / 2);
+        for second in 0..8 {
+            assert_eq!(w.why_again(start + Duration::from_secs(second)), None);
+        }
+        fill(&mut w, bytes);
+        assert!(w.why_again(start + Duration::from_secs(9)).is_none() && !w.unsure);
+        fill(&mut w, bytes / 2);
+        assert_eq!(w.why_again(start + Duration::from_secs(60)), None);
+    }
+
+    #[test]
+    fn a_scan_by_itself_keeps_what_is_gone() {
+        let look = |serial| {
+            let mut w = made_up(20_000);
+            w.serial = Some(serial);
+            w.follow = Some(Follow::failed(&w.disk, &std::io::ErrorKind::Other.into()));
+            w
+        };
+        let mut old = look(1);
+        let anna = old.find(&["Users", "Anna"].map(String::from)).unwrap();
+        let place = old.whole.children(anna).find(|&n| old.whole.is_folder(n)).unwrap();
+        let (path, bytes) = (old.whole.path(place), old.whole.bytes(place));
+        let live = &mut old.follow.as_mut().unwrap().live;
+        live.keep_gone();
+        let mut inside = vec![place];
+        let mut records = Vec::new();
+        while let Some(n) = inside.pop() {
+            records.push(old.whole.tree.record[n as usize]);
+            inside.extend(old.whole.tree.children(n));
+        }
+        let changes = fx_volume::journal::Changes { records, ..Default::default() };
+        let news = disk::apply(&mut old.whole, &mut old.disk, live, &changes).unwrap();
+        old.tell(&news);
+        let mark = news.replaced[&place];
+        old.act(Action::Select(mark));
+        old.act(Action::Go(anna));
+        old.view.select(Some(mark));
+
+        // In the made-up scan it is there again, so what is gone there is something else.
+        let mut new = look(1);
+        let changes_there = fx_volume::journal::Changes { ..changes };
+        let live = &mut new.follow.as_mut().unwrap().live;
+        disk::apply(&mut new.whole, &mut new.disk, live, &changes_there).unwrap();
+        assert!(new.whole.tree.gone.is_empty());
+        new.carry_over(&old);
+        new.continue_from(&old);
+        let mark = new.view.selected().unwrap();
+        assert_eq!((new.whole.path(mark), new.whole.was(mark).unwrap().allocated), (path, bytes));
+        // Not on another drive with the same letter.
+        let mut other = look(2);
+        other.carry_over(&old);
+        assert!(other.whole.tree.gone.is_empty());
     }
 
     #[test]
