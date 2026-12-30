@@ -1,16 +1,17 @@
-//! Opens the graphics cards ahead of time, and gives the window its icon.
+//! Opens the graphics cards ahead of time, and does what winit does not do for the window.
 
 use std::sync::mpsc::{Receiver, channel};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::IDXGIFactory1;
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
-    SendMessageW, WM_SETICON,
+    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, PostMessageW, SM_CXICON,
+    SM_CXSMICON, SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_SETICON,
 };
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCSTR, PCWSTR, s, w};
 
@@ -22,6 +23,31 @@ type CreateDevice = unsafe extern "system" fn(
     *const GUID,
     *mut *mut std::ffi::c_void,
 ) -> HRESULT;
+
+/// Closes the window when Windows ends the app: before an installer replaces the
+/// program, and when the user signs out. winit ignores that. Call it on the thread
+/// of the window.
+pub fn close_when_asked(window: isize) {
+    // SAFETY: the function stays where it is, and gets no data of ours.
+    let _ = unsafe { SetWindowSubclass(HWND(window as *mut _), Some(listen), 1, 0) };
+}
+
+unsafe extern "system" fn listen(
+    window: HWND,
+    message: u32,
+    really: WPARAM,
+    why: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    // SAFETY: both get what Windows passed on, and the window exists while it gets messages.
+    unsafe {
+        if message == WM_ENDSESSION && really.0 != 0 {
+            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        DefSubclassProc(window, message, really, why)
+    }
+}
 
 /// Shows the icon of the program file in the title bar and in the taskbar, each in the
 /// size that they need, so that nothing is made larger or smaller.

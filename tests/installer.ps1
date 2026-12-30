@@ -8,9 +8,13 @@ $kept = "$env:LOCALAPPDATA\Files Explorer"
 $list = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
 
 function Run([string]$File, [string[]]$Arguments) {
-    $process = Start-Process $File $Arguments -PassThru
-    if (-not $process.WaitForExit(60000)) { $process.Kill(); throw "$File did not finish" }
-    if ($process.ExitCode -ne 0) { throw "$File ended with $($process.ExitCode)" }
+    $log = "$env:TEMP\fx installer.txt"
+    $process = Start-Process $File ($Arguments + "/LOG=`"$log`"") -PassThru
+    $done = $process.WaitForExit(90000)
+    if ($done -and $process.ExitCode -eq 0) { return }
+    Get-Content $log
+    if (-not $done) { $process.Kill(); throw "$File did not finish" }
+    throw "$File ended with $($process.ExitCode)"
 }
 
 function Entry { @(Get-ItemProperty $list | Where-Object DisplayName -like 'Files Explorer*') }
@@ -28,8 +32,11 @@ $app = Start-Process $program 'C:' -PassThru
 Start-Sleep 10
 if ($app.HasExited) { throw 'the app does not open' }
 if (-not (Test-Path $kept)) { throw 'nothing was kept, so nothing can be removed' }
-Run $Setup $quiet
+$time = Measure-Command { Run $Setup $quiet }
+Write-Output ('Updated in {0:n1} s, with the app open.' -f $time.TotalSeconds)
+Get-Content "$env:TEMP\fx installer.txt" | Select-String 'RestartManager|application|shut'
 if (-not $app.HasExited) { throw 'the app is still open' }
+if ($app.ExitCode -ne 0) { throw "the app did not close by itself, but was ended with $($app.ExitCode)" }
 if ((Entry).Count -ne 1) { throw 'it is installed twice' }
 
 Run (Entry)[0].UninstallString.Trim('"') $quiet

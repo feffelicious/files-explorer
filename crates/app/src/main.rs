@@ -136,6 +136,7 @@ impl App {
         launch.reached(Step::Ready);
         let handle = window_handle(cc);
         graphics::set_icon(handle);
+        graphics::close_when_asked(handle);
         let mut app = App {
             access: Access::new(handle),
             actions: Actions::default(),
