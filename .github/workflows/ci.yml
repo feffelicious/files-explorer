@@ -15,6 +15,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # When there are other packages in Cargo.lock, run this without --check.
+      - run: python3 installer/licences.py --check
       - run: cargo build --release --locked -p fxbench
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ntfs-3g attr
       - name: Scan real NTFS images
@@ -43,10 +45,11 @@ jobs:
         with:
           name: fxbench-windows-x64
           path: target/release/fxbench.exe
+      - run: mkdir target/portable; cp target/release/files-explorer.exe, installer/Licences.txt target/portable
       - uses: actions/upload-artifact@v6
         with:
           name: files-explorer-windows-x64
-          path: target/release/files-explorer.exe
+          path: target/portable
       # What Explorer and the question for administrator rights show.
       - name: Read its details
         shell: pwsh

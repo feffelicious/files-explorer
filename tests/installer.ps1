@@ -17,7 +17,7 @@ function Entry { @(Get-ItemProperty $list | Where-Object DisplayName -like 'File
 
 $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
 Run $Setup $quiet
-foreach ($file in $program, $shortcut) { if (-not (Test-Path $file)) { throw "$file is missing" } }
+foreach ($file in $program, $shortcut, "$env:ProgramFiles\Files Explorer\Licences of others.txt") { if (-not (Test-Path $file)) { throw "$file is missing" } }
 (Entry) | Format-List DisplayName, DisplayVersion, Publisher, EstimatedSize, InstallLocation
 $rights = (Get-Acl $program).Access | Where-Object { "$($_.FileSystemRights)" -match 'Write|Modify|FullControl' }
 $rights | ForEach-Object { "$($_.IdentityReference) can change it" }

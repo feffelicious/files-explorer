@@ -22,6 +22,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19045
 DisableProgramGroupPage=yes
+; Asks the app to close first. The helper has no window to ask, but ends with the app.
+CloseApplications=force
+RestartApplications=no
 ; What the uninstaller deletes is of whoever runs it, which is meant.
 UsedUserAreasWarning=no
 SetupIconFile={#Icon}
@@ -38,6 +41,7 @@ Name: desktop; Description: "Put an icon on the desktop"; Flags: unchecked
 [Files]
 Source: "{#Program}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "Licence.txt"; Flags: ignoreversion
+Source: "Licences.txt"; DestDir: "{app}"; DestName: "Licences of others.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Files Explorer"; Filename: "{app}\files-explorer.exe"
