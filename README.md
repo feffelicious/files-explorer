@@ -2,16 +2,23 @@
 
 A fast disk space overview for Windows. Working name, early days: see the [spec](docs/SPEC.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/dark.png">
+  <img src="docs/pictures/light.png" alt="The window of Files Explorer: a folder tree on the left, a treemap coloured by type of file in the middle, and a summary of the drive on the right. The drive is made up.">
+</picture>
+
 It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree, as lists of the largest files and of file types, and as a summary. NTFS drives stay up to date while they are on the screen, and open at once the next time. Files can be opened, shown in Explorer and moved to the Recycle Bin.
 
 ## Using it
 
-There is no release yet. Until then, the newest [CI run](https://github.com/feffelicious/files-explorer/actions/workflows/ci.yml) has two files, for whoever is signed in to GitHub:
+Get it from the [releases](https://github.com/feffelicious/files-explorer/releases):
 
-- `files-explorer-setup-windows-x64` is an installer. It puts the program into Program Files and the Start menu. Removing it also deletes its settings and the lists of files it keeps.
-- `files-explorer-windows-x64` is the program alone, which needs no installation.
+- The file ending in `setup.exe` is an installer. It puts the program into Program Files and the Start menu. Removing it also deletes its settings and the lists of files it keeps.
+- The one ending in `portable.zip` is the program alone, which needs no installation.
 
-Neither is signed, so Windows may warn about them. To build them yourself, use [Rust](https://rustup.rs) with `cargo build --release`, and then `installer/build.ps1` with [Inno Setup](https://jrsoftware.org/isinfo.php).
+Neither is signed yet, so Windows may warn about them. To start one anyway, choose **More info** and then **Run anyway**. What is new is in the [list of changes](CHANGELOG.md).
+
+To build them yourself, use [Rust](https://rustup.rs) with `cargo build --release`, and then `installer/build.ps1` with [Inno Setup](https://jrsoftware.org/isinfo.php). The newest version that is not released yet is in the newest [CI run](https://github.com/feffelicious/files-explorer/actions/workflows/ci.yml), for whoever is signed in to GitHub.
 
 Choose a drive, choose a folder, or drop a folder on the window.
 

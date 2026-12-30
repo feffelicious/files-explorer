@@ -1,0 +1,21 @@
+# Changes
+
+## 0.1.0
+
+The first release. It is an early version: it does what is listed here and is tested on every build, but few people have used it yet.
+
+- Shows what takes up space on a drive or in a folder: as a treemap, a folder tree, lists of the largest files and file types, and a summary
+- Reads whole NTFS drives in seconds, with administrator rights. A drive with 2.4 million files took 3.4 seconds on the PC where that was measured
+- Everything else, or without those rights: reads folder by folder, which is slower
+- Shows changes on an NTFS drive within about a second. What is deleted stays visible, crossed out, until you scan again
+- Opens a drive you have looked at before at once, and catches up with what has changed
+- Search and filters by name, type, size and date
+- Opens files, shows them in Explorer, copies their paths and moves them to the Recycle Bin. It never deletes anything for good
+- Works with the keyboard only, with screen readers and with the contrast themes of Windows
+- Never goes online
+
+Good to know:
+
+- **It is not signed yet.** Windows may warn about it, and names an unknown publisher when it asks for administrator rights. To start it anyway, choose **More info** and then **Run anyway**. `SHA256SUMS.txt` lets you check that a download is complete and unchanged.
+- It is made for Windows 11 on x64. It should also run on Windows 10 22H2, but nobody has tried that yet.
+- The name may still change.

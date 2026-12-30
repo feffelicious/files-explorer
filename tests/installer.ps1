@@ -29,9 +29,11 @@ if ($rights.IdentityReference -match 'Users$|Everyone|Authenticated') { throw 'a
 
 # A newer version comes while the app is open.
 $app = Start-Process $program 'C:' -PassThru
-Start-Sleep 10
+for ($i = 0; $i -lt 90 -and -not (Get-ChildItem $kept -File -ErrorAction Ignore); $i++) { Start-Sleep 1 }
+Start-Sleep 3
 if ($app.HasExited) { throw 'the app does not open' }
-if (-not (Test-Path $kept)) { throw 'nothing was kept, so nothing can be removed' }
+if (-not (Get-ChildItem $kept -File)) { throw 'nothing was kept, so nothing can be removed' }
+Get-ChildItem $kept | Format-Table Name, Length
 $time = Measure-Command { Run $Setup $quiet }
 Write-Output ('Updated in {0:n1} s, with the app open.' -f $time.TotalSeconds)
 Get-Content "$env:TEMP\fx installer.txt" | Select-String 'RestartManager|application|shut'

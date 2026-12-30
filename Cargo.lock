@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "files-explorer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -1200,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "fx-index"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "fx-ntfs",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "fx-ipc"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "fx-ntfs",
@@ -1219,11 +1219,11 @@ dependencies = [
 
 [[package]]
 name = "fx-ntfs"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "fx-shell"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "windows",
  "windows-core",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "fx-volume"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "fx-ntfs",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "fxbench"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "fx-index",
  "fx-ipc",

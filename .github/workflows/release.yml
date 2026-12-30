@@ -1,0 +1,49 @@
+# Makes a draft of a release, for the version in Cargo.toml and with the notes in
+# CHANGELOG.md. Start it by hand. Nobody else sees the draft, and publishing it
+# also makes the tag.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  draft:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read version and notes
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $notes = ((Get-Content -Raw CHANGELOG.md) -split '(?m)^## ' | Where-Object { $_ -match "^$([regex]::Escape($version))\s" }) -replace '^.*\r?\n', ''
+          if (-not $notes) { throw "CHANGELOG.md says nothing about $version" }
+          if (gh release list --json tagName --jq '.[].tagName' | Where-Object { $_ -eq "v$version" }) { throw "there is a release of $version already" }
+          New-Item -ItemType Directory release | Out-Null
+          Set-Content notes.md $notes.Trim()
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - run: cargo build --release --locked -p files-explorer
+      - name: Pack it
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:ProgramFiles*\Inno Setup *")) { choco install innosetup --yes --no-progress }
+          installer/build.ps1
+          Copy-Item target/installer/files-explorer-setup.exe "release/files-explorer-$env:VERSION-setup.exe"
+          Compress-Archive target/release/files-explorer.exe, LICENSE, installer/Licences.txt "release/files-explorer-$env:VERSION-portable.zip"
+          Get-ChildItem release | Get-FileHash | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } | Set-Content SHA256SUMS.txt
+          Move-Item SHA256SUMS.txt release
+          Get-Content release/SHA256SUMS.txt
+      - name: Install and remove it
+        shell: pwsh
+        run: tests/installer.ps1 "release/files-explorer-$env:VERSION-setup.exe"
+      - name: Make the draft
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem release | ForEach-Object FullName
+          gh release create "v$env:VERSION" @files --draft --prerelease --target $env:GITHUB_SHA --title "Files Explorer $env:VERSION" --notes-file notes.md
+          if ($LASTEXITCODE -ne 0) { throw 'there is no draft' }
