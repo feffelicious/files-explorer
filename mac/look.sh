@@ -127,7 +127,8 @@ main() {
   press $enter
   sleep 3
   picture saved
-  table=$(find "$HOME" -maxdepth 2 -name '*.csv' -newer "$place" 2> /dev/null | head -1)
+  # The dialog offers the folder that was chosen before.
+  table=$(find /Library/Fonts "$HOME" -maxdepth 2 -name 'fx pictures *.csv' 2> /dev/null | head -1)
   head -4 "$table" || complain 'there is no table'
   rm -f "$table"
   press e 'command down'

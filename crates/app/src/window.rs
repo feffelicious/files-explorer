@@ -1018,13 +1018,15 @@ mod tests {
             wait(&mut w, "a Trash", &|w| w.find(&[".Trash".to_owned()]).is_some());
             let node = at(&w, "b", "3.txt").unwrap();
             let items = vec![(node, w.whole().wide_path(node).unwrap())];
-            let all = w.whole().bytes(w.whole().tree.root);
+            // The two from before are nowhere to be found, so they count on their own.
+            let all = (w.whole().bytes(w.whole().tree.root), w.moved_unseen());
+            assert!(all.1 > 0);
             std::fs::rename(base.join("b/3.txt"), base.join(".Trash/3.txt")).unwrap();
             w.recycled(items);
             wait(&mut w, "a file in the Trash", &|w| gone(w, "b", "3.txt") == Some((true, true)));
             wait(&mut w, "the same file there", &|w| at(w, ".Trash", "3.txt").is_some());
             // It is neither lost nor counted twice.
-            assert_eq!((w.whole().bytes(w.whole().tree.root), w.moved_unseen()), (all, 0));
+            assert_eq!((w.whole().bytes(w.whole().tree.root), w.moved_unseen()), all);
         }
         std::fs::remove_dir_all(&base).unwrap();
         wait(&mut w, "the end", &|w| matches!(w.state(), Some(State::Ended(_))));
