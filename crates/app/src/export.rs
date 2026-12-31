@@ -41,6 +41,7 @@ pub fn write(
     }
     out.write_all(b"\r\n")?;
     let tree = &disk.tree;
+    let between = disk.separator();
     let mut clock = Clock::default();
     // Each folder with where its name begins in `path`.
     let mut todo = vec![(folder, 0)];
@@ -54,8 +55,8 @@ pub fn write(
         } else if !tree.is_group(n) {
             path.push_str(&disk.name(n));
         }
-        if is_folder && !tree.is_group(n) && !path.ends_with('\\') {
-            path.push('\\');
+        if is_folder && !tree.is_group(n) && !path.ends_with(between) {
+            path.push(between);
         }
         if !tree.is_group(n) {
             out.write_all(b"\"")?;
@@ -178,7 +179,7 @@ impl Export {
 pub fn suggested_name(disk: &Disk, folder: u32, today: &str) -> String {
     let name = disk.name(folder);
     // The name of a scanned folder is its whole path.
-    let last = name.trim_end_matches('\\').rsplit('\\').next().unwrap_or_default();
+    let last = name.trim_end_matches(disk.separator()).rsplit(disk.separator()).next().unwrap_or_default();
     let plain: String = last.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c) && !c.is_control()).collect();
     let plain = if plain.trim().is_empty() { "Files" } else { plain.trim() };
     format!("{plain} {today}.csv")
@@ -227,6 +228,18 @@ mod tests {
             .collect();
         assert_eq!((rows.len() as u64, count), (count, done.into_inner()));
         rows
+    }
+
+    #[test]
+    fn paths_and_names_are_those_of_the_system() {
+        let mut disk = crate::synthetic::disk(1000);
+        (disk.label, disk.place) = ("/Users/anna/My films".into(), None);
+        let root = disk.tree.root;
+        assert_eq!(suggested_name(&disk, root, "2026-12-31"), "My films 2026-12-31.csv");
+        let mut out = Vec::new();
+        write(&disk, root, ',', &mut out, &AtomicU64::new(0)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\r\n\"/Users/anna/My films/\",") && !text.contains('\\'));
     }
 
     #[test]
