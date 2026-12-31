@@ -5,7 +5,7 @@ use crate::stir::{Probes, Stir};
 use fx_index::{Live, Tree};
 use fx_volume::walk::{threads_for, walk};
 use fx_volume::watch::{Follower, Remote, Watch};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -13,8 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// If there is no news for so long, nothing is on its way any more ...
-/// ReFS can take 2 seconds to say that something in a folder was deleted.
-const QUIET: Duration = Duration::from_millis(3000);
+const QUIET: Duration = Duration::from_millis(1500);
 /// ... but elsewhere on the drive there may always be some.
 const AT_MOST: Duration = Duration::from_secs(20);
 
@@ -241,8 +240,26 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
     let mut say = |path: &str, text: String| {
         if path.contains(&own) { &mut here } else { &mut elsewhere }.push(format!("  {path}: {text}"));
     };
+    // ReFS does not always tell when a folder is deleted. If nothing was in it,
+    // nothing else says so either.
+    let is_refs = std::fs::canonicalize(folder).ok().and_then(|f| {
+        let letter = f.to_string_lossy().trim_start_matches(r"\\?\").chars().next()?;
+        Some(fx_volume::drives::volume(letter)?.file_system == "ReFS")
+    });
+    let mut with_files = HashSet::new();
+    for (path, _) in a.iter().filter(|(_, x)| !x.is_some_and(|x| x.is_dir)) {
+        let mut at = &path[..];
+        while let Some((above, _)) = at.rsplit_once('\\')
+            && with_files.insert(above)
+        {
+            at = above;
+        }
+    }
+    let mut empty = 0;
     for (path, x) in &a {
+        let is_empty = x.is_some_and(|x| x.is_dir) && !with_files.contains(&path[..]);
         match b.get(path) {
+            None if is_empty && is_refs == Some(true) => empty += 1,
             None => say(path, format!("only followed, {x:?}")),
             Some(y) if x == y => {}
             Some(y) => match (x, y) {
@@ -257,7 +274,7 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
     }
     println!(
         "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates of folders, \
-         {outdated} files that the scan has old numbers of",
+         {outdated} files that the scan has old numbers of, {empty} empty folders that nobody said were deleted",
         b.len(),
         here.len(),
         elsewhere.len()

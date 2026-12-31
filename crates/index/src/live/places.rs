@@ -165,7 +165,7 @@ impl Live {
         let Finder { records, listed, .. } = finder;
 
         // The date of a folder says that something was added, removed or renamed
-        // in it. ReFS tells nothing else when a folder is deleted.
+        // in it. ReFS may tell nothing else when a folder is deleted.
         let mut later = HashSet::new();
         for i in listings.iter().flat_map(|l| seen.folders[l.seen].entries.clone()) {
             let file = &seen.entries[i].file;

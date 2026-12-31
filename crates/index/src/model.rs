@@ -46,6 +46,7 @@ pub enum Telling {
     /// Nothing about a folder when something in it changes.
     OnlyNames,
     /// Nothing when a folder is deleted, only that the one it was in has changed.
+    /// (The real one tells even that only once someone opens it.)
     LikeRefs,
 }
 

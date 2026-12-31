@@ -293,7 +293,7 @@ mod tests {
                 w.on_the_way.drain(..some).for_each(|h| rounds.lock().unwrap().hear(h));
             }
             if turn % 100 == 90 {
-                // Nobody tells about the root itself, so someone looks at it now and then.
+                // Nobody tells about the root itself, so an empty folder in it can stay.
                 rounds.lock().unwrap().hear(Heard::Changed(Vec::new()));
             }
             asked.drain(..).for_each(|a| rounds.lock().unwrap().ask(a.path, a.deep, a.again));
@@ -403,7 +403,7 @@ mod tests {
             let looked = s.look();
             assert!(s.is_right(), "with a file: {with_file}, looked at {looked:?}");
         }
-        // Nothing at all is told about the root.
+        // Nothing at all is told about the root, but what was in the folder is.
         let mut folder = 0;
         let mut s = Small::new(Telling::LikeRefs, |m| {
             folder = m.create(fx_ntfs::ROOT_RECORD, "a", true, 0);
