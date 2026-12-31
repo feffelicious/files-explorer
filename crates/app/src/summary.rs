@@ -97,7 +97,7 @@ impl Summary {
                 self.usage(ui, disk, palette);
                 let mut link = |text: String, about: &str, pane: Pane| {
                     ui.add_space(6.0);
-                    let link = egui::Link::new(egui::RichText::new(text).color(palette.link()));
+                    let link = egui::Link::new(palette.link_text(text));
                     ui.add(link).on_hover_text(about).clicked().then_some(Action::Show(pane))
                 };
                 let changes = more.and_then(|(more, since)| {

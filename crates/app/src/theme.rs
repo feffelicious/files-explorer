@@ -50,6 +50,12 @@ impl Palette {
         if self.edge.is_some() { self.text } else { self.accent }
     }
 
+    /// In a contrast theme, a link has no colour of its own to know it by.
+    pub fn link_text(&self, text: String) -> egui::RichText {
+        let text = egui::RichText::new(text).color(self.link());
+        if self.edge.is_some() { text.underline() } else { text }
+    }
+
     /// Around what has the keyboard. Not the same as around what is selected.
     pub fn focus(&self) -> Color32 {
         self.edge.unwrap_or(self.accent)
