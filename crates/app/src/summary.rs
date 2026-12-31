@@ -94,21 +94,24 @@ impl Summary {
         let shown = scroll.show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                self.usage(ui, disk, palette);
-                let mut link = |text: String, about: &str, pane: Pane| {
-                    ui.add_space(6.0);
-                    let link = egui::Link::new(palette.link_text(text));
-                    ui.add(link).on_hover_text(about).clicked().then_some(Action::Show(pane))
+                // What is not always there gets a place of its own. Otherwise what
+                // follows would become something else for the keyboard.
+                ui.push_id("usage", |ui| self.usage(ui, disk, palette));
+                let mut link = |text: Option<String>, about: &str, pane: Pane| {
+                    let part = ui.push_id(about, |ui| {
+                        let text = text?;
+                        ui.add_space(6.0);
+                        let link = egui::Link::new(palette.link_text(text));
+                        ui.add(link).on_hover_text(about).clicked().then_some(Action::Show(pane))
+                    });
+                    part.inner
                 };
-                let changes = more.and_then(|(more, since)| {
-                    let text = format!("{} since {since}", in_total(more));
-                    link(text, "Click to see what has changed", Pane::Changes)
-                });
+                let text = more.map(|(more, since)| format!("{} since {since}", in_total(more)));
+                let changes = link(text, "Click to see what has changed", Pane::Changes);
                 // Less is not worth a line of its own.
-                let cleanup = safe.filter(|&bytes| bytes >= 1 << 30).and_then(|bytes| {
-                    let text = format!("{} probably safe to remove", size_text(bytes));
-                    link(text, "Click to see what it is", Pane::Cleanup)
-                });
+                let text = safe.filter(|&bytes| bytes >= 1 << 30);
+                let text = text.map(|bytes| format!("{} probably safe to remove", size_text(bytes)));
+                let cleanup = link(text, "Click to see what it is", Pane::Cleanup);
                 ui.add_space(20.0);
                 self.legend(ui, disk, view, palette);
                 let folder = self.list(ui, disk, view, palette, Part::TopFolders, &self.folders);

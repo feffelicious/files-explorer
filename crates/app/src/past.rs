@@ -276,7 +276,12 @@ impl Past {
             self.chosen = Some(time);
             ui.ctx().request_repaint();
         }
-        let answer = self.answer.value.as_ref().filter(|a| a.about == about(time))?;
+        let Some(answer) = self.answer.value.as_ref().filter(|a| a.about == about(time)) else {
+            // The keyboard stays here until the list is back.
+            let area = ui.available_rect_before_wrap();
+            Part::Changes.begin(ui, area, true).show(ui, area, None, |_, _| ());
+            return None;
+        };
         if answer.changes.list.is_empty() {
             let text = format!("Nothing here has changed by {} or more", size_text(LEAST));
             ui.vertical_centered(|ui| {

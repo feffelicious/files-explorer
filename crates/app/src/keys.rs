@@ -487,11 +487,13 @@ mod tests {
 
     impl Screen {
         fn new() -> Self {
-            let (ctx, window, actions) = (Context::default(), made_up(20_000), Actions::default());
+            let (ctx, mut window, actions) = (Context::default(), made_up(20_000), Actions::default());
+            window.how = crate::scan::How::MadeUp;
             theme::apply(&ctx);
             ctx.enable_accesskit();
             let mut screen = Self { ctx, window, actions, nodes: HashMap::new(), focus: NodeId(0) };
-            screen.wait();
+            screen.wait_for(" since 22 December");
+            screen.wait_for(" probably safe to remove");
             screen
         }
 
@@ -519,10 +521,10 @@ mod tests {
             }
         }
 
-        /// Until something with a name like this is there.
+        /// Until something with this in its name is there.
         fn wait_for(&mut self, name: &str) {
             let started = std::time::Instant::now();
-            while !self.nodes.values().any(|n| n.label().is_some_and(|l| l.starts_with(name))) {
+            while !self.nodes.values().any(|n| n.label().is_some_and(|l| l.contains(name))) {
                 assert!(started.elapsed().as_secs() < 20, "{name} did not come");
                 self.wait();
             }
@@ -558,13 +560,12 @@ mod tests {
     fn every_stop_of_the_tab_key_has_a_name() {
         let mut s = Screen::new();
         let mut names = Vec::new();
-        s.window.how = crate::scan::How::MadeUp;
         for pane in [Pane::Map, Pane::Files, Pane::Types, Pane::Changes, Pane::Cleanup] {
             s.window.pane = pane;
             s.wait();
             match pane {
-                Pane::Changes => s.wait_for("Iron Valley"),
-                Pane::Cleanup => s.wait_for("Temporary files"),
+                Pane::Changes => s.wait_for("Iron Valley, \u{2212}"),
+                Pane::Cleanup => s.wait_for("Temporary files, "),
                 _ => {}
             }
             let mut stops = Vec::new();
@@ -681,9 +682,8 @@ mod tests {
     #[test]
     fn what_is_gone_has_a_place_among_the_changes() {
         let mut s = Screen::new();
-        s.window.how = crate::scan::How::MadeUp;
         s.window.pane = Pane::Changes;
-        s.wait_for("Iron Valley");
+        s.wait_for("Iron Valley, \u{2212}");
         s.keys(&[Key::ArrowDown]);
         assert!(s.at().starts_with("Iron Valley, \u{2212}62.6 GB, in "), "{}", s.at());
         assert!(s.at().ends_with("Now: Deleted.") && s.selected().is_empty());
@@ -694,7 +694,9 @@ mod tests {
         assert!(s.at().starts_with("Iron Valley") && s.selected().is_empty());
         // Looks inside, where everything is new.
         s.keys(&[Key::ArrowDown, Key::Enter]);
-        s.wait_for("Content");
+        assert_eq!(s.at(), Part::Changes.name());
+        s.wait_for("Content, +");
+        assert_eq!(s.at(), Part::Changes.name());
         assert_eq!(s.window.disk.name(s.window.view.location), "Castle Keeper II");
         s.keys(&[Key::Home]);
         assert!(s.at().contains("Then: New. Now: "), "{}", s.at());
@@ -707,11 +709,23 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_stays_where_it_is_when_a_line_comes_or_goes() {
+        let mut s = Screen::new();
+        while s.at() != "Colour by age" {
+            s.keys(&[Key::Tab]);
+        }
+        s.window.how = crate::scan::How::WholeDrive;
+        s.frame(Vec::new());
+        s.frame(Vec::new());
+        let lines = s.nodes.values().filter_map(|n| n.label()).filter(|l| l.contains(" since ")).count();
+        assert_eq!((lines, &*s.at()), (0, "Colour by age"));
+    }
+
+    #[test]
     fn a_group_of_what_could_go_is_selected_as_a_whole() {
         let mut s = Screen::new();
-        s.window.how = crate::scan::How::MadeUp;
         s.window.pane = Pane::Cleanup;
-        s.wait_for("Temporary files");
+        s.wait_for("Temporary files, ");
         s.keys(&[Key::ArrowDown]);
         assert!(s.at().starts_with("Temporary files, "), "{}", s.at());
         let temporary = s.selected();
