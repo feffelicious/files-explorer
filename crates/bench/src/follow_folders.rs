@@ -198,6 +198,13 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
     let silent = fx_volume::mac::describe(folder).is_some_and(|v| v.file_system == "exFAT");
     #[cfg(not(target_os = "macos"))]
     let silent = false;
+    // A Mac sets aside more than a file needs while it is written, and takes the rest
+    // back later. It does not tell of that, and the date stays the same.
+    let mut taken_back = 0;
+    let less = |x: &Facts, y: &Facts| {
+        let fits = x.allocated > y.allocated && y.allocated >= y.size;
+        cfg!(target_os = "macos") && fits && *x == (Facts { allocated: x.allocated, ..*y })
+    };
     let mut say = |path: &str, text: String| {
         if path.contains(&own) { &mut here } else { &mut elsewhere }.push(format!("  {path}: {text}"));
     };
@@ -211,6 +218,7 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
                 {
                     dates += 1
                 }
+                (Some(x), Some(y)) if less(x, y) => taken_back += 1,
                 _ => say(path, format!("followed {x:?}, scanned {y:?}")),
             },
         }
@@ -225,6 +233,9 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
         elsewhere.len(),
         if silent { "" } else { " of folders" }
     );
+    if taken_back > 0 {
+        println!("  {taken_back} files take up less than when they were written");
+    }
     for line in here.iter().take(12).chain(elsewhere.iter().take(12)) {
         println!("{line}");
     }
