@@ -1,4 +1,4 @@
-# Only for a while: looks for a rare mistake Asks the files too.
+# Only for a while: looks for a rare mistake, for the third time.
 name: Hunt
 on:
   push:
