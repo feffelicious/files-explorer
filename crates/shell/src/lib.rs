@@ -123,8 +123,8 @@ pub struct Contrast {
 
 #[cfg(windows)]
 pub use win::{
-    bin_for, browse, contrast, is_elevated, open, open_recycle_bin, open_storage_settings, properties,
-    recycle, reveal,
+    bin_for, browse, contrast, is_elevated, list_separator, open, open_recycle_bin, open_storage_settings,
+    properties, recycle, reveal,
 };
 
 #[cfg(not(windows))]
@@ -150,6 +150,10 @@ mod elsewhere {
 
     pub fn contrast() -> Option<Contrast> {
         None
+    }
+
+    pub fn list_separator() -> char {
+        ','
     }
 
     pub fn reveal(_: &[Wide]) -> io::Result<()> {

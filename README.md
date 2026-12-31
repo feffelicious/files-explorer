@@ -95,6 +95,19 @@ Ctrl+F goes to the search box, Escape clears it. Everything on screen then shows
 
 Several of them together find what matches all.
 
+## Saving a table
+
+**Save as CSV** in the menu **More**, or Ctrl+S, saves the open folder with everything in it for Excel or a script. After a search, that is only what it found. The columns are those of WizTree. Between them is what Windows has set as the list separator, as Excel expects.
+
+It also works without opening a window, for example every night. This looks for everything above 100 MB:
+
+```
+$app = "C:\Program Files\Files Explorer\files-explorer.exe"
+Start-Process $app 'C: --find size:>100MB --csv D:\large.csv' -Wait
+```
+
+`--find` takes the same as the search box, and can be left out. The exit code is 0 if the file was saved and 1 if not. Here there are always commas between the columns. For a whole NTFS drive Windows asks for administrator rights, unless you start it with them, or turn that off in the settings.
+
 ## Running the benchmark
 
 `fxbench` is a command-line tool that measures how fast an NTFS drive can be scanned. Get `fxbench.exe` from the same place (artifact `fxbench-windows-x64`).

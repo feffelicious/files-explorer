@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 use fx_shell::protect::{self, Known};
 use fx_shell::{Bin, Item, Refusal};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -119,6 +120,8 @@ struct Outcome {
     /// What was not moved, with the reasons.
     failed: Vec<(Chosen, Refusal)>,
     any_moved: bool,
+    /// A file that was made, to show it.
+    made: Option<PathBuf>,
     since: Instant,
 }
 
@@ -129,6 +132,7 @@ enum Press {
     Details,
     Bin,
     Reveal(usize),
+    RevealMade,
 }
 
 pub struct Actions {
@@ -140,6 +144,8 @@ pub struct Actions {
     first_look: bool,
     menu_at: At,
     moving: Option<Moving>,
+    /// What else goes on.
+    pub busy: Option<String>,
     outcome: Option<Outcome>,
     details: bool,
     /// How much is selected, and when that was added up: the disk, its version and the selection.
@@ -157,6 +163,7 @@ impl Default for Actions {
             first_look: false,
             menu_at: At::Pointer,
             moving: None,
+            busy: None,
             outcome: None,
             details: false,
             together: Default::default(),
@@ -689,13 +696,19 @@ impl Actions {
     }
 
     fn say(&mut self, text: String, failed: Vec<(Chosen, Refusal)>, any_moved: bool) {
-        self.outcome = Some(Outcome { text, failed, any_moved, since: Instant::now() });
+        self.outcome = Some(Outcome { text, failed, any_moved, made: None, since: Instant::now() });
+    }
+
+    /// Says that there is a new file, with a button that shows it.
+    pub fn made(&mut self, text: String, path: PathBuf) {
+        self.say(text, Vec::new(), false);
+        self.outcome.as_mut().expect("just said").made = Some(path);
     }
 
     /// What goes on or has happened, in front of the panes so that nothing in
     /// them has to move. `middle` is the one in the middle.
     pub fn notice(&mut self, ctx: &egui::Context, middle: egui::Rect) {
-        if self.moving.is_none() && self.outcome.is_none() {
+        if self.moving.is_none() && self.busy.is_none() && self.outcome.is_none() {
             return;
         }
         let id = egui::Id::unique("notice");
@@ -719,15 +732,20 @@ impl Actions {
             keys::describe(&response, |n| n.set_value(text));
             keys::announce(&response);
         };
-        if let Some(moving) = &self.moving {
+        let moving = self.moving.as_ref();
+        let moving = moving.map(|m| format!("Moving {} to the Recycle Bin", called(&m.plan.items)));
+        if let Some(text) = moving.as_ref().or(self.busy.as_ref()) {
             ui.add(egui::Spinner::new().size(14.0).color(palette.quiet));
-            line(ui, &format!("Moving {} to the Recycle Bin", called(&moving.plan.items)), most);
+            line(ui, text, most);
             return;
         }
         let Some(outcome) = &self.outcome else { return };
         let mut buttons = Vec::new();
         if outcome.any_moved {
             buttons.push(("Open Recycle Bin", Press::Bin));
+        }
+        if outcome.made.is_some() {
+            buttons.push(("Show in Explorer", Press::RevealMade));
         }
         match &outcome.failed[..] {
             [] => {}
@@ -749,6 +767,13 @@ impl Actions {
             }
             Some(Press::Details) => self.details = true,
             Some(Press::Bin) => self.open_bin(ctx),
+            Some(Press::RevealMade) => {
+                if let Some(path) = self.outcome.as_ref().and_then(|o| o.made.as_ref()) {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let path = path.to_string_lossy().encode_utf16().collect();
+                    self.ask_windows(ctx, Command::Reveal, name, vec![path]);
+                }
+            }
             Some(Press::Reveal(i)) => {
                 if let Some((chosen, _)) = self.outcome.as_ref().and_then(|o| o.failed.get(i)) {
                     let path = vec![chosen.item.path.clone()];

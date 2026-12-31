@@ -3,6 +3,7 @@
 ## Not released yet
 
 - **Folders are live too.** What changes in a folder shows up by itself, as it does for whole drives. That needs no administrator rights, so it also works for drives that are read without them, and for USB sticks and other drives that are not NTFS. Only network drives still need F5
+- **Save as CSV**, in the menu "More" or with Ctrl+S, for Excel or a script. It saves the open folder, or what a search has found in it, with the same columns as WizTree. With `--csv` it works from the command line as well, without opening a window
 - A USB drive that is on the screen can be removed safely. Until now Windows said that it was in use, if it was an NTFS drive that was read with administrator rights
 
 ## 0.2.0

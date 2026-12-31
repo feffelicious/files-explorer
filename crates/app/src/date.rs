@@ -51,6 +51,14 @@ pub fn date_text(filetime: u64) -> Option<String> {
     Some(format!("{year}-{month:02}-{day:02}"))
 }
 
+/// The same with the time of day. `local` is what the clocks here showed.
+pub fn with_time(filetime: u64, local: u64) -> Option<String> {
+    let (year, month, day) = civil(local / DAY).filter(|_| filetime != 0)?;
+    let seconds = local % DAY / 10_000_000;
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    Some(format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"))
+}
+
 /// A FILETIME in words, to go after "since". The time of day only matters if
 /// it was not long ago.
 pub fn in_words(filetime: u64, now: u64) -> String {

@@ -72,6 +72,28 @@ jobs:
           Write-Output $out
           Write-Output ("::notice title=helper::" + $out.Trim().Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
           if ($app.ExitCode -ne 0) { throw 'the scan failed' }
+      - name: Save tables without a window
+        shell: pwsh
+        run: |
+          foreach ($what in @("$PWD\crates", ''), @('C:', ''), @('C:', '--find size:>50MB')) {
+            $start = Get-Date
+            $arguments = "$($what[0]) $($what[1]) --csv table.csv"
+            $app = Start-Process target/release/files-explorer.exe $arguments -PassThru -RedirectStandardOutput said.txt -RedirectStandardError wrong.txt
+            if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'it did not finish' }
+            $took = ((Get-Date) - $start).TotalSeconds
+            $said = "$arguments, exit code $($app.ExitCode) after $($took.ToString('0.0')) s: $(Get-Content said.txt) $(Get-Content wrong.txt)"
+            $rows = (Get-Content table.csv -ReadCount 100000 | Measure-Object -Property Count -Sum).Sum - 1
+            Write-Output "::notice title=table::$said, $rows rows, $((Get-Item table.csv).Length) bytes"
+            Get-Content table.csv -TotalCount 5
+            if ($app.ExitCode -ne 0) { throw 'it was not saved' }
+            if ($what[0] -ne 'C:') {
+              # Explorer's own numbers.
+              $files = Get-ChildItem $what[0] -Recurse -Force -File | Measure-Object -Property Length -Sum
+              $first = @(Import-Csv table.csv)[0]
+              if ([long]$first.Size -ne $files.Sum -or [long]$first.Files -ne $files.Count) { throw "it should be $($files.Sum) bytes in $($files.Count) files" }
+            }
+            Remove-Item table.csv
+          }
       # No graphics card here, so Windows draws in software. This shows that the
       # window opens and works, not how smooth it is.
       - name: Open the app

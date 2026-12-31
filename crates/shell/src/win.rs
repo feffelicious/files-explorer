@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{CloseHandle, E_ABORT, E_ACCESSDENIED, E_FAIL, HANDLE, MAX_PATH};
+use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SLIST};
 use windows::Win32::Graphics::Gdi::{
     COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
 };
@@ -199,6 +200,20 @@ pub fn contrast() -> Option<Contrast> {
         text: color(COLOR_WINDOWTEXT),
         selected: color(COLOR_HIGHLIGHT),
     })
+}
+
+/// What stands between the columns of a table in a text file, as set in Windows.
+/// In Sweden it is a semicolon, as the comma is for decimals. Excel expects that one.
+pub fn list_separator() -> char {
+    let mut text = [0u16; 8];
+    // SAFETY: only takes numbers and writes to `text`, whose length it knows.
+    let len = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SLIST, Some(&mut text)) };
+    let text = String::from_utf16_lossy(&text[..usize::try_from(len - 1).unwrap_or(0)]);
+    let mut chars = text.trim().chars();
+    match (chars.next(), chars.next()) {
+        (Some(only), None) if !only.is_alphanumeric() && only != '"' => only,
+        _ => ',',
+    }
 }
 
 /// Shows a page of the internet in the user's browser.

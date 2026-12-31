@@ -49,8 +49,9 @@ The gap is an index that is **always current**, combined with a clearer overview
 ### v2
 
 - **Changes over time:** how a drive looked is kept once a day, and compared with how it is now: "what grew since last week" (5.7). Built.
+- **Tables:** what is shown can be saved as CSV, also from the command line without a window (U32). Built.
 - **Cleanup guidance:** recognise caches, temp files, old installers, `node_modules`, build output, and say what is probably safe to remove (5.8). Built.
-- Candidates, not committed: background service (no admin prompt per launch, index stays current while the app is closed), CSV export, command-line scans.
+- Candidates, not committed: background service (no admin prompt per launch, index stays current while the app is closed).
 
 ### Not planned
 
@@ -161,6 +162,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U25** Units match Explorer by default (1 GB = 1024³ bytes) so numbers can be compared. Decimal SI units are a setting. A search for `size:>1GB` then means the decimal one as well.
 - **U29** The settings are a page of their own, opened from the menu or with Ctrl+comma: colours as in Windows, light or dark; units (U25); remembering drives (6.4); whether to ask for administrator rights, for those who cannot give them; and whether to look for newer versions (U31). What changes at once needs no button to save it. They are kept as readable text in `%LOCALAPPDATA%\Files Explorer\settings.txt`, and what the app does not understand there counts as not set. Something only becomes a setting if people need it different ways, not because we could not decide.
 - **U31** The app looks for a newer version a few seconds after it starts, and once a day while it stays open, or after an hour if that failed. If there is one, a button next to the menu says so, in every view, and nothing else gets in the way. One click fetches the installer, shows how far that is, and starts it. Windows then asks for administrator rights, the app closes, and the new version opens and says that it is one. If anything goes wrong, the old version stays and says why. If looking fails, only the settings say so, as being offline is no problem worth a message. A copy that was not installed cannot replace itself, so there the button leads to the page of the release. The settings also have a button to look now, and one for what is new.
+- **U32** What is shown can be saved as a table: the open folder with everything in it, or what the search finds there. The columns are WizTree's, so that what reads its files reads these too. In the app the list separator of Windows goes between them, as Excel only then splits them, and a script gets commas everywhere. The file is written in the background under another name and then replaces an older one. Three million rows take 3 s. The app says so when Excel cannot open all of them. From the command line, `--csv` does it without a window.
 - **U26** v1 is in English, with UI text kept in one place so translation can follow.
 
 ### 5.7 Changes over time

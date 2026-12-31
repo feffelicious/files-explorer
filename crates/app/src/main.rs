@@ -8,6 +8,7 @@ mod check;
 mod cleanup;
 mod date;
 mod disk;
+mod export;
 mod follow;
 mod gpu;
 mod graphics;
@@ -38,6 +39,7 @@ use actions::Actions;
 use disk::{Disk, count_text, size_text};
 use eframe::egui::{self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, Ui, pos2, vec2};
 use eframe::wgpu;
+use export::Export;
 use follow::State;
 use fx_shell::Contrast;
 use graphics::{Launch, Step};
@@ -77,6 +79,10 @@ struct Arguments {
     updated: bool,
     /// Act as if there were a newer version.
     try_update: bool,
+    /// Save what is found here, without opening a window.
+    csv: Option<PathBuf>,
+    /// Only what this finds, as in the search box.
+    find: Option<String>,
 }
 
 /// The contrast theme that is called Night sky.
@@ -108,6 +114,9 @@ struct App {
     problem: Option<(Target, String)>,
     /// The dialog to choose a folder is open.
     picking: Option<Receiver<Option<PathBuf>>>,
+    /// The user wants a table of what is shown.
+    wants_table: bool,
+    export: Option<Export>,
     /// Something typed or dropped that cannot be opened.
     complaint: Option<String>,
     title: String,
@@ -177,6 +186,8 @@ impl App {
             job: None,
             problem: None,
             picking: None,
+            wants_table: false,
+            export: None,
             complaint: arguments.problem,
             title: String::new(),
             measure: None,
@@ -412,7 +423,7 @@ impl App {
                 }
                 if let Some(offer) = self.updates.offer().filter(|_| self.measure.is_none()) {
                     // The installer closes the app, so nothing may be on its way.
-                    let ready = offer.ready && !self.actions.is_moving();
+                    let ready = offer.ready && !self.actions.is_moving() && self.export.is_none();
                     let fill = theme::mix(palette.window, palette.accent, 0.3);
                     let button = egui::Button::new(offer.text).fill(fill);
                     if ui.add_enabled(ready, button).on_hover_text(offer.hint).clicked() {
@@ -430,6 +441,15 @@ impl App {
             self.open_settings();
             // By itself the menu closes only for the mouse.
             ui.close();
+        }
+        if self.window().is_some() {
+            let entry = keys::menu_entry(ui, self.export.is_none(), "Save as CSV", "Ctrl+S");
+            let hint = "The open folder with everything in it, for Excel or a script. With a search, only what \
+                        it finds.";
+            if entry.on_hover_text(hint).clicked() {
+                self.wants_table = true;
+                ui.close();
+            }
         }
         ui.checkbox(&mut self.frame_times, "Show frame times");
         if self.window().is_some() && self.measure.is_none() {
@@ -699,6 +719,46 @@ impl App {
         self.picking = Some(receive);
     }
 
+    /// Asks where to save a table of what is shown, and writes it.
+    fn save_table(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if std::mem::take(&mut self.wants_table)
+            && self.export.is_none()
+            && let Some(w) = self.window()
+        {
+            let today = date::date_text(date::filetime(SystemTime::now())).unwrap_or_default();
+            let name = export::suggested_name(&w.disk, w.view.location, &today);
+            self.export = Some(Export::Choosing(choose_file(ctx, frame, name)));
+        }
+        let Some(export) = &self.export else { return };
+        self.actions.busy = export.progress().map(|p| format!("Saving as CSV, {:.0}%", p * 100.0));
+        let Some(event) = export.event() else { return };
+        (self.export, self.actions.busy) = (None, None);
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match event {
+            export::Event::Chosen(path) => {
+                if let Some(w) = self.window() {
+                    let wake = ctx.clone();
+                    let wake = move || wake.request_repaint();
+                    self.export = Some(Export::write(w.disk.clone(), w.view.location, path, wake));
+                    ctx.request_repaint();
+                }
+            }
+            export::Event::Saved(path, rows) => {
+                let more = if rows < export::EXCEL {
+                    String::new()
+                } else {
+                    format!(" Excel opens only the first {} of them.", count_text(export::EXCEL - 1))
+                };
+                let text = format!("{} has {} files and folders.{more}", name(&path), count_text(rows));
+                self.actions.made(text, path);
+            }
+            export::Event::Failed(path, e) => {
+                self.actions.tell(format!("{} could not be saved. The reason given is: {e}.", name(&path)));
+            }
+            export::Event::Nothing => {}
+        }
+    }
+
     /// Folders that arrive from outside: dropped on the window, or chosen in the dialog.
     fn arrivals(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
@@ -759,6 +819,29 @@ impl App {
             self.title = title;
         }
     }
+}
+
+/// Opens the dialog of Windows to save a file.
+#[cfg(windows)]
+fn choose_file(ctx: &egui::Context, frame: &eframe::Frame, name: String) -> Receiver<Option<PathBuf>> {
+    let dialog = rfd::FileDialog::new().set_parent(frame).set_title("Save as CSV").set_file_name(name);
+    let dialog = dialog.add_filter("CSV", &["csv"]);
+    let (send, receive) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(dialog.save_file());
+        ctx.request_repaint();
+    });
+    receive
+}
+
+/// For trying it out, without a question.
+#[cfg(not(windows))]
+fn choose_file(ctx: &egui::Context, _: &eframe::Frame, name: String) -> Receiver<Option<PathBuf>> {
+    let (send, receive) = channel();
+    let _ = send.send(Some(std::env::temp_dir().join(name)));
+    ctx.request_repaint();
+    receive
 }
 
 /// Whether changes on the drive show up by themselves.
@@ -892,6 +975,7 @@ impl eframe::App for App {
         self.windows.iter_mut().for_each(|w| w.update(&ctx));
         self.catch_up(&ctx);
         self.arrivals(&ctx);
+        self.save_table(&ctx, frame);
         self.set_title(&ctx);
         keys::begin(&ctx);
         if self.job.is_some() {
@@ -967,6 +1051,14 @@ impl eframe::App for App {
             } else {
                 self.drives.refresh();
             }
+        }
+        if free
+            && self.settings_page.is_none()
+            && self.measure.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S))
+        {
+            self.wants_table = true;
+            ctx.request_repaint();
         }
         if self.window().is_none() || self.settings_page.is_some() {
             CentralPanel::default().frame(bare).show(ui, |ui| self.pages(ui, frame));
@@ -1197,6 +1289,8 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
             "--contrast" => all.contrast = true,
             "--updated" => all.updated = true,
             "--try-update" => all.try_update = true,
+            "--csv" => all.csv = args.next().map(PathBuf::from),
+            "--find" => all.find = args.next(),
             "--dark" => all.theme = Some(egui::Theme::Dark),
             "--light" => all.theme = Some(egui::Theme::Light),
             "--made-up" => all.made_up = Some(number()),
@@ -1210,6 +1304,32 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
         }
     }
     all
+}
+
+/// Gives the exit code.
+fn save_csv(arguments: &Arguments, path: &Path) -> i32 {
+    let result = match (&arguments.open, &arguments.problem) {
+        (_, Some(problem)) => Err(problem.clone()),
+        (None, None) => Err("Say which drive or folder to scan.".to_owned()),
+        (Some(target), None) => {
+            let settings = Settings::load(Store::new().as_ref().map(Store::folder));
+            // Sizes mean the same as in the search box.
+            settings.apply_sizes();
+            export::without_window(target.clone(), arguments.find.as_deref(), path, settings.ask)
+        }
+    };
+    // Whoever starts it may not listen to either.
+    use std::io::Write as _;
+    match result {
+        Ok(rows) => {
+            let _ = writeln!(std::io::stdout(), "{} has {rows} files and folders.", path.display());
+            0
+        }
+        Err(why) => {
+            let _ = writeln!(std::io::stderr(), "{} was not saved. {why}", path.display());
+            1
+        }
+    }
 }
 
 fn main() -> eframe::Result {
@@ -1231,6 +1351,9 @@ fn main() -> eframe::Result {
         }
     }
     let arguments = arguments(std::env::args().skip(1));
+    if let Some(path) = &arguments.csv {
+        std::process::exit(save_csv(&arguments, path));
+    }
     if arguments.time_start {
         timeline::begin(started);
     }
