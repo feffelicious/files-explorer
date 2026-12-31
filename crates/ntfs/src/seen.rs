@@ -15,6 +15,9 @@ pub struct Seen {
     pub names: Vec<u8>,
     /// Nothing more is known to have changed.
     pub up_to_date: bool,
+    /// All names of a file tell the same about it, whichever was used. On Windows,
+    /// only that one is up to date.
+    pub names_agree: bool,
     /// The next number for files that do not bring one of their own.
     pub next: Arc<AtomicU32>,
 }

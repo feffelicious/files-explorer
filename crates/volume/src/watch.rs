@@ -147,7 +147,8 @@ impl Follower {
     /// Waits until something has changed, and looks at it. The first time it
     /// does not wait. Fails when stopped, and once nothing can be heard any more.
     pub fn read(&mut self) -> io::Result<Seen> {
-        let mut seen = Seen { next: self.looker.numbers.next(), ..Seen::default() };
+        let names_agree = cfg!(target_os = "macos");
+        let mut seen = Seen { next: self.looker.numbers.next(), names_agree, ..Seen::default() };
         while seen.folders.is_empty() {
             self.wait()?;
             let start = Instant::now();

@@ -360,7 +360,7 @@ impl Model {
     }
 
     /// Removes the names in one folder.
-    fn unlink(&mut self, record: u32, folder: u32) {
+    pub fn unlink(&mut self, record: u32, folder: u32) {
         let r = &mut self.records[record as usize];
         if r.dir || r.names.iter().all(|(p, _)| *p == folder) {
             return self.delete(record);

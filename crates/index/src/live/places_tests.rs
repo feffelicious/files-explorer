@@ -75,7 +75,8 @@ fn run(seed: u64, steps: usize, keep: bool, numbers: bool) {
         let now: Vec<(u32, bool)> =
             todo.iter().map(|(&f, &deep)| (f, deep)).filter(|_| all || model.below(2) == 0).collect();
         todo.retain(|f, _| now.iter().all(|(n, _)| n != f));
-        let seen = look(&model, &now, numbers, &next);
+        let mut seen = look(&model, &now, numbers, &next);
+        seen.names_agree = seed % 8 >= 4;
         let before: Vec<_> = (0..tree.len() as u32)
             .map(|n| (facts(&tree, n), tree.parent[n as usize], tree.name(n).to_vec()))
             .collect();
@@ -206,4 +207,36 @@ fn a_folder_that_cannot_be_read_any_more_keeps_what_was_known() {
     s.look(&[(ROOT_RECORD, false)]);
     assert_eq!(s.paths(), ["/b"]);
     assert!(s.tree.unreadable.is_empty(), "it is gone");
+}
+
+#[test]
+fn if_all_names_agree_a_date_can_be_set_back() {
+    let mut made = (0, 0, 0);
+    let mut s = Small::new(|m| {
+        let [a, b] = ["a", "b"].map(|name| m.create(ROOT_RECORD, name, true, 0));
+        made = (a, b, m.create(a, "file", false, 5000));
+        m.link(made.2, b, "other");
+    });
+    let (a, b, file) = made;
+    let dates = |s: &Small| ["/a/file", "/b/other"].map(|path| contents(&s.tree)[path]);
+    let was = dates(&s);
+    for (names_agree, changes) in [(false, false), (true, true)] {
+        let mut seen = look(&s.model, &[(a, false)], true, &s.next);
+        seen.names_agree = names_agree;
+        seen.entries.iter_mut().for_each(|e| e.file.modified = 1);
+        assert_eq!(s.apply(&seen), []);
+        let now = dates(&s);
+        assert_eq!([now[0] != was[0], now[1] != was[1]], [changes; 2]);
+    }
+
+    // The name that was used is gone before someone looks.
+    s.model.resize(file, 70_000);
+    s.model.unlink(file, a);
+    let mut seen = look(&s.model, &[(a, false)], true, &s.next);
+    seen.names_agree = true;
+    assert_eq!(s.apply(&seen), [("b".to_owned(), false)]);
+    s.look(&[(b, false)]);
+    assert_eq!(s.paths(), ["/a", "/b", "/b/other"]);
+    let new = s.model.walk(true, &s.next);
+    assert_eq!(contents(&s.tree)["/b/other"], contents(&new)["/b/other"]);
 }

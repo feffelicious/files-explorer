@@ -190,6 +190,20 @@ impl Live {
                 }
             }
         }
+        if seen.names_agree {
+            // A name is gone, and what happened to the file before was only told about
+            // that one. The folders with its other names have the truth.
+            let known: HashSet<u32> = records.iter().copied().collect();
+            let mut folders = HashSet::new();
+            for &record in changed.iter().filter(|r| !known.contains(r)) {
+                let Some(node) = self.node(record).filter(|&n| !tree.is_dir(n)) else { continue };
+                let names = self.several.get(&record).map_or(&[][..], |names| names);
+                let names = if names.is_empty() { &[node][..] } else { names };
+                folders.extend(names.iter().map(|&n| tree.parent[n as usize]).filter(|&f| f != NONE));
+            }
+            let folders = folders.into_iter().filter(|&f| !listed.contains(&tree.record[f as usize]));
+            asks.extend(folders.map(|f| Ask { path: way_to(tree, f), deep: false, again: false }));
+        }
         (applied, asks)
     }
 
@@ -216,7 +230,7 @@ impl Live {
                 match node.filter(|&n| is_same(tree, n, file)) {
                     Some(n) => {
                         same.push(n);
-                        if self.differs(tree, n, records[i], file) {
+                        if self.differs(tree, n, records[i], file, seen.names_agree) {
                             touched.insert(records[i]);
                         }
                     }
@@ -300,7 +314,10 @@ impl Live {
                 None => FileEntry { record, ..Default::default() },
             };
             if let Some(n) = carrier.map(|n| n as usize)
-                && (newest.is_none() || others.len() + seen_at.len() > 1 && tree.modified[n] > file.modified)
+                && (newest.is_none()
+                    || !seen.names_agree
+                        && others.len() + seen_at.len() > 1
+                        && tree.modified[n] > file.modified)
             {
                 file = FileEntry {
                     record,
@@ -341,7 +358,7 @@ impl Live {
     }
 
     /// Whether there is anything new about a file or folder with the same name and place.
-    fn differs(&self, tree: &Tree, node: u32, record: u32, file: &FileEntry) -> bool {
+    fn differs(&self, tree: &Tree, node: u32, record: u32, file: &FileEntry, agree: bool) -> bool {
         let n = node as usize;
         let dir = if file.is_dir { FILE_ATTRIBUTE_DIRECTORY } else { 0 };
         let attributes = file.attributes & !FILE_ATTRIBUTE_DIRECTORY | dir;
@@ -350,7 +367,7 @@ impl Live {
             // Only few file systems tell what a folder takes up itself.
             return about || file.allocated > 0 && own(tree, node).1 != file.allocated;
         }
-        if self.several.contains_key(&record) && file.modified < tree.modified[n] {
+        if !agree && self.several.contains_key(&record) && file.modified < tree.modified[n] {
             // It was changed under another name, and this one does not know yet.
             return false;
         }
