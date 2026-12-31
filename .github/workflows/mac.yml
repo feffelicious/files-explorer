@@ -1,0 +1,63 @@
+# An experiment: the app on a Mac. Nothing here is part of a release.
+name: Mac
+on:
+  push:
+    branches: [claude/mac-experiment]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin && rustup default stable
+      - run: mac/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Files-Explorer-mac.zip
+          path: target/mac/Files-Explorer-mac.zip
+          # It is packed already, and packing it again would lose that it is a program.
+          archive: false
+
+  # As it arrives after a download.
+  look:
+    needs: app
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          name: Files-Explorer-mac.zip
+          path: download
+          skip-decompress: true
+      - run: |
+          ls -lR download | head -20
+          ditto -x -k download/Files-Explorer-mac.zip . && codesign --verify --strict --verbose "Files Explorer.app"
+          lipo -info "Files Explorer.app/Contents/MacOS/files-explorer"
+      - run: mac/look.sh "Files Explorer.app"
+
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          sw_vers; sysctl -n hw.ncpu machdep.cpu.brand_string; whoami
+          mount; df -k; cat /usr/share/firmlinks
+          for p in / /Users /System/Volumes/Data /System/Volumes/Data/Users /System/Volumes/VM /System /usr/local /private /Applications; do stat -f '%d %i %N' $p; done
+          ls -lae / ; ls -la /System/Volumes /System/Volumes/Data
+          diskutil apfs list
+          ls -la /System/Library/Fonts | head -40
+          sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" 'select service,client,auth_value from access' | head -60
+          ls -la ~/.Trash ~/Library/Safari | head

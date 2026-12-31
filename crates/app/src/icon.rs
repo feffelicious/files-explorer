@@ -22,7 +22,7 @@ fn blocks(size: u32) -> Vec<[u32; 4]> {
 }
 
 /// How much of a pixel a shape with round corners covers.
-fn covers([left, top, right, bottom]: [u32; 4], radius: f32, x: u32, y: u32) -> f32 {
+pub fn covers([left, top, right, bottom]: [u32; 4], radius: f32, x: u32, y: u32) -> f32 {
     // How far the middle of the pixel is into the corner, if it is in one.
     let into = |at: u32, from: u32, to: u32| {
         let at = at as f32 + 0.5;

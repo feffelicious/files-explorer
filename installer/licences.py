@@ -2,6 +2,7 @@
 """Collects the licences of everything that is part of the program for Windows.
 
 Writes installer/Licences.txt. With --check it only says whether that is still right.
+With --mac FILE it writes those of the app for macOS there instead.
 """
 
 import json
@@ -12,6 +13,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 RESULT = HERE / "Licences.txt"
 TARGET = "x86_64-pc-windows-msvc"
+MAC = "aarch64-apple-darwin"
 # Where there is a choice, one is enough. The first of these that a package has.
 CHOICE = ["license-mit", "licence-mit", "mit-license", "license.mit", "license_mit", "license-zlib"]
 # For packages that name their licence but come without its text: how the text
@@ -43,8 +45,8 @@ def texts(folder):
     return found
 
 
-def collect():
-    tree = cargo("tree", "-p", "files-explorer", "--target", TARGET, "-e", "normal", "--prefix", "none", "-f", "{p}")
+def collect(target=TARGET):
+    tree = cargo("tree", "-p", "files-explorer", "--target", target, "-e", "normal", "--prefix", "none", "-f", "{p}")
     # "name v1.2.3", and more after that for those of this repository.
     used = {tuple(line.split()[:2]) for line in tree.splitlines() if line and "(/" not in line and ":\\" not in line}
     packages = json.loads(cargo("metadata", "--format-version", "1"))["packages"]
@@ -58,8 +60,15 @@ def collect():
             text = "\n".join(line.rstrip() for line in file.read_text("utf-8", "replace").strip().splitlines())
             by_text.setdefault(text, []).append(name)
         if not found:
-            without.append((name, package["license"]))
-    for name, licence in without:
+            without.append((name, package["license"], package["authors"]))
+    for name, licence, authors in without:
+        if licence == "MIT":
+            # That of Files Explorer is the same, but for who it is from.
+            who = ", ".join(a.split(" <")[0] for a in authors) or f"the authors of {name.split()[0]}"
+            text = (HERE.parent / "LICENSE").read_text("utf-8").strip()
+            text = "\n".join(f"Copyright (c) {who}" if l.startswith("Copyright") else l for l in text.splitlines())
+            by_text.setdefault(text, []).append(name)
+            continue
         start = next((start for key, start in SAME.items() if key in licence), None)
         text = next((t for t in by_text if start and t.lstrip("# ").startswith(start)), None)
         if not text:
@@ -74,6 +83,10 @@ def collect():
 
 
 def main():
+    if "--mac" in sys.argv:
+        result, count, _ = collect(MAC)
+        pathlib.Path(sys.argv[-1]).write_text(result, "utf-8")
+        return print(f"{count} packages")
     result, count, without = collect()
     if "--check" in sys.argv:
         if not RESULT.exists() or RESULT.read_text("utf-8") != result:

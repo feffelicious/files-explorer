@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Files Explorer</string>
+	<key>CFBundleDisplayName</key>
+	<string>Files Explorer</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.feffelicious.files-explorer</string>
+	<key>CFBundleExecutable</key>
+	<string>files-explorer</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>VERSION</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Open source, under the MIT licence</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>To see how much space the files there take up. It reads only names, sizes and dates.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>To see how much space the files there take up. It reads only names, sizes and dates.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>To see how much space the files there take up. It reads only names, sizes and dates.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>To see how much space the files there take up. It reads only names, sizes and dates.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>To see how much space the files there take up. It reads only names, sizes and dates.</string>
+</dict>
+</plist>
