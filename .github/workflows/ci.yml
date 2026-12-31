@@ -233,9 +233,10 @@ jobs:
       - name: Make drives
         shell: pwsh
         run: |
-          foreach ($drive in @('V', 'ntfs'), @('X', 'exfat')) {
+          # ReFS is what a Dev Drive has. There, numbers of files are longer.
+          foreach ($drive in @('V', 'ntfs'), @('X', 'exfat'), @('R', 'refs')) {
             @(
-              "create vdisk file=$env:RUNNER_TEMP\$($drive[1]).vhdx maximum=8192 type=expandable"
+              "create vdisk file=$env:RUNNER_TEMP\$($drive[1]).vhdx maximum=65536 type=expandable"
               'attach vdisk', 'create partition primary', "format fs=$($drive[1]) quick label=test"
               "assign letter=$($drive[0])"
             ) | Set-Content script.txt
@@ -245,7 +246,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = $false
-          foreach ($what in @('V:\', 'V:\'), @('X:\', 'X:\'), @('C:\Users', $env:TEMP)) {
+          foreach ($what in @('V:\', 'V:\'), @('X:\', 'X:\'), @('R:\', 'R:\'), @('C:\Users', $env:TEMP)) {
             Remove-Item out.txt, code.txt -ErrorAction Ignore
             @(
               '@whoami /groups | findstr /c:"S-1-5-32-544" > out.txt'

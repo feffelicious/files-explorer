@@ -134,3 +134,76 @@ fn folders_that_changed_give_the_same_as_a_new_scan() {
         }
     });
 }
+
+/// A small model, and what follows it. Gives the paths that are asked for.
+struct Small {
+    model: Model,
+    tree: Tree,
+    live: Live,
+    next: Arc<AtomicU32>,
+}
+
+impl Small {
+    fn new(make: impl FnOnce(&mut Model)) -> Self {
+        let mut model = Model::new(1);
+        make(&mut model);
+        let next = Arc::new(AtomicU32::new(FIRST_USER_RECORD));
+        let tree = model.walk(true, &next);
+        Self { live: Live::new(&tree), model, tree, next }
+    }
+
+    fn look(&mut self, folders: &[(u32, bool)]) -> Vec<(String, bool)> {
+        let seen = look(&self.model, folders, true, &self.next);
+        self.apply(&seen)
+    }
+
+    fn apply(&mut self, seen: &Seen) -> Vec<(String, bool)> {
+        let (_, asks) = self.live.look(&mut self.tree, seen);
+        check(&self.tree);
+        asks.into_iter().map(|a| (String::from_utf8(a.path).unwrap(), a.deep)).collect()
+    }
+
+    /// Without the folders that every model has.
+    fn paths(&self) -> Vec<String> {
+        let own = |p: &String| !p.is_empty() && !p.starts_with("/Windows");
+        contents(&self.tree).into_keys().filter(own).collect()
+    }
+}
+
+#[test]
+fn someone_has_to_look_into_new_folders() {
+    let mut s = Small::new(|_| {});
+    let a = s.model.create(ROOT_RECORD, "a", true, 0);
+    let b = s.model.create(a, "b", true, 0);
+    s.model.create(b, "file", false, 5000);
+    assert_eq!(s.look(&[(ROOT_RECORD, false)]), [("a".to_owned(), true)]);
+    assert_eq!(s.paths(), ["/a"]);
+    // Whoever looks deeply comes to all of it by themselves.
+    assert_eq!(s.look(&[(a, true)]), []);
+    assert_eq!(s.paths(), ["/a", "/a/b", "/a/b/file"]);
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_any_more_keeps_what_was_known() {
+    let mut folders = (0, 0);
+    let mut s = Small::new(|m| {
+        folders = (m.create(ROOT_RECORD, "a", true, 0), m.create(ROOT_RECORD, "b", true, 0));
+        m.create(folders.0, "file", false, 5000);
+    });
+    let refused = SeenFolder { path: b"a".to_vec(), ..SeenFolder::default() };
+    let seen = Seen { folders: vec![refused], next: s.next.clone(), ..Seen::default() };
+    for _ in 0..2 {
+        assert_eq!(s.apply(&seen), []);
+        assert_eq!(s.paths(), ["/a", "/a/file", "/b"]);
+        let names: Vec<_> = s.tree.unreadable.iter().map(|&n| s.tree.name(n)).collect();
+        assert_eq!(names, [b"a"]);
+    }
+    // It can be read again.
+    s.look(&[(folders.0, false)]);
+    assert!(s.tree.unreadable.is_empty());
+    s.apply(&seen);
+    s.model.delete(folders.0);
+    s.look(&[(ROOT_RECORD, false)]);
+    assert_eq!(s.paths(), ["/b"]);
+    assert!(s.tree.unreadable.is_empty(), "it is gone");
+}
