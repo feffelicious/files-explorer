@@ -166,7 +166,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 ### 5.7 Changes over time
 
 - **U32** "Changes" stands next to the map and the lists. It says how much more or less the folder that is shown takes up than at an earlier time, and lists what made the difference, the largest first. At first that is the time closest to a week ago. A list has the others.
-- **U33** The list goes down to what explains a change: to the one file in a folder that grew, but to the folder if many things in it did. A last line says what the smaller changes add up to, so that everything together is always the whole difference.
+- **U33** The list goes down to what explains a change: to the file in a folder that grew, or the few files, but to the folder if many things in it did. A last line says what the smaller changes add up to, so that everything together is always the whole difference.
 - **U34** Each row has the size then and now, and a bar to the right for more and to the left for less. Instead of a size it can say that something is new, deleted or moved. Something that was renamed or moved to another folder is recognised, and both rows say where it was or is.
 - **U35** A line shows how large the folder was at each of these times. The part since the chosen one stands out. A click on it chooses another time.
 - **U36** The summary has the same difference in one line, in every view, which leads to the list.

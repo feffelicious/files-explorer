@@ -10,6 +10,8 @@ use std::collections::{BinaryHeap, HashMap};
 /// Of what has changed in a folder, what is less than one part in so many of
 /// it is not listed by itself.
 const SMALL: u64 = 200;
+/// So many files can stand for the folder that they are in.
+const FEW: usize = 6;
 
 /// Something that takes up more or less space than before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,26 +220,52 @@ fn look_into(then: &Tree, now: &Tree, least: u64, at: usize, pairs: &mut Vec<Pai
 /// Goes down from the first pair to what makes the difference.
 fn explain(pairs: &[Pair], items: &[Item], (then, now): (&Tree, &Tree), least: u64) -> Vec<Change> {
     let floor = least.max(items[0].moves / SMALL);
+    let inside = |at: usize| items[at].pair.map_or(0..0, |p| pairs[p].from..pairs[p].to);
+    let is_folder = |i: usize| {
+        let c = items[i].change;
+        c.now.is_some_and(|n| now.is_dir(n)) || c.then.is_some_and(|n| then.is_dir(n))
+    };
     let mut list = Vec::new();
     let mut todo = BinaryHeap::from([(items[0].moves, 0)]);
     while let Some((_, at)) = todo.pop() {
         let item = &items[at];
-        let inside = item.pair.map_or(0..0, |p| pairs[p].from..pairs[p].to);
-        // One of many files does not say more than the folder that they are in.
-        let counts = |i: &usize| {
-            let part = &items[*i];
-            let is_folder = part.change.now.is_some_and(|n| now.is_dir(n))
-                || part.change.then.is_some_and(|n| then.is_dir(n));
-            part.moves >= if is_folder { floor } else { floor.max(item.moves / 4) }
-        };
-        let told: u64 = inside.clone().filter(counts).map(|i| items[i].moves).sum();
+        let large = || inside(at).filter(|&i| items[i].moves >= floor);
+        // One of many files does not say more than the folder that they are in,
+        // but a few of them do.
+        let mut files: Vec<u64> = large().filter(|&i| !is_folder(i)).map(|i| items[i].moves).collect();
+        files.sort_unstable_by(|a, b| b.cmp(a));
+        let told: u64 = large().filter(|&i| is_folder(i)).map(|i| items[i].moves).sum::<u64>()
+            + files.iter().take(FEW).sum::<u64>();
         if at == 0 || told > item.moves / 4 * 3 {
-            todo.extend(inside.filter(|&i| items[i].moves >= floor).map(|i| (items[i].moves, i)));
+            todo.extend(large().map(|i| (items[i].moves, i)));
         } else if item.change.more().unsigned_abs() >= floor {
-            list.push(item.change);
+            list.push(match item.change {
+                c @ Change { then: None, now: Some(n), .. } => {
+                    let n = only_file(now, n);
+                    Change { now: Some(n), after: now.allocated[n as usize], ..c }
+                }
+                c @ Change { then: Some(t), now: None, .. } => {
+                    let t = only_file(then, t);
+                    Change { then: Some(t), before: then.allocated[t as usize], ..c }
+                }
+                c => c,
+            });
         }
     }
     list
+}
+
+/// The file that is as good as everything in a folder, or the folder if there is none.
+fn only_file(tree: &Tree, folder: u32) -> u32 {
+    let mut at = folder;
+    while tree.is_dir(at) {
+        let most = tree.allocated[at as usize] / 10 * 9;
+        match tree.children(at).find(|&c| tree.allocated[c as usize] > most && !tree.is_gone(c)) {
+            Some(c) => at = c,
+            None => return folder,
+        }
+    }
+    at
 }
 
 /// Finds out what is not new or gone, but only somewhere else.
@@ -381,6 +409,33 @@ mod tests {
         assert_eq!((inside.before, inside.list.len()), (None, 9));
         assert!(inside.list.iter().all(|c| c.moved.is_none() && c.before == 0));
         assert_eq!(compare(&now, &now, now.root, MB).list, []);
+    }
+
+    #[test]
+    fn a_few_files_say_more_than_their_folder() {
+        let mut m = Model::new(1);
+        let place = m.create(fx_ntfs::ROOT_RECORD, "Work", true, 0);
+        let [old, moving, growing] = [("old film", 1500), ("moving", 900), ("growing", 400)]
+            .map(|(n, mb)| m.create(place, n, false, mb * MB));
+        let then = m.tree();
+        m.delete(old);
+        m.create(place, "new game", false, 4000 * MB);
+        let deep = m.create(place, "deep", true, 0);
+        let deeper = m.create(deep, "deeper", true, 0);
+        m.rename(moving, deeper, "moved");
+        m.resize(growing, 1000 * MB);
+        let now = m.tree();
+        assert_eq!(
+            told(&then, &now, &compare(&then, &now, now.root, MB)),
+            [
+                "Work/new game +4000 new",
+                "Work/old film -1500",
+                "Work/moving -900 to Work/deep/deeper/moved",
+                // The new folders are only there for this one.
+                "Work/deep/deeper/moved +900 from Work/moving",
+                "Work/growing +600",
+            ]
+        );
     }
 
     #[test]
