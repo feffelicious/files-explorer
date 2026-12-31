@@ -121,6 +121,15 @@ main() {
   click 700 500 control
   picture control-click
   press $escape
+  press s 'command down'
+  sleep 2
+  picture save
+  press $enter
+  sleep 3
+  picture saved
+  table=$(find "$HOME" -maxdepth 2 -name '*.csv' -newer "$place" 2> /dev/null | head -1)
+  head -4 "$table" || complain 'there is no table'
+  rm -f "$table"
   press e 'command down'
   sleep 2
   picture finder
