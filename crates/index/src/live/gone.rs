@@ -368,9 +368,28 @@ impl Live {
     /// How much is in the Recycle Bin that the tree does not have there, as
     /// nobody has told about it.
     pub fn only_marked(&self, tree: &Tree) -> u64 {
+        self.marks_alone().filter_map(|place| tree.gone.get(&place)).map(|was| was.allocated).sum()
+    }
+
+    /// The places of those files and folders.
+    pub fn marks_alone(&self) -> impl Iterator<Item = u32> {
         let marks = self.kept.iter().flat_map(|kept| &kept.recycled);
-        let unknown = marks.filter(|(record, _)| self.node(**record).is_none());
-        unknown.filter_map(|(_, place)| tree.gone.get(place)).map(|was| was.allocated).sum()
+        marks.filter(|(record, _)| self.node(**record).is_none()).map(|(_, &place)| place)
+    }
+
+    /// Some of them are not in the Recycle Bin any more, but deleted.
+    pub fn emptied(&mut self, tree: &mut Tree, places: &[u32]) -> Applied {
+        let mut applied = Applied::default();
+        for place in places {
+            let Some(gone) = tree.gone.get_mut(place) else { continue };
+            gone.recycled = false;
+            if let Some(kept) = &mut self.kept {
+                kept.recycled.remove(&gone.record);
+            }
+            applied.changed.push(*place);
+            applied.folders.push(tree.parent[*place as usize]);
+        }
+        applied
     }
 }
 

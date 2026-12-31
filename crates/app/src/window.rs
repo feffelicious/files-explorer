@@ -234,6 +234,9 @@ pub struct Window {
     moved: Vec<u32>,
     /// The same by path, until it shows that they are gone, and since when.
     leaving: Vec<(Vec<u16>, Instant)>,
+    /// When this last looked whether they are still in the Trash.
+    #[cfg(target_os = "macos")]
+    looked: Option<Instant>,
     /// Why it has to be read again, if so.
     pub again: Option<&'static str>,
     /// If it was opened from what was kept from an earlier time.
@@ -281,6 +284,8 @@ impl Window {
             own: None,
             moved: Vec::new(),
             leaving: Vec::new(),
+            #[cfg(target_os = "macos")]
+            looked: None,
             again: None,
             as_of: stored.as_ref().map_or_else(SystemTime::now, |s| s.as_of),
             scanned: stored.as_ref().map_or_else(SystemTime::now, |s| s.scanned),
@@ -383,6 +388,34 @@ impl Window {
             }
             false
         });
+    }
+
+    /// Finds what the user has moved to the Trash and somebody has deleted from
+    /// there. The app may not be allowed to look into it, so nobody else tells.
+    #[cfg(target_os = "macos")]
+    fn see_emptied(&mut self, ctx: &egui::Context) {
+        const EVERY: Duration = Duration::from_secs(2);
+        if self.moved_unseen() == 0 {
+            return;
+        }
+        ctx.request_repaint_after(EVERY);
+        if self.looked.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let whole = &self.whole;
+        let live = match &mut self.follow {
+            Some(follow) => Some(&mut follow.live),
+            None => self.own.as_mut(),
+        };
+        let Some(live) = live else { return };
+        let is_gone = |&n: &u32| whole.wide_path(n).is_some_and(|path| fx_shell::has_left_trash(&path));
+        let places: Vec<u32> = live.marks_alone().filter(is_gone).collect();
+        if !places.is_empty()
+            && let Some(news) = disk::emptied(&mut self.whole, &mut self.disk, live, &places)
+        {
+            self.tell(&news);
+        }
     }
 
     /// Everything there is, without the search.
@@ -499,6 +532,8 @@ impl Window {
         if self.mark_moved() {
             self.apply(ctx);
             self.see_off();
+            #[cfg(target_os = "macos")]
+            self.see_emptied(ctx);
             if !self.moved.is_empty() {
                 ctx.request_repaint();
             }

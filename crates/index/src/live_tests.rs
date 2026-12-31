@@ -491,6 +491,7 @@ fn recycling_works_without_news() {
     let both = [nodes[0], d.at("same film.mp4").unwrap()];
     assert_eq!(d.live.freed(&d.tree, &both), (both.map(bytes).iter().sum(), 0));
     assert!(d.live.freed(&d.tree, &both).0 >= BIG);
+    let trip = bytes(nodes[1]);
     let applied = d.live.recycle(&mut d.tree, &nodes);
     check(&d.tree);
     check_gone(&d.tree, &d.live);
@@ -501,4 +502,12 @@ fn recycling_works_without_news() {
     let other = d.at("same film.mp4").unwrap() as usize;
     assert_eq!((d.tree.size[other], d.tree.files[other]), (BIG, 1));
     assert_eq!(d.total(), before - size);
+    // They are in the Recycle Bin, until somebody finds out that they are not.
+    assert_eq!(d.live.only_marked(&d.tree), trip);
+    let places: Vec<u32> = d.live.marks_alone().filter(|n| d.tree.gone[n].folder).collect();
+    let applied = d.live.emptied(&mut d.tree, &places);
+    check_gone(&d.tree, &d.live);
+    assert_eq!(applied.changed, places);
+    assert!(d.gone("Anna/trip").is_some_and(|g| !g.recycled && g.size == size));
+    assert_eq!((d.live.only_marked(&d.tree), d.total()), (0, before - size));
 }

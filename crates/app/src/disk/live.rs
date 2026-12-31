@@ -86,6 +86,17 @@ pub fn recycle(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, live: &mut Live, no
     change(whole, shown, None, |tree| live.recycle(tree, nodes))
 }
 
+/// The same for what has been deleted from there since.
+#[cfg(target_os = "macos")]
+pub fn emptied(
+    whole: &mut Arc<Disk>,
+    shown: &mut Arc<Disk>,
+    live: &mut Live,
+    places: &[u32],
+) -> Option<News> {
+    change(whole, shown, None, |tree| live.emptied(tree, places))
+}
+
 fn change(
     whole: &mut Arc<Disk>,
     shown: &mut Arc<Disk>,

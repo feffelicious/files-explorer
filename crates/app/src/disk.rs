@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 mod live;
+#[cfg(target_os = "macos")]
+pub use live::emptied;
 pub use live::{News, apply, carry_over, fill, look, recycle};
 
 /// Age groups by last change, newest first.

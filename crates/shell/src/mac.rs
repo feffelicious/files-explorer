@@ -7,8 +7,10 @@ use objc2_app_kit::{NSPasteboard, NSPerformService, NSWorkspace};
 use objc2_foundation::{NSArray, NSError, NSFileManager, NSLocale, NSString, NSURL};
 use std::ffi::CString;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::Mutex;
 
 const FULL_DISK_ACCESS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 
@@ -110,6 +112,19 @@ pub fn bin_for(_: &[u16]) -> Option<Bin> {
     Some(Bin { capacity: u64::MAX, holds: 0 })
 }
 
+/// What was moved to the Trash since the app has started: where it was, and the
+/// numbers of its volume and of itself.
+static MOVED: Mutex<Vec<(Wide, u64, u64)>> = Mutex::new(Vec::new());
+
+/// Whether something that was moved to the Trash from here does not exist any
+/// more. Asks for its number, as the app may not be allowed to look into the Trash.
+pub fn has_left_trash(path: &[u16]) -> bool {
+    let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, volume, number)) = moved.iter().rev().find(|(from, ..)| from == path) else { return false };
+    let now = std::fs::symlink_metadata(format!("/.vol/{volume}/{number}"));
+    now.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
 /// Moves things to the Trash. If macOS cannot do that, they stay where they are:
 /// the function used here never deletes anything.
 pub fn recycle(items: &[Item]) -> Vec<Result<(), Refusal>> {
@@ -128,7 +143,9 @@ fn trash(item: &Item) -> Result<(), Refusal> {
     }
     let url = url(&path, item.is_dir).map_err(|_| Refusal::BadName)?;
     let result = NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None);
-    result.map_err(|e| why(&e))
+    result.map_err(|e| why(&e))?;
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).push((item.path.clone(), about.dev(), about.ino()));
+    Ok(())
 }
 
 fn why(error: &NSError) -> Refusal {

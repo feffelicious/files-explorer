@@ -1,7 +1,7 @@
 //! With the real Finder and the real Trash. Uses only files that it makes itself.
 #![cfg(target_os = "macos")]
 
-use fx_shell::{Item, Refusal, recycle};
+use fx_shell::{Item, Refusal, has_left_trash, recycle};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -59,9 +59,13 @@ fn files_and_folders_go_to_the_trash() {
     assert_eq!(fs::read_to_string(in_trash(&file)).unwrap(), "Räksmörgås 日本.txt");
     assert_eq!(fs::read_to_string(in_trash(&folder).join("inside.txt")).unwrap(), "still here");
     assert!(in_trash(&link).symlink_metadata().unwrap().is_symlink());
+    // They exist until the Trash is emptied.
+    assert!(![&file, &folder, &link].iter().any(|p| has_left_trash(&wide(p))));
     fs::remove_file(in_trash(&file)).unwrap();
+    assert!(has_left_trash(&wide(&file)) && !has_left_trash(&wide(&folder)));
     fs::remove_file(in_trash(&link)).unwrap();
     fs::remove_dir_all(in_trash(&folder)).unwrap();
+    assert!(has_left_trash(&wide(&folder)) && !has_left_trash(&wide(&target)));
 }
 
 #[test]

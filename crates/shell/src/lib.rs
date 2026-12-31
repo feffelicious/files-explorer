@@ -136,8 +136,8 @@ pub use win::{
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    bin_for, browse, contrast, is_elevated, list_separator, open, open_recycle_bin, open_storage_settings,
-    properties, recycle, reveal,
+    bin_for, browse, contrast, has_left_trash, is_elevated, list_separator, open, open_recycle_bin,
+    open_storage_settings, properties, recycle, reveal,
 };
 
 #[cfg(not(any(windows, target_os = "macos")))]

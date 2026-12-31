@@ -37,6 +37,7 @@ The [spec](SPEC.md) plans for Windows only. This is a trial of how far the same 
 - **In use is more than all files.** Other volumes in the same space hold memory and what the Mac needs to start. The status bar leaves them out of "not accounted for" and names them in the explanation.
 - **Free space is what is really free.** Finder also counts what macOS would delete if it ran out of space, so it can show more.
 - **Only the Trash.** The app uses `trashItemAtURL`, which never deletes. If a disk has no Trash, or macOS refuses, the thing stays and the app says why. Tested with real files in `crates/shell/tests/mac.rs`.
+- **When the Trash is emptied.** Without Full Disk Access, the app may not look into the Trash, so macOS does not tell it what goes away there. It remembers the number of each thing it has moved, and asks every 2 seconds whether that number still exists. If not, the thing is no longer counted as something in the Trash. On other disks, the Trash is in a folder that cannot be listed, and the same works there if the disk is asked by number. If macOS refuses to answer, the thing stays counted.
 - **What must stay** is in `crates/shell/src/protect/mac.rs`: macOS itself, the folders that every user has, and single parts of a photo library or of a program, as one piece less can damage all of it.
 - **Get info** is a service that Finder offers to other programs. That way, the app needs no permission to control Finder.
 - **No administrator rights.** A few folders can only be read with them. They belong to macOS, and are counted as closed.
@@ -45,7 +46,7 @@ What is for the Mac only is in files of its own: `crates/*/src/mac*`, `crates/sh
 
 ## Measured
 
-On 2026-12-31, on GitHub's Macs: virtual ones with an M1 and macOS 26.7, whose disks are slow and shared. A real Mac should be faster, but nobody has measured that yet.
+On 2026-12-31, on GitHub's Macs: virtual ones with an M1 and macOS 26.7, whose disks are slow and shared. A MacBook Air with an M2 and macOS 26.7 read its whole disk, 2.96 million files and folders, in 24.1 s.
 
 | | Found | `du` |
 | --- | --- | --- |

@@ -162,8 +162,10 @@ main() {
   done
   picture two-in-trash
   [ -z "$(ls "$bin")" ] || complain 'not both are in the Trash'
-  stop
   rm -f "$HOME/.Trash/first.mp4" "$HOME/.Trash/second.mp4"
+  sleep 4
+  picture emptied
+  stop
   rmdir "$bin"
 
   # What macOS says the first time, if it takes the app for a download.
