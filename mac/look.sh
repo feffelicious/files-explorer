@@ -127,6 +127,16 @@ main() {
   sleep 1
   stop
   rm -r "$place"
+
+  # What macOS says the first time, if it takes the app for a download.
+  spctl --status
+  cp -R "$app" "$HOME/Applications/" 2> /dev/null || { mkdir -p "$HOME/Applications"; cp -R "$app" "$HOME/Applications/"; }
+  copy="$HOME/Applications/$(basename "$app")"
+  xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$copy"
+  spctl --assess --verbose "$copy" 2>&1
+  open "$copy" 2>&1
+  sleep 6
+  picture first-time
   exit $failed
 }
 

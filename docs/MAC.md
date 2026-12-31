@@ -15,7 +15,7 @@ The [spec](SPEC.md) plans for Windows only. This is a trial of how far the same 
 
 | | Why | What it would take |
 | --- | --- | --- |
-| Live changes | Not built. The status bar says "Not live" | FSEvents names the folders in which something has changed. Each of them is listed again and compared. The index can take changes already, but goes by record numbers, so it would have to be given the file numbers of macOS |
+| Live changes | Not built. The status bar says "Not live" | Less than it was. The Windows version is getting a way to follow folders without the journal of NTFS (`crates/volume/src/watch.rs`, not on `main` yet), of which only the part that listens is for Windows. A Mac needs one for FSEvents, which names the folders in which something has changed |
 | Opening at once the next time | Not built | The stored index works on any system. FSEvents can also tell what has changed since an earlier time, if the app keeps the last event number of the volume |
 | Changes over time | The view is hidden. It compares what was kept once a day | Comes nearly for free with the one above |
 | Clean up | The view is hidden. Its rules only know places on Windows | A second list of rules: `~/Library/Caches`, `DerivedData` and simulators of Xcode, Homebrew, old installers, backups of phones. Those for projects (`node_modules`, `target`) work on any system |
@@ -63,7 +63,18 @@ Time for `/Applications`, with 934,000 files and folders, on 3 to 5 cores:
 | 8 | 7.6 s | 12.7 s |
 | 12 | 7.0 s | 11.8 s |
 
-So folders are read at once, and by two threads for each core, but at least 12 and at most 24. The times differ a lot from run to run. In the app, the whole disk with 2.5 million files and folders took 45 s with fewer threads.
+So folders are read at once, and by two threads for each core, but at least 12 and at most 24. The times differ a lot from run to run. In the app, the whole disk with 2.5 million files and folders took 34 s, and 45 s with one thread for each core.
+
+## What to do next
+
+1. **Live changes**, as above. It is what is missed most, and most of the work is done elsewhere.
+2. **Clean up.** The view is there, so this is a list of rules and tests for them. Each rule has to be right, as people delete what it names.
+3. **Opening at once**, and **Changes** with it.
+4. **Updates**, only if the app is signed one day.
+
+## Opening it
+
+The app is not signed with an account at Apple, so macOS stops it the first time. On macOS 15, 26 and 27: try to open it, click Done, and then choose Open Anyway in System Settings, under Privacy & Security. The button is there for about an hour. On macOS 14 and older: Control-click the app and choose Open. From [Apple's guide](https://support.apple.com/guide/mac-help/mh40616/mac) and other pages, read on 2026-12-31. Files made on GitHub's machines are not marked as downloads, so these steps could not be tried there.
 
 ## Trying it on GitHub
 
