@@ -204,26 +204,14 @@ impl Cleanup {
         let list = Part::Cleanup.begin(ui, area, true);
         let here = view.at().unwrap_or(NONE);
         let at_group = self.at.filter(|(_, node)| *node == here).map(|a| a.0);
-        let rows = self.rows(found);
-        let find = |rows: &[Row], at_group: Option<Group>, node: u32| {
-            rows.iter().position(|row| match row {
-                Row::Level(_) => false,
-                Row::Group(group, ..) => at_group == Some(*group),
-                Row::Item(i) => at_group.is_none() && found[*i].node == node,
-            })
-        };
-        let mut current = find(&rows, at_group, here);
-        let mut moved = list.arrived && current.is_some();
-        let mut wish = self.keys(ui, &list, view, found, &rows, &mut current, &mut moved);
-
-        // Something may have been opened or closed.
-        let current = current.map(|i| match &rows[i] {
-            Row::Group(group, ..) => (Some(*group), NONE),
-            Row::Item(i) => (None, found[*i].node),
-            Row::Level(_) => (None, NONE),
+        let mut rows = self.rows(found);
+        let mut current = rows.iter().position(|row| match row {
+            Row::Level(_) => false,
+            Row::Group(group, ..) => at_group == Some(*group),
+            Row::Item(i) => at_group.is_none() && found[*i].node == here,
         });
-        let rows = self.rows(found);
-        let current = current.and_then(|(group, node)| find(&rows, group, node));
+        let mut moved = list.arrived && current.is_some();
+        let mut wish = self.keys(ui, &list, view, found, &mut rows, &mut current, &mut moved);
         let room = (columns.size - 38.0).min(640.0);
         let abouts: Vec<Option<Arc<Galley>>> = rows
             .iter()
@@ -343,20 +331,19 @@ impl Cleanup {
         list: &List,
         view: &View,
         found: &[Found],
-        rows: &[Row],
+        rows: &mut Vec<Row>,
         current: &mut Option<usize>,
         moved: &mut bool,
     ) -> Option<Wish> {
         // Headings are no place to be.
-        let stops: Vec<usize> = (0..rows.len()).filter(|&i| !matches!(rows[i], Row::Level(_))).collect();
-        let mut keys = [&keys::STEPS[..], &[Key::Space, Key::ArrowLeft, Key::ArrowRight]].concat();
-        // For a file or a folder, that is the same as everywhere.
-        if current.is_some_and(|i| matches!(rows[i], Row::Group(..))) {
-            keys.push(Key::Enter);
-        }
+        let stops_in = |rows: &[Row]| -> Vec<usize> {
+            (0..rows.len()).filter(|&i| !matches!(rows[i], Row::Level(_))).collect()
+        };
+        let mut stops = stops_in(rows);
+        const OTHERS: [Key; 4] = [Key::Space, Key::ArrowLeft, Key::ArrowRight, Key::Enter];
         let mut wish = None;
         let mut last: Option<Action> = None;
-        for (key, held) in list.presses(ui, &keys) {
+        for (key, held) in list.presses(ui, &[&keys::STEPS[..], &OTHERS].concat()) {
             let at = current.and_then(|i| stops.iter().position(|&s| s == i));
             let page = keys::page(ui, 2.0 * ROW);
             if let Some(to) = keys::step(key, at, stops.len(), page) {
@@ -382,17 +369,17 @@ impl Cleanup {
                 }
                 continue;
             }
+            let mut changed = false;
             match (current.map(|i| &rows[i]), key) {
-                (Some(Row::Group(group, ..)), Key::ArrowRight) => {
-                    self.open.insert(*group);
-                }
-                (Some(Row::Group(group, ..)), Key::ArrowLeft) => {
-                    self.open.remove(group);
-                }
+                (Some(Row::Group(group, ..)), Key::ArrowRight) => changed = self.open.insert(*group),
+                (Some(Row::Group(group, ..)), Key::ArrowLeft) => changed = self.open.remove(group),
                 (Some(Row::Group(group, ..)), Key::Enter) if group.level() == Level::Windows => {
                     wish = Some(Wish::Settings);
                 }
-                (Some(Row::Group(group, ..)), Key::Enter) => self.toggle(*group),
+                (Some(Row::Group(group, ..)), Key::Enter) => {
+                    self.toggle(*group);
+                    changed = true;
+                }
                 (Some(Row::Group(group, from, to)), Key::Space) => {
                     let action = pick_all(view, &found[*from..*to], held);
                     self.at = Some((*group, last_of(&action).unwrap_or(NONE)));
@@ -409,7 +396,18 @@ impl Cleanup {
                     }
                 }
                 (Some(Row::Item(i)), Key::Space) => last = Some(view.press(found[*i].node, held)),
+                // For a file or a folder, that is the same as everywhere.
+                (_, Key::Enter) => {
+                    list.give_back(ui, key, held);
+                    break;
+                }
                 _ => {}
+            }
+            if changed {
+                // The next key may be in the same frame. The group itself stays where it is, as only
+                // what comes after it has moved.
+                *rows = self.rows(found);
+                stops = stops_in(rows);
             }
         }
         last.map(Wish::Do).or(wish)
