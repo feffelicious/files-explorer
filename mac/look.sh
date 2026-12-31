@@ -135,9 +135,12 @@ main() {
   copy="$HOME/Applications/$(basename "$app")"
   xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$copy"
   spctl --assess --verbose "$copy" 2>&1
-  open "$copy" 2>&1
-  sleep 6
+  # This waits for an answer, which nobody gives.
+  open "$copy" & asks=$!
+  sleep 8
   picture first-time
+  kill $asks
+  pkill -x files-explorer
   exit $failed
 }
 
