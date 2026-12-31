@@ -9,9 +9,12 @@ use crate::stored::{About, Store};
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, text_at};
 use crate::window::Window;
+use crate::words::{DRIVES, here};
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use fx_volume::drives::{Kind as DriveKind, Volume};
 use std::collections::HashSet;
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -20,8 +23,14 @@ const ROW: f32 = 84.0;
 /// How often to look for drives that were plugged in or removed.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
+#[cfg(target_os = "macos")]
+use crate::mac::volumes::{Id, made_up, real};
+/// Tells drives apart.
+#[cfg(not(target_os = "macos"))]
+type Id = char;
+
 struct Known {
-    letter: char,
+    letter: Id,
     kind: DriveKind,
     /// Nothing inside means that there is no disk in it, or that it does not answer.
     volume: Option<Option<Volume>>,
@@ -29,17 +38,20 @@ struct Known {
     about: Option<About>,
 }
 
-type News = (char, Option<Volume>, Option<About>);
+type News = (Id, Option<Volume>, Option<About>);
 
 pub struct Drives {
     made_up: Option<u32>,
     known: Vec<Known>,
     /// Slow drives must not be asked again and again.
-    waiting: HashSet<char>,
+    waiting: HashSet<Id>,
     send: Sender<News>,
     receive: Receiver<News>,
     looked: Option<Instant>,
 }
+
+/// Whether there is a dialog to choose a folder.
+const CAN_CHOOSE: bool = cfg!(any(windows, target_os = "macos"));
 
 pub enum Choice {
     Open(Target),
@@ -95,11 +107,25 @@ impl Drives {
         self.known.sort_by_key(|k| (k.kind == DriveKind::Network, k.letter));
     }
 
-    fn target(&self, letter: char) -> Target {
+    #[cfg(not(target_os = "macos"))]
+    fn target(&self, known: &Known) -> Target {
+        let letter = known.letter;
         match self.made_up {
             Some(files) if letter == 'C' => Target::MadeUp(files),
             Some(_) => Target::MadeUp(60_000 + u32::from(letter)),
             None => Target::Drive(letter),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn target(&self, known: &Known) -> Target {
+        match self.made_up {
+            Some(files) if known.letter == Path::new(made_up::FIRST) => Target::MadeUp(files),
+            Some(_) => Target::MadeUp(60_000 + known.letter.as_os_str().len() as u32),
+            None => {
+                let name = known.volume.iter().flatten().map(|v| v.label.clone()).next();
+                Target::Volume { at: known.letter.to_owned(), name: name.unwrap_or_default() }
+            }
         }
     }
 
@@ -113,7 +139,7 @@ impl Drives {
             let sizes = self.known.iter().filter_map(|k| Some(k.volume.as_ref()?.as_ref()?.capacity));
             let largest = sizes.max().unwrap_or(1);
             for known in &self.known {
-                let target = self.target(known.letter);
+                let target = self.target(known);
                 let window = windows.iter().find(|w| w.target == target);
                 let job = job.filter(|j| j.target == target);
                 if drive_row(ui, known, largest, window, job, palette).clicked() {
@@ -134,11 +160,10 @@ impl Drives {
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                if cfg!(windows) && ui.button("Choose a folder").clicked() {
+                if CAN_CHOOSE && ui.button("Choose a folder").clicked() {
                     choice = Some(Choice::PickFolder);
                 }
-                let hint =
-                    if cfg!(windows) { "or drop one here" } else { "Drop a folder here to look at it" };
+                let hint = if CAN_CHOOSE { "or drop one here" } else { "Drop a folder here to look at it" };
                 ui.label(RichText::new(hint).color(palette.quiet));
             });
         });
@@ -188,13 +213,17 @@ fn drive_row(
     let volume = known.volume.as_ref().and_then(Option::as_ref);
     let name = match (volume.map(|v| v.label.as_str()), known.kind) {
         (Some(label), _) if !label.is_empty() => label,
-        (_, DriveKind::Fixed) => "Local disk",
-        (_, DriveKind::Removable) => "Removable drive",
-        (_, DriveKind::Network) => "Network drive",
+        (_, DriveKind::Fixed) => here!("Local disk", "Startup disk"),
+        (_, DriveKind::Removable) => here!("Removable drive", "External disk"),
+        (_, DriveKind::Network) => here!("Network drive", "Network disk"),
         (_, DriveKind::Optical) => "Disc drive",
         (_, DriveKind::Memory) => "RAM disk",
     };
+    #[cfg(not(target_os = "macos"))]
     let label = format!("{name} ({}:)", known.letter);
+    // Two disks can have the same name.
+    #[cfg(target_os = "macos")]
+    let label = format!("{name}, {}", known.letter.display());
     let (rect, response) = row(ui, ROW, volume.is_some(), &label, palette);
     let painter = ui.painter();
     let left = rect.left() + 48.0;
@@ -203,7 +232,10 @@ fn drive_row(
     let write = |x: f32, y: f32, align, text: &str, font, color| {
         text_at(painter, pos2(x, y), align, painter.layout_no_wrap(text.to_owned(), font, color), color);
     };
+    #[cfg(not(target_os = "macos"))]
     write(rect.left(), first, Align2::LEFT_CENTER, &format!("{}:", known.letter), theme::strong(18.0), ink);
+    #[cfg(target_os = "macos")]
+    disk_mark(painter, pos2(rect.left() + 14.0, first), ink);
     let width = rect.width() * 0.55;
     text_at(
         painter,
@@ -262,6 +294,16 @@ fn drive_row(
     write(left, second, Align2::LEFT_CENTER, &state, small.clone(), palette.quiet);
     write(rect.right(), second, Align2::RIGHT_CENTER, &volume.file_system, small, palette.quiet);
     response
+}
+
+/// A small picture of a disk, in place of a letter.
+#[cfg(target_os = "macos")]
+fn disk_mark(painter: &egui::Painter, middle: egui::Pos2, ink: Color32) {
+    let line = egui::Stroke::new(1.4, ink);
+    let case = Rect::from_center_size(middle, vec2(24.0, 17.0));
+    painter.rect_stroke(case, 3.5, line, egui::StrokeKind::Inside);
+    painter.hline(case.x_range().shrink(1.0), case.bottom() - 6.5, line);
+    painter.circle_filled(pos2(case.right() - 5.0, case.bottom() - 3.4), 1.2, ink);
 }
 
 /// The two types that take up most, in words. Nothing if they are less than half of it.
@@ -414,7 +456,7 @@ pub fn failed(ui: &mut Ui, target: &Target, why: &str) -> Option<After> {
             if ui.button("Try again").clicked() {
                 after = Some(After::Again);
             }
-            if ui.button("Back to all drives").clicked() {
+            if ui.button(format!("Back to all {}", DRIVES.to_lowercase())).clicked() {
                 after = Some(After::Back);
             }
         });
@@ -427,7 +469,7 @@ mod real {
     pub use fx_volume::drives::{letters, volume};
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod real {
     use super::{DriveKind, Volume};
 
@@ -441,6 +483,7 @@ mod real {
 }
 
 /// For screenshots, and for working on the design without Windows.
+#[cfg(not(target_os = "macos"))]
 mod made_up {
     use super::{DriveKind, Volume};
 

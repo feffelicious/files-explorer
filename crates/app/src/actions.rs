@@ -9,6 +9,7 @@ use crate::start;
 use crate::theme::{self, Palette};
 use crate::treemap::{clipped, clipped_as};
 use crate::window::{Window, tops};
+use crate::words::{BIN, LINE_END, here};
 use eframe::egui::{
     self, Align, Button, Key, KeyboardShortcut, Layout, Modifiers, Popup, RichText, Ui, vec2,
 };
@@ -21,6 +22,9 @@ use std::time::{Duration, Instant};
 const LISTED: usize = 6;
 /// For how long to say that all went well.
 const GOOD_NEWS: Duration = Duration::from_secs(20);
+const SHOW: &str = here!("Show in Explorer", "Show in Finder");
+const MOVE: &str = here!("Move to Recycle Bin", "Move to Trash");
+const OPEN_BIN: &str = here!("Open Recycle Bin", "Open Trash");
 /// The Recycle Bin of a made-up drive.
 const PRETENDED: Bin = Bin { capacity: 40_000_000_000, holds: 4_000_000_000 };
 
@@ -49,8 +53,11 @@ impl Command {
         KeyboardShortcut::new(modifiers, key)
     }
 
-    /// As Windows writes them.
+    /// As the system writes them.
     fn keys_text(self) -> &'static str {
+        #[cfg(target_os = "macos")]
+        return crate::mac::keys_text(self);
+        #[cfg(not(target_os = "macos"))]
         match self {
             Command::Open => "Enter",
             Command::Reveal => "Ctrl+E",
@@ -183,7 +190,7 @@ impl Actions {
         let disk = w.whole();
         if let Some(was) = disk.was(node) {
             return Some(if was.recycled {
-                "It is in the Recycle Bin already."
+                here!("It is in the Recycle Bin already.", "It is in the Trash already.")
             } else {
                 "It is deleted already."
             });
@@ -194,7 +201,7 @@ impl Actions {
         if node == disk.tree.root {
             return Some(match w.target {
                 Target::Folder(_) => "This is all that was scanned. Scan the folder above to delete it.",
-                _ => "This is the whole drive.",
+                _ => here!("This is the whole drive.", "This is the whole disk."),
             });
         }
         let usual;
@@ -206,6 +213,9 @@ impl Actions {
         };
         if let Some(why) = protect::reason(&path, known) {
             return Some(why);
+        }
+        if disk.separator() == '/' {
+            return None;
         }
         let (_, names) = fx_shell::split(&path);
         (!names.iter().all(|n| fx_shell::is_plain(n))).then_some("Windows cannot handle its name.")
@@ -238,10 +248,14 @@ impl Actions {
             return if w.view.count() == 1 { first } else { Some("All of these have to stay.") };
         }
         if let Some(was) = disk.was(lead) {
-            return Some(if was.recycled { "It is in the Recycle Bin." } else { "It is deleted." });
+            return Some(if was.recycled {
+                here!("It is in the Recycle Bin.", "It is in the Trash.")
+            } else {
+                "It is deleted."
+            });
         }
         if is_made_up(&w.target) {
-            return Some("This drive is only made up.");
+            return Some(here!("This drive is only made up.", "This disk is only made up."));
         }
         disk.wide_path(lead).is_none().then_some("This is a part of the file system itself.")
     }
@@ -288,11 +302,11 @@ impl Actions {
                 let label = match command {
                     Command::Open if is_folder => "Look inside",
                     Command::Open => "Open",
-                    Command::Reveal => "Show in Explorer",
+                    Command::Reveal => SHOW,
                     Command::Copy if w.view.count() > 1 => "Copy paths",
                     Command::Copy => "Copy path",
-                    Command::Properties => "Properties",
-                    Command::Recycle => "Move to Recycle Bin",
+                    Command::Properties => here!("Properties", "Get info"),
+                    Command::Recycle => MOVE,
                 };
                 if matches!(command, Command::Recycle | Command::Properties) {
                     ui.separator();
@@ -350,14 +364,12 @@ impl Actions {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.spacing_mut().button_padding.x = 7.0;
             if disk.was(lead).is_some_and(|w| w.recycled) && !is_made_up(&w.target) {
-                if ui.button("Open Recycle Bin").clicked() {
+                if ui.button(OPEN_BIN).clicked() {
                     self.open_bin(ui.ctx());
                 }
                 return;
             }
-            for (command, label) in
-                [(Command::Reveal, "Show in Explorer"), (Command::Recycle, "Move to Recycle Bin")]
-            {
+            for (command, label) in [(Command::Reveal, SHOW), (Command::Recycle, MOVE)] {
                 let why = self.why_not(w, command);
                 let mut response = ui.add_enabled(why.is_none(), Button::new(label));
                 response = match why {
@@ -388,7 +400,7 @@ impl Actions {
             Command::Open if disk.is_folder(lead) => w.act(crate::Action::Go(lead)),
             Command::Copy => {
                 let paths: Vec<String> = w.view.chosen().map(|n| disk.path(n)).collect();
-                ctx.copy_text(paths.join("\r\n"));
+                ctx.copy_text(paths.join(LINE_END));
             }
             Command::Recycle => {
                 let (send, bin) = channel();
@@ -430,10 +442,11 @@ impl Actions {
             let Some(first) = paths.first() else { return };
             let (result, what) = match command {
                 // The root of a drive is in no folder.
-                Command::Reveal if fx_shell::split(first).1.is_empty() => {
-                    (fx_shell::open(&[first, &[u16::from(b'\\')][..]].concat()), "shown in Explorer")
-                }
-                Command::Reveal => (fx_shell::reveal(&paths), "shown in Explorer"),
+                Command::Reveal if cfg!(windows) && fx_shell::split(first).1.is_empty() => (
+                    fx_shell::open(&[first, &[u16::from(b'\\')][..]].concat()),
+                    here!("shown in Explorer", "shown in Finder"),
+                ),
+                Command::Reveal => (fx_shell::reveal(&paths), here!("shown in Explorer", "shown in Finder")),
                 Command::Properties => (fx_shell::properties(first), "looked up"),
                 _ => (fx_shell::open(first), "opened"),
             };
@@ -445,12 +458,16 @@ impl Actions {
     }
 
     fn open_bin(&self, ctx: &egui::Context) {
-        self.open_in_windows(ctx, "The Recycle Bin", fx_shell::open_recycle_bin);
+        self.open_in_windows(ctx, here!("The Recycle Bin", "The Trash"), fx_shell::open_recycle_bin);
     }
 
     /// Where Windows removes what it does not need any more.
     pub fn open_storage_settings(&self, ctx: &egui::Context) {
-        self.open_in_windows(ctx, "The storage settings of Windows", fx_shell::open_storage_settings);
+        self.open_in_windows(
+            ctx,
+            here!("The storage settings of Windows", "System Settings"),
+            fx_shell::open_storage_settings,
+        );
     }
 
     fn open_in_windows(&self, ctx: &egui::Context, what: &'static str, open: fn() -> std::io::Result<()>) {
@@ -550,7 +567,7 @@ impl Actions {
             let title = if plan.items.is_empty() {
                 "Nothing here can be moved".to_owned()
             } else {
-                format!("Move {} to the Recycle Bin?", called(&plan.items))
+                format!("Move {} to the {BIN}?", called(&plan.items))
             };
             headline(ui, &title);
             for i in plan.items.iter().take(LISTED) {
@@ -580,7 +597,7 @@ impl Actions {
                 let mut moves = false;
                 if !plan.items.is_empty() {
                     let ink = theme::ink_on(palette.accent);
-                    let label = RichText::new("Move to Recycle Bin").color(ink);
+                    let label = RichText::new(MOVE).color(ink);
                     let button = ui.add(Button::new(label).fill(palette.accent));
                     if first_look {
                         button.request_focus();
@@ -666,10 +683,10 @@ impl Actions {
             (n, []) => {
                 let are = if n == 1 { "is" } else { "are" };
 
-                format!("{only} {are} in the Recycle Bin.{frees}")
+                format!("{only} {are} in the {BIN}.{frees}")
             }
             (n, _) => format!(
-                "{} of {} items went to the Recycle Bin.{frees}",
+                "{} of {} items went to the {BIN}.{frees}",
                 count_text(n as u64),
                 count_text(all as u64)
             ),
@@ -720,17 +737,17 @@ impl Actions {
         };
         if let Some(moving) = &self.moving {
             ui.add(egui::Spinner::new().size(14.0).color(palette.quiet));
-            line(ui, &format!("Moving {} to the Recycle Bin", called(&moving.plan.items)), most);
+            line(ui, &format!("Moving {} to the {BIN}", called(&moving.plan.items)), most);
             return;
         }
         let Some(outcome) = &self.outcome else { return };
         let mut buttons = Vec::new();
         if outcome.any_moved {
-            buttons.push(("Open Recycle Bin", Press::Bin));
+            buttons.push((OPEN_BIN, Press::Bin));
         }
         match &outcome.failed[..] {
             [] => {}
-            [_] if !outcome.any_moved => buttons.push(("Show in Explorer", Press::Reveal(0))),
+            [_] if !outcome.any_moved => buttons.push((SHOW, Press::Reveal(0))),
             _ => buttons.push(("Why?", Press::Details)),
         }
         buttons.push(("Hide", Press::Hide));
@@ -773,7 +790,7 @@ impl Actions {
                     listed(ui, palette, &chosen.name, &chosen.place, &size_text(chosen.bytes));
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Show in Explorer").clicked() {
+                            if ui.button(SHOW).clicked() {
                                 pressed = Some(Press::Reveal(i));
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -820,8 +837,8 @@ impl Plan {
             facts.push(which);
         }
         facts.push(match self.freed {
-            0 => "Emptying the Recycle Bin frees no space.".to_owned(),
-            bytes => format!("Emptying the Recycle Bin then frees {}.", size_text(bytes)),
+            0 => format!("Emptying the {BIN} frees no space."),
+            bytes => format!("Emptying the {BIN} then frees {}.", size_text(bytes)),
         });
         if self.full {
             facts.push(
@@ -981,7 +998,9 @@ mod tests {
         wait(&mut actions, &mut w, |a| a.outcome.is_some());
         let outcome = actions.outcome.as_ref().unwrap();
         assert!(
-            outcome.any_moved && outcome.failed.is_empty() && outcome.text.contains("is in the Recycle Bin")
+            outcome.any_moved
+                && outcome.failed.is_empty()
+                && outcome.text.contains(&format!("is in the {BIN}"))
         );
         w.update(&ctx);
         assert_eq!(w.disk.bytes(w.disk.tree.root), before - bytes);

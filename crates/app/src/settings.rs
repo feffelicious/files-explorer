@@ -6,6 +6,7 @@ use crate::start;
 use crate::stored::Store;
 use crate::theme;
 use crate::update::Updates;
+use crate::words::{SYSTEM, here};
 use eframe::egui::{self, Color32, Response, RichText, Role, Sense, Stroke, StrokeKind, ThemePreference, Ui};
 use eframe::egui::{WidgetInfo, pos2, vec2};
 use std::io;
@@ -38,7 +39,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { colours: ThemePreference::System, decimal: false, ask: true, look: true }
+        Self { colours: ThemePreference::System, decimal: here!(false, true), ask: true, look: true }
     }
 }
 
@@ -51,6 +52,7 @@ impl Settings {
                 ("colours", "light") => all.colours = ThemePreference::Light,
                 ("colours", "dark") => all.colours = ThemePreference::Dark,
                 ("sizes", "decimal") => all.decimal = true,
+                ("sizes", "explorer") => all.decimal = false,
                 ("administrator", "never") => all.ask = false,
                 ("updates", "never") => all.look = false,
                 _ => {}
@@ -79,7 +81,8 @@ impl Settings {
     }
 
     pub fn save(self, folder: Option<&Path>) -> io::Result<()> {
-        let folder = folder.ok_or_else(|| io::Error::other("Windows does not say where to keep it."))?;
+        let folder =
+            folder.ok_or_else(|| io::Error::other(format!("{SYSTEM} does not say where to keep it.")))?;
         std::fs::create_dir_all(folder)?;
         std::fs::write(folder.join(FILE), self.write())
     }
@@ -110,9 +113,10 @@ pub struct Page {
     /// Whether drives are kept for the next time, and how much space that takes.
     kept: Option<(bool, u64)>,
     /// What went wrong with the last change.
-    problem: Option<String>,
+    pub problem: Option<String>,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Page {
     pub fn new(store: Option<&Store>, problem: Option<String>) -> Self {
         Self { kept: store.map(|s| (s.is_on(), s.bytes())), problem }
@@ -206,14 +210,14 @@ impl Page {
     }
 }
 
-fn section(ui: &mut Ui, title: &str) {
+pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(24.0);
     ui.label(RichText::new(title).font(theme::strong(14.0)));
     ui.add_space(6.0);
 }
 
 /// What it is on the left, and what to change it with on the right.
-fn setting(ui: &mut Ui, title: &str, text: &str, controls: impl FnOnce(&mut Ui)) {
+pub fn setting(ui: &mut Ui, title: &str, text: &str, controls: impl FnOnce(&mut Ui)) {
     let palette = theme::palette(ui.visuals().dark_mode);
     let width = ui.available_width() - CONTROLS - 32.0;
     ui.horizontal_top(|ui| {
@@ -238,7 +242,7 @@ fn setting(ui: &mut Ui, title: &str, text: &str, controls: impl FnOnce(&mut Ui))
 }
 
 /// Buttons of which one is always on. `about` is what they are for.
-fn choices<T: Copy + PartialEq>(ui: &mut Ui, about: &str, value: &mut T, all: &[(T, &str)]) {
+pub fn choices<T: Copy + PartialEq>(ui: &mut Ui, about: &str, value: &mut T, all: &[(T, &str)]) {
     for &(this, label) in all {
         let on = *value == this;
         let font = if on { theme::strong(13.0) } else { theme::regular(13.0) };
@@ -254,6 +258,7 @@ fn choices<T: Copy + PartialEq>(ui: &mut Ui, about: &str, value: &mut T, all: &[
 
 /// Like those in the settings of Windows, with a word for those who cannot
 /// tell by the colour.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn switch(ui: &mut Ui, on: &mut bool, label: &str, text: &str) -> Response {
     let palette = theme::palette(ui.visuals().dark_mode);
     let (rect, mut response) = ui.allocate_exact_size(vec2(84.0, 26.0), Sense::click());

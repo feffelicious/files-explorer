@@ -1,11 +1,11 @@
 #!/bin/bash
-# Opens the app in a few ways, uses it, and writes a picture of each to the
-# output, to look at from anywhere: paste it after "data:image/jpeg;base64,".
-# For GitHub's machines, where scripts may press keys and take pictures.
-app="$1/Contents/MacOS/files-explorer"
+# look.sh APP opens the app in a few ways, uses it like a user does, and writes a
+# picture of each to the output, to look at from anywhere: paste it after
+# "data:image/jpeg;base64,". For GitHub's machines, where scripts may press keys
+# and take pictures.
 failed=0
 
-keys() { osascript -e "tell application \"System Events\" to $1" || failed=1; }
+complain() { echo "::error::$1"; failed=1; }
 
 picture() {
   screencapture -x -t png look.png
@@ -15,24 +15,95 @@ picture() {
   echo '::endgroup::'
 }
 
-# Name, seconds to wait, and what to open it with.
+# press KEY [MODIFIER], where a key is its number or a letter.
+press() {
+  local what="keystroke \"$1\""
+  [[ $1 =~ ^[0-9]+$ ]] && what="key code $1"
+  osascript -e "tell application \"System Events\" to $what${2:+ using $2}" || failed=1
+  sleep 1
+}
+down=125 up=126 enter=36 backspace=51 escape=53 f10=109
+
+# click X Y [control], in points from the top left.
+click() {
+  osascript -l JavaScript -e "
+    ObjC.import('CoreGraphics');
+    for (const kind of [5, 1, 2]) {
+      const e = \$.CGEventCreateMouseEvent(null, kind, {x: $1, y: $2}, 0);
+      if ('$3' && kind != 5) \$.CGEventSetFlags(e, 0x40000);
+      \$.CGEventPost(0, e);
+      delay(0.1);
+    }"
+  sleep 1
+}
+
+# start SECONDS ARGUMENTS
 start() {
-  name=$1; shift; wait=$1; shift
-  open -n -a "$(dirname "$(dirname "$(dirname "$app")")")" --args "$@"
+  local wait=$1; shift
+  open -n -a "$app" --args "$@"
   sleep "$wait"
-  pgrep -x files-explorer > /dev/null || { echo "::error::$name ended by itself"; failed=1; }
+  osascript -e 'tell application "System Events" to set frontmost of process "files-explorer" to true'
+  pgrep -x files-explorer > /dev/null || complain 'it ended by itself'
 }
 
 stop() {
-  osascript -e 'tell application "System Events" to keystroke "q" using command down'
+  press q 'command down'
   for _ in 1 2 3 4 5; do pgrep -x files-explorer > /dev/null || return; sleep 1; done
-  echo "::error::it did not close"; failed=1; pkill -x files-explorer
+  complain 'it did not close'; pkill -x files-explorer
 }
 
-start start 6 --made-up 300000 --light
-picture start
-stop
-start map 6 --files 300000 --dark
-picture map
-stop
-exit $failed
+windows() { osascript -e 'tell application "System Events" to get {name, position, size} of every window of process "files-explorer"'; }
+
+main() {
+  app=$1
+  start 6 --made-up 300000 --light
+  windows
+  picture start-made-up
+  stop
+  start 6 --files 300000 --dark
+  picture map-made-up
+  press , 'command down'
+  picture settings
+  stop
+
+  start 5
+  picture start
+  stop
+  start 45 / --light
+  picture disk
+  stop
+
+  # Files that nobody else needs.
+  place="$HOME/fx pictures"
+  mkdir -p "$place/more"
+  mkfile 300m "$place/film.mp4"; mkfile 200m "$place/other film.mov"; mkfile 20m "$place/more/song.mp3"
+  start 5 "$place" --dark
+  press $down; press $down
+  press $f10 'shift down'
+  picture menu
+  press $escape
+  press c 'command down'
+  echo "Copied: $(pbpaste)"
+  [ "$(pbpaste)" = "$place/film.mp4" ] || complain 'the path was not copied'
+  press $backspace 'command down'
+  picture question
+  [ -e "$place/film.mp4" ] || complain 'something is gone without a yes'
+  press $enter
+  sleep 2
+  picture in-trash
+  [ -e "$place/film.mp4" ] && complain 'the film is still there'
+  [ -e "$HOME/.Trash/film.mp4" ] || complain 'the film is not in the Trash'
+  click 700 500 control
+  picture control-click
+  press $escape
+  press e 'command down'
+  sleep 2
+  picture finder
+  rm -f "$HOME/.Trash/film.mp4"
+  osascript -e 'tell application "System Events" to set frontmost of process "files-explorer" to true'
+  stop
+  rm -r "$place"
+  exit $failed
+}
+
+[ "${BASH_SOURCE[0]}" = "$0" ] && main "$@"

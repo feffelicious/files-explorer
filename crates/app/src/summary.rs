@@ -8,6 +8,7 @@ use crate::pace::Pace;
 use crate::past::in_total;
 use crate::theme::{self, Palette};
 use crate::treemap::{self, BRANCHES, clipped, percent, text_at};
+use crate::words::{BIN, DRIVE};
 use crate::{Action, ColorBy, Pane, View, views};
 use eframe::egui::{self, Align2, Color32, Key, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use fx_index::NONE;
@@ -167,13 +168,13 @@ impl Summary {
             if whole_drive {
                 format!("{} free of {}", size_text(free), size_text(capacity))
             } else {
-                format!("{} of the drive, {} free", percent(here, capacity), size_text(free))
+                format!("{} of the {DRIVE}, {} free", percent(here, capacity), size_text(free))
             },
         );
         let bin = disk.recycle_bin().map_or(0, |n| disk.bytes(n));
         // An empty one still has folders.
         if whole_drive && bin >= 1 << 20 {
-            quiet(ui, format!("{} in the Recycle Bin", size_text(bin)));
+            quiet(ui, format!("{} in the {BIN}", size_text(bin)));
         }
     }
 
@@ -296,7 +297,7 @@ impl Summary {
             let place = match disk.ancestors(n).get(1) {
                 _ if direct => String::new(),
                 // The folder has the number of the account as its name.
-                Some(&top) if Some(top) == disk.recycle_bin() => "Recycle Bin".to_owned(),
+                Some(&top) if Some(top) == disk.recycle_bin() => BIN.to_owned(),
                 _ => disk.name(parent),
             };
             let row = list.row(ui, n, LINE, view.at() == Some(n));

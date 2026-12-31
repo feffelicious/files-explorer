@@ -6,6 +6,9 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac;
 pub mod protect;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -64,6 +67,10 @@ pub enum Refusal {
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(target_os = "macos")]
+        if let Some(text) = mac::in_words(self) {
+            return f.write_str(text);
+        }
         f.write_str(match self {
             Self::NoBin => "The drive has no Recycle Bin, or it is turned off.",
             Self::TooLarge => "It is too large for the Recycle Bin.",
@@ -127,7 +134,13 @@ pub use win::{
     recycle, reveal,
 };
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use mac::{
+    bin_for, browse, contrast, is_elevated, open, open_recycle_bin, open_storage_settings, properties,
+    recycle, reveal,
+};
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod elsewhere {
     use super::{Bin, Contrast, Item, Refusal, Wide};
     use std::io;
@@ -176,7 +189,7 @@ mod elsewhere {
         items.iter().map(|_| Err(Refusal::Other("This works only in Windows.".into()))).collect()
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use elsewhere::*;
 
 #[cfg(test)]

@@ -24,3 +24,15 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["std", "NSApplication", "NSPasteboard", "NSWorkspace"] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+] }

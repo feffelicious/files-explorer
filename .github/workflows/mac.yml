@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Only the newest one matters.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: macos-latest
@@ -16,13 +20,72 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  app:
+  # Moves files to the real Trash, that this makes itself, and opens Finder.
+  trash:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin && rustup default stable
-      - run: mac/build.sh
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked -p fx-shell --no-run
+      - run: cargo test --locked -p fx-shell --test mac -- --nocapture
+      - name: On a disk that nothing can be changed on
+        run: |
+          mkdir full && echo film > full/film.mp4
+          hdiutil create -quiet -srcfolder full -volname fx-read-only -format UDRO read.dmg
+          hdiutil attach -quiet read.dmg
+          FX_DISK=/Volumes/fx-read-only cargo test --locked -p fx-shell --test mac -- --ignored --nocapture a_disk
+          cat /Volumes/fx-read-only/film.mp4 && hdiutil detach -quiet /Volumes/fx-read-only
+      - name: In Finder
+        run: |
+          cargo test --locked -p fx-shell --test mac -- --ignored --nocapture finder_shows & sleep 6
+          . mac/look.sh && picture finder
+          osascript -e 'tell application "System Events" to get name of every window of process "Finder"'
+          wait %1
+
+  sizes:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked -p fxbench
+      - run: mac/sizes.sh target/release/fxbench
+
+  program:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - run: mac/build.sh program ${{ matrix.target }}
+      - if: matrix.target == 'aarch64-apple-darwin'
+        run: mac/build.sh icon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-${{ matrix.target }}
+          path: target/mac-programs
+          retention-days: 1
+
+  app:
+    needs: program
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: program-*
+          path: target/mac-programs
+          merge-multiple: true
+      - run: mac/build.sh app
       - uses: actions/upload-artifact@v7
         with:
           name: Files-Explorer-mac.zip
@@ -30,10 +93,14 @@ jobs:
           # It is packed already, and packing it again would lose that it is a program.
           archive: false
 
-  # As it arrives after a download.
+  # As it arrives after a download, on both kinds of processors.
   look:
     needs: app
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -47,17 +114,3 @@ jobs:
           ditto -x -k download/Files-Explorer-mac.zip . && codesign --verify --strict --verbose "Files Explorer.app"
           lipo -info "Files Explorer.app/Contents/MacOS/files-explorer"
       - run: mac/look.sh "Files Explorer.app"
-
-  probe:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - run: |
-          sw_vers; sysctl -n hw.ncpu machdep.cpu.brand_string; whoami
-          mount; df -k; cat /usr/share/firmlinks
-          for p in / /Users /System/Volumes/Data /System/Volumes/Data/Users /System/Volumes/VM /System /usr/local /private /Applications; do stat -f '%d %i %N' $p; done
-          ls -lae / ; ls -la /System/Volumes /System/Volumes/Data
-          diskutil apfs list
-          ls -la /System/Library/Fonts | head -40
-          sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" 'select service,client,auth_value from access' | head -60
-          ls -la ~/.Trash ~/Library/Safari | head

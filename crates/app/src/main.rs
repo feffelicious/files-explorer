@@ -15,6 +15,8 @@ mod keys;
 mod kinds;
 mod later;
 mod layout;
+#[cfg(target_os = "macos")]
+mod mac;
 mod measure;
 mod pace;
 mod past;
@@ -33,6 +35,7 @@ mod treemap;
 mod update;
 mod views;
 mod window;
+mod words;
 
 use actions::Actions;
 use disk::{Disk, count_text, size_text};
@@ -46,18 +49,23 @@ use scan::{Access, Event, Found, How, Job, Target, Why};
 use settings::{Change, Settings};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+#[cfg(not(target_os = "macos"))]
+use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 use stored::Store;
 use update::Updates;
 use views::Pane;
 use window::{Action, ColorBy, View, Window, outwards};
+use words::{AGAIN, BIN, DRIVES};
 
 const NAME: &str = "Files Explorer";
 /// Of the window, when the screen is large enough.
 const SIZE: [f32; 2] = [1440.0, 860.0];
 /// How many scanned folders to keep in memory. Drives are all kept.
 const FOLDERS_KEPT: usize = 3;
+/// "Changes" needs drives that are kept, and "Clean up" only knows Windows.
+const HAS_ALL_VIEWS: bool = cfg!(not(target_os = "macos"));
 
 /// What the command line asks for.
 #[derive(Default, Clone)]
@@ -127,6 +135,9 @@ enum Wish {
     ScanAgain,
     /// Ask for administrator rights once more, and scan again.
     AskAgain,
+    /// Let the user give the app Full Disk Access.
+    #[cfg(target_os = "macos")]
+    Settings,
     Hide,
 }
 
@@ -215,6 +226,17 @@ impl App {
             if let Some((w, node)) = whole.and_then(|w| w.find(&names).map(|node| (w, node))) {
                 w.act(Action::Go(node));
                 self.showing = Some(drive);
+                return;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Target::Folder(path) = &target {
+            let whole = |w: &&mut Window| w.complete && mac::below(&w.target, path).is_some();
+            if let Some(w) = self.windows.iter_mut().find(whole)
+                && let Some(node) = mac::below(&w.target, path).and_then(|names| w.find(&names))
+            {
+                w.act(Action::Go(node));
+                self.showing = Some(w.target.clone());
                 return;
             }
         }
@@ -383,7 +405,7 @@ impl App {
                 return;
             }
             if self.showing.is_some() {
-                let text = RichText::new("Drives").font(theme::regular(14.0));
+                let text = RichText::new(DRIVES).font(theme::regular(14.0));
                 if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() {
                     self.showing = None;
                     self.drives.refresh();
@@ -405,7 +427,7 @@ impl App {
                     }
                 }
                 if self.job.is_none() && self.window().is_some() {
-                    let again = ui.button("Scan again").on_hover_text("F5");
+                    let again = ui.button("Scan again").on_hover_text(AGAIN);
                     if again.clicked() {
                         self.scan_again(ui.ctx());
                     }
@@ -426,7 +448,7 @@ impl App {
 
     fn more(&mut self, ui: &mut Ui) {
         ui.set_min_width(180.0);
-        if keys::menu_entry(ui, true, "Settings", "Ctrl+,").clicked() {
+        if keys::menu_entry(ui, true, "Settings", words::SETTINGS).clicked() {
             self.open_settings();
             // By itself the menu closes only for the mouse.
             ui.close();
@@ -488,6 +510,11 @@ impl App {
                         say(ui, &format!("This is how it was {when}. To see what has changed takes administrator rights."));
                         wish = buttons(ui, &[("Ask again", Wish::AskAgain), ("Hide", Wish::Hide)]);
                     }
+                    #[cfg(target_os = "macos")]
+                    _ if mac::is_kept_out(w) => {
+                        mac::kept_out(ui, w);
+                        wish = buttons(ui, &[("Open System Settings", Wish::Settings), ("Hide", Wish::Hide)]);
+                    }
                     _ if !w.complete => {
                         say(ui, "The scan was stopped, so this is not everything.");
                         wish = buttons(ui, &[("Hide", Wish::Hide)]);
@@ -520,6 +547,8 @@ impl App {
         let Some(w) = self.window().filter(|_| self.settings_page.is_none()) else { return false };
         let failed = self.problem.as_ref().is_some_and(|(t, _)| *t == w.target);
         let limited = !matches!(w.how, How::FolderByFolder(Why::NoOtherWay) | How::WholeDrive | How::MadeUp);
+        #[cfg(target_os = "macos")]
+        let limited = limited || mac::is_kept_out(w);
         let declined = w.state() == Some(&State::Declined);
         failed || self.running().is_some() || ((limited || declined || !w.complete) && !w.notice_hidden)
     }
@@ -540,6 +569,8 @@ impl App {
                     self.scan(ctx, target, again);
                 }
             }
+            #[cfg(target_os = "macos")]
+            Wish::Settings => self.actions.open_storage_settings(ctx),
             Wish::Hide => {
                 self.problem = None;
                 if let Some(w) = self.window_mut() {
@@ -581,9 +612,15 @@ impl App {
             }
             deleted(ui, &w.disk, &text);
             if w.how == How::MadeUp {
-                ui.label(text("Made-up drive, for trying out the design".into()));
+                ui.label(text(format!("Made-up {}, for trying out the design", words::DRIVE)));
             } else if w.complete {
                 took(ui, w, &text);
+                #[cfg(target_os = "macos")]
+                {
+                    mac::not_live(ui, &text);
+                    mac::accuracy(ui, w, &text);
+                }
+                #[cfg(not(target_os = "macos"))]
                 accuracy(ui, w, &text);
             }
             if !w.disk.tree.unreadable.is_empty() {
@@ -647,7 +684,11 @@ impl App {
     fn pages(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(page) = &self.settings_page {
-            if let Some(change) = page.ui(ui, self.settings, &self.updates) {
+            #[cfg(target_os = "macos")]
+            let change = mac::settings(ui, page, self.settings);
+            #[cfg(not(target_os = "macos"))]
+            let change = page.ui(ui, self.settings, &self.updates);
+            if let Some(change) = change {
                 self.change(&ctx, change);
             }
             return;
@@ -693,7 +734,14 @@ impl App {
         self.picking = Some(receive);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn pick_folder(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.picking.is_none() {
+            self.picking = Some(mac::pick_folder(ctx, frame));
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn pick_folder(&mut self, _: &egui::Context, _: &eframe::Frame) {
         let (_, receive) = channel();
         self.picking = Some(receive);
@@ -798,12 +846,11 @@ fn deleted(ui: &mut Ui, disk: &Disk, text: &impl Fn(String) -> RichText) {
     let label = text(format!("{} deleted, {}", count_text(count), size_text(bytes)));
     keys::label_with_more(ui, label, |ui| {
         ui.set_max_width(320.0);
-        ui.label("Everything deleted since the scan stays visible, crossed out, until you scan again (F5).");
+        ui.label(format!(
+            "Everything deleted since the scan stays visible, crossed out, until you scan again ({AGAIN})."
+        ));
         if recycled > 0 {
-            ui.label(format!(
-                "{} of it is in the Recycle Bin and still takes up space.",
-                size_text(recycled)
-            ));
+            ui.label(format!("{} of it is in the {BIN} and still takes up space.", size_text(recycled)));
         }
     });
 }
@@ -828,6 +875,7 @@ fn took(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
 }
 
 /// How far to trust the numbers.
+#[cfg(not(target_os = "macos"))]
 fn accuracy(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
     let Some(rest) = w.unaccounted() else { return };
     let amount = size_text(rest.unsigned_abs());
@@ -870,6 +918,12 @@ impl eframe::App for App {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         theme::palette(visuals.dark_mode).ground.to_normalized_gamma_f32()
     }
+
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        mac::translate(ctx, input);
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if ui.ctx().cumulative_frame_nr() == 0 {
             fit(ui.ctx());
@@ -1016,6 +1070,8 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
         let more = w.past.more(ui.ctx(), &w.disk, w.view.location, origin, now);
         let made_up = w.how == How::MadeUp;
         let safe = w.cleanup.bytes(ui.ctx(), &w.disk, w.view.location, made_up);
+        // These lead to views that a Mac does not have yet.
+        let (more, safe) = if HAS_ALL_VIEWS { (more, safe) } else { (None, None) };
         action = w.summary.ui(ui, &w.disk, &mut w.view, more, safe).or(action.take());
     });
     Panel::top("panes").exact_size(36.0).frame(bare.inner_margin(Margin::symmetric(8, 0))).show(ui, |ui| {
@@ -1029,6 +1085,8 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
                 (Pane::Changes, "Changes"),
                 (Pane::Cleanup, "Clean up"),
             ];
+            let count = if HAS_ALL_VIEWS { all.len() } else { 3 };
+            let all = &mut all[..count];
             let font = theme::strong(13.0);
             let width = |(_, label): &(Pane, &'static str)| {
                 ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), palette.text).size().x
@@ -1041,7 +1099,7 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
             let padding = (room - all.iter().map(width).sum::<f32>()) / sides;
             let usual = ui.spacing().button_padding.x;
             ui.spacing_mut().button_padding.x = padding.floor().clamp(2.0, usual);
-            for (pane, label) in all {
+            for &mut (pane, label) in all {
                 let on = w.pane == pane;
                 let font = if on { theme::strong(13.0) } else { theme::regular(13.0) };
                 let button = egui::Button::selectable(on, RichText::new(label).font(font));
@@ -1183,7 +1241,7 @@ fn window_handle(_: &eframe::CreationContext<'_>) -> isize {
 fn arguments(mut args: impl Iterator<Item = String>) -> Arguments {
     let mut all = Arguments::default();
     // There are no drives to list elsewhere.
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "macos")) {
         all.made_up = Some(3_000_000);
     }
     while let Some(arg) = args.next() {

@@ -43,6 +43,10 @@ impl Kind {
         if top && is(&[b"Windows", b"Program Files", b"Program Files (x86)"]) {
             return Some(Kind::Program);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(kind) = crate::mac::kind_of_place(name, top) {
+            return Some(kind);
+        }
         let games: [&[u8]; 8] = [
             b"steamapps",
             b"Epic Games",
@@ -71,6 +75,10 @@ impl Kind {
         let Some(low) = low.get_mut(..ext.len()) else { return Kind::Other };
         low.copy_from_slice(ext);
         low.make_ascii_lowercase();
+        #[cfg(target_os = "macos")]
+        if let Some(kind) = crate::mac::kind_of(low) {
+            return kind;
+        }
         match &*low {
             b"mp4" | b"mkv" | b"mov" | b"avi" | b"wmv" | b"webm" | b"m4v" | b"mts" | b"ts" => Kind::Video,
             b"jpg" | b"jpeg" | b"png" | b"gif" | b"webp" | b"heic" | b"raw" | b"arw" | b"cr3" | b"nef"

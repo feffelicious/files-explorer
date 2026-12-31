@@ -8,17 +8,32 @@ use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FileEntry, Link, ROOT_RECORD};
 use fx_volume::journal::{Changes, Position};
 use std::collections::VecDeque;
 
-const KB: u64 = 1 << 10;
-const MB: u64 = 1 << 20;
-const GB: u64 = 1 << 30;
+pub const KB: u64 = 1 << 10;
+pub const MB: u64 = 1 << 20;
+pub const GB: u64 = 1 << 30;
 
-struct Maker {
-    batch: Batch,
+pub struct Maker {
+    pub batch: Batch,
     next: u32,
     rng: u64,
 }
 
 impl Maker {
+    /// With the root in it.
+    #[cfg(target_os = "macos")]
+    pub fn new() -> (Self, u32) {
+        let mut new = Self { batch: Batch::default(), next: ROOT_RECORD, rng: 0x9E37_79B9_7F4A_7C15 };
+        let root = new.add(ROOT_RECORD, ".", 0, true);
+        new.next = 24;
+        (new, root)
+    }
+
+    /// Files and folders so far.
+    #[cfg(target_os = "macos")]
+    pub fn count(&self) -> u64 {
+        self.batch.files.len() as u64
+    }
+
     fn random(&mut self) -> u64 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
@@ -26,7 +41,7 @@ impl Maker {
         self.rng
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    pub fn below(&mut self, n: u64) -> u64 {
         self.random() % n.max(1)
     }
 
@@ -66,12 +81,12 @@ impl Maker {
         record
     }
 
-    fn dir(&mut self, parent: u32, name: &str) -> u32 {
+    pub fn dir(&mut self, parent: u32, name: &str) -> u32 {
         self.add(parent, name, 0, true)
     }
 
     /// Finds or makes the folder with this path.
-    fn path(&mut self, root: u32, path: &str) -> u32 {
+    pub fn path(&mut self, root: u32, path: &str) -> u32 {
         path.split('/').fold(root, |at, name| {
             let b = &self.batch;
             let start = |l: &Link| l.name_offset as usize;
@@ -83,12 +98,12 @@ impl Maker {
         })
     }
 
-    fn file(&mut self, parent: u32, name: &str, size: u64) {
+    pub fn file(&mut self, parent: u32, name: &str, size: u64) {
         self.add(parent, name, size, false);
     }
 
     /// `count` files spread over nested folders below `parent`.
-    fn scatter(&mut self, parent: u32, count: u64, words: &[&str], ext: &[&str], from: u64, to: u64) {
+    pub fn scatter(&mut self, parent: u32, count: u64, words: &[&str], ext: &[&str], from: u64, to: u64) {
         let mut folders = vec![parent];
         for i in 0..count {
             if self.below(8) == 0 {

@@ -1226,6 +1226,9 @@ version = "0.2.0"
 name = "fx-shell"
 version = "0.2.0"
 dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "windows",
  "windows-core",
 ]
@@ -1244,6 +1247,7 @@ version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "fx-ntfs",
+ "libc",
  "windows-sys 0.101.0",
 ]
 

@@ -3,6 +3,7 @@
 use crate::kinds::{self, Kind};
 use crate::query::Query;
 use crate::settings;
+use crate::words::{BIN, here};
 use fx_index::{Gone, NONE, Tree};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -76,6 +77,8 @@ pub struct Disk {
     /// Counts the changes since it was made.
     pub version: u32,
     pub label: String,
+    /// The path to it, if that is not the label.
+    pub place: Option<String>,
     pub tree: Arc<Tree>,
     /// Capacity and bytes in use, when known.
     pub capacity: Option<(u64, u64)>,
@@ -95,18 +98,18 @@ fn next_id() -> u64 {
 
 /// What has become of something that is gone.
 pub fn fate(was: &Gone) -> &'static str {
-    if was.recycled { "In the Recycle Bin" } else { "Deleted" }
+    if was.recycled { here!("In the Recycle Bin", "In the Trash") } else { "Deleted" }
 }
 
 /// For where there is little room.
 pub fn fate_in_short(was: &Gone) -> &'static str {
-    if was.recycled { "In bin" } else { "Deleted" }
+    if was.recycled { here!("In bin", "In Trash") } else { "Deleted" }
 }
 
 pub fn fate_in_full(was: &Gone) -> String {
     let size = size_text(was.allocated);
     match (was.recycled, was.allocated) {
-        (true, 1..) => format!("In the Recycle Bin, where it still takes up {size}"),
+        (true, 1..) => format!("In the {BIN}, where it still takes up {size}"),
         (false, 1..) => format!("Deleted. It took up {size}."),
         _ => fate(was).to_owned(),
     }
@@ -171,6 +174,7 @@ impl Disk {
             id: next_id(),
             version: 0,
             label,
+            place: None,
             tree: Arc::new(tree),
             capacity: None,
             fixed: Arc::new(fixed),
@@ -195,6 +199,7 @@ impl Disk {
             id: next_id(),
             version: 0,
             label: self.label.clone(),
+            place: self.place.clone(),
             tree: self.tree.clone(),
             capacity: self.capacity,
             fixed: self.fixed.clone(),
@@ -228,6 +233,10 @@ impl Disk {
 
     /// The folder with what was deleted in Explorer.
     pub fn recycle_bin(&self) -> Option<u32> {
+        #[cfg(target_os = "macos")]
+        if self.separator() == '/' {
+            return crate::mac::trash_in(self);
+        }
         let is_it = |&n: &u32| self.tree.name(n).eq_ignore_ascii_case(b"$Recycle.Bin");
         self.tree.children(self.tree.root).find(is_it)
     }
@@ -394,9 +403,9 @@ impl Disk {
         if way[0] != self.tree.root || way.iter().any(|&n| self.tree.is_group(n)) {
             return None;
         }
-        let mut path: Vec<u16> = self.label.encode_utf16().collect();
+        let mut path: Vec<u16> = self.start(way.len() == 1).encode_utf16().collect();
         for &n in &way[1..] {
-            path.push(u16::from(b'\\'));
+            path.push(self.separator() as u16);
             path.extend(wide(self.tree.name(n)));
         }
         Some(path)
@@ -415,7 +424,19 @@ impl Disk {
 
     pub fn path(&self, node: u32) -> String {
         let shown = self.ancestors(node).into_iter().filter(|&n| n == node || !self.tree.is_group(n));
-        shown.map(|n| self.name(n)).collect::<Vec<_>>().join("\\")
+        let name = |n| if n == self.tree.root { self.start(n == node).to_owned() } else { self.name(n) };
+        shown.map(name).collect::<Vec<_>>().join(self.separator().encode_utf8(&mut [0; 1]))
+    }
+
+    /// The path to all of it. Without a `/` at the end, unless it is `alone`.
+    fn start(&self, alone: bool) -> &str {
+        let path = self.place.as_deref().unwrap_or(&self.label);
+        if alone { path } else { path.trim_end_matches('/') }
+    }
+
+    /// What is between the names in a path. On Windows, none begins with `/`.
+    pub fn separator(&self) -> char {
+        if self.start(true).starts_with('/') { '/' } else { '\\' }
     }
 }
 
@@ -531,7 +552,8 @@ fn place_of(tree: &Tree, label: &str, folder: u32, above: Kind) -> Kind {
         let place = |kind, (i, name): (usize, &str)| Kind::of_place(name.as_bytes(), i == 1).unwrap_or(kind);
         return parts.fold(Kind::Other, place);
     }
-    let top = tree.parent[folder as usize] == tree.root && label.ends_with(':');
+    let top =
+        tree.parent[folder as usize] == tree.root && (label.ends_with(':') || cfg!(target_os = "macos"));
     Kind::of_place(tree.name(folder), top).unwrap_or(above)
 }
 
@@ -597,6 +619,26 @@ mod tests {
         assert_eq!(decimal, ["999 bytes", "1.00 KB", "999 MB", "1.00 GB", "1.00 TB"]);
         assert_eq!(count_text(1_204_332), "1,204,332");
         assert_eq!(count_text(12), "12");
+    }
+
+    #[test]
+    fn paths_are_those_of_the_system() {
+        let mut disk = crate::synthetic::disk(1000);
+        let inside = disk.tree.children(disk.tree.root).next().unwrap();
+        let name = disk.name(inside);
+        for (label, place, whole, start) in [
+            ("C:", None, "C:", r"C:\"),
+            ("/Users/anna", None, "/Users/anna", "/Users/anna/"),
+            ("Macintosh HD", Some("/"), "/", "/"),
+            ("Stick", Some("/Volumes/Stick"), "/Volumes/Stick", "/Volumes/Stick/"),
+        ] {
+            (disk.label, disk.place) = (label.to_owned(), place.map(str::to_owned));
+            let expected = [whole.to_owned(), format!("{start}{name}")];
+            assert_eq!([disk.tree.root, inside].map(|n| disk.path(n)), expected);
+            let wide =
+                [disk.tree.root, inside].map(|n| String::from_utf16(&disk.wide_path(n).unwrap()).unwrap());
+            assert_eq!(wide, expected);
+        }
     }
 
     #[test]

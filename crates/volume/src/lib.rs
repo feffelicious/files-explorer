@@ -11,6 +11,11 @@
 pub mod drives;
 pub mod journal;
 pub mod layout;
+#[cfg(target_os = "macos")]
+pub mod mac;
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "mac/bulk.rs"]
+mod mac_bulk;
 pub mod mft;
 pub mod source;
 pub mod walk;
@@ -53,7 +58,9 @@ pub fn now() -> u64 {
 pub fn to_local(time: u64) -> u64 {
     #[cfg(windows)]
     return win::shift(time, true);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return mac::shift(time, true);
+    #[cfg(not(any(windows, target_os = "macos")))]
     time
 }
 
@@ -61,7 +68,9 @@ pub fn to_local(time: u64) -> u64 {
 pub fn from_local(time: u64) -> u64 {
     #[cfg(windows)]
     return win::shift(time, false);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return mac::shift(time, false);
+    #[cfg(not(any(windows, target_os = "macos")))]
     time
 }
 

@@ -2,6 +2,8 @@
 
 use crate::split;
 
+mod mac;
+
 /// Folders that Windows and programs need to be there. What is inside them is
 /// for the user to decide, except in the folder of Windows.
 #[derive(Debug, Clone, Default)]
@@ -65,6 +67,10 @@ const TOP: [(&str, &str); 14] = [
 
 /// Why something must stay, if so.
 pub fn reason(path: &[u16], known: &Known) -> Option<&'static str> {
+    // Paths on Windows never start like this, not even those in a network.
+    if path.first() == Some(&u16::from(b'/')) {
+        return mac::reason(&String::from_utf16_lossy(path));
+    }
     let lower = |name: &[u16]| String::from_utf16_lossy(name).to_lowercase();
     let whole = |path: &[u16]| {
         let (root, names) = split(path);

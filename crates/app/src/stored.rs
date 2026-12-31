@@ -145,6 +145,9 @@ pub struct Store(PathBuf);
 impl Store {
     /// Nothing if Windows does not say where such a folder should be.
     pub fn new() -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        let folder = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
+        #[cfg(not(target_os = "macos"))]
         let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
         folder.is_absolute().then(|| Self(folder.join("Files Explorer")))
     }

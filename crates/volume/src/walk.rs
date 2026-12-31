@@ -42,9 +42,11 @@ pub(crate) struct Volume {
     pub root: Option<u128>,
 }
 
+#[cfg(target_os = "macos")]
+use crate::mac::{Lister, size_on_disk, volume};
 #[cfg(windows)]
 use crate::win::{Lister, size_on_disk, volume};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 use unix::{Lister, size_on_disk, volume};
 
 struct Job {
@@ -357,7 +359,7 @@ pub fn threads_for(path: &Path) -> usize {
 }
 
 /// Just enough to develop and test the walk without Windows.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod unix {
     use super::{Entry, Volume};
     use fx_ntfs::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};

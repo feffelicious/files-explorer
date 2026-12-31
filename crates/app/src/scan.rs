@@ -3,6 +3,7 @@
 use crate::disk::Disk;
 use crate::follow::{DECLINED, Follow};
 use crate::stored::{About, Store};
+use crate::words::here;
 use fx_index::{NONE, Tree};
 use fx_ipc::{Following, Session};
 use fx_volume::journal::{Changes, Position, Problem};
@@ -26,6 +27,11 @@ pub enum Target {
     /// The same, but things change all the time.
     Busy(u32),
     Drive(char),
+    #[cfg(target_os = "macos")]
+    Volume {
+        at: PathBuf,
+        name: String,
+    },
     Folder(PathBuf),
     /// A copy of a whole NTFS volume in a file, for development.
     Image(PathBuf),
@@ -38,6 +44,10 @@ impl Target {
             return Ok(Self::Drive(letter));
         }
         let path = std::path::absolute(path)?;
+        #[cfg(target_os = "macos")]
+        if let Some(volume) = crate::mac::volume_at(&path) {
+            return Ok(volume);
+        }
         let folder = if std::fs::metadata(&path)?.is_dir() { &path } else { path.parent().unwrap_or(&path) };
         Ok(drive_letter(folder).map_or_else(|| Self::Folder(folder.to_owned()), Self::Drive))
     }
@@ -46,6 +56,8 @@ impl Target {
         match self {
             Self::MadeUp(_) | Self::Busy(_) => "C:".to_owned(),
             Self::Drive(letter) => format!("{letter}:"),
+            #[cfg(target_os = "macos")]
+            Self::Volume { name, .. } => name.clone(),
             Self::Folder(path) | Self::Image(path) => path.display().to_string(),
         }
     }
@@ -331,7 +343,12 @@ impl Drop for Job {
 fn explain(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::NotFound => "It cannot be found. Was it moved, renamed or unplugged?".to_owned(),
-        io::ErrorKind::PermissionDenied => "Your Windows account may not open it.".to_owned(),
+        io::ErrorKind::PermissionDenied => here!(
+            "Your Windows account may not open it.",
+            "macOS does not let the app read it. It may belong to somebody else, or need Full Disk Access, which \
+             is in System Settings under Privacy & Security."
+        )
+        .to_owned(),
         _ => format!("The reason given is: {e}."),
     }
 }
@@ -354,6 +371,9 @@ impl Work {
         match target {
             Target::MadeUp(files) => {
                 self.progress.step(Step::Arranging);
+                #[cfg(all(target_os = "macos", not(test)))]
+                return Ok(self.found(crate::mac::made_up::disk(*files), How::MadeUp));
+                #[cfg(not(all(target_os = "macos", not(test))))]
                 Ok(self.found(crate::synthetic::disk(*files), How::MadeUp))
             }
             Target::Busy(files) => {
@@ -368,6 +388,11 @@ impl Work {
                 Ok(Found { follow: Some(follow), ..found })
             }
             Target::Folder(path) => self.walk(path, target.name(), None, Why::NoOtherWay),
+            #[cfg(target_os = "macos")]
+            Target::Volume { at, .. } => {
+                let capacity = fx_volume::mac::describe(at).as_ref().map(capacity);
+                self.walk(at, target.name(), capacity, Why::NoOtherWay)
+            }
             Target::Image(path) => {
                 let source = fx_volume::Source::new(&path.to_string_lossy());
                 Ok(self.whole(target.name(), |sink| fx_ipc::scan_volume(&source, sink))?.0)
@@ -491,6 +516,9 @@ impl Work {
             let own = |p: Arc<Piece>| Arc::try_unwrap(p).unwrap_or_else(|p| (*p).clone());
             let mut disk = arrange(label.clone(), pieces.into_iter().map(own).collect())?;
             disk.capacity = capacity;
+            if cfg!(target_os = "macos") {
+                disk.place = Some(root.display().to_string());
+            }
             io::Result::Ok(self.found(disk, how.clone()))
         };
         let end = std::thread::scope(|s| {

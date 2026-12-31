@@ -317,7 +317,8 @@ impl Trail {
         for (i, f) in disk.folders() {
             path.clear();
             if f == disk.tree.root {
-                path.extend_from_slice(disk.label.to_lowercase().as_bytes());
+                let start = disk.place.as_ref().unwrap_or(&disk.label).trim_end_matches('/');
+                path.extend_from_slice(start.to_lowercase().replace('/', "\\").as_bytes());
             } else {
                 let above = disk.slot(disk.tree.parent[f as usize]).unwrap_or(0);
                 if trail.found[above] {

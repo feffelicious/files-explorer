@@ -228,10 +228,11 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
 }
 
-/// Font files with the weights to use: Windows 11, Windows 10, then Linux for development.
-const FONTS: [(&str, &str, bool); 3] = [
+/// Font files with the weights to use: Windows 11, Windows 10, macOS, then Linux for development.
+const FONTS: [(&str, &str, bool); 4] = [
     (r"C:\Windows\Fonts\SegUIVar.ttf", r"C:\Windows\Fonts\SegUIVar.ttf", true),
     (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\seguisb.ttf", false),
+    ("/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/SFNS.ttf", true),
     (
         "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
         "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
