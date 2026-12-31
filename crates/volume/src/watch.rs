@@ -618,6 +618,22 @@ mod tests {
         assert_eq!(end.kind(), io::ErrorKind::NotFound, "{end}");
     }
 
+    /// The app scans on a thread that ends after that.
+    #[cfg(windows)]
+    #[test]
+    fn it_goes_on_when_the_thread_that_began_ends() {
+        let temp = temp("thread");
+        // Something else may happen on the drive, which would hide the mistake.
+        for i in 0..5 {
+            let folder = temp.0.join(i.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            let mut real = std::thread::scope(|s| s.spawn(|| Real::start(&folder)).join().unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::write(folder.join("file"), [1; 10]).unwrap();
+            real.until("a new file", |c| c.get("/file") == Some(&(10, 1)));
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_folder_can_be_given_with_a_short_name_or_in_other_letters() {

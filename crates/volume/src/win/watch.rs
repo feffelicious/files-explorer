@@ -171,11 +171,23 @@ impl Ear {
             tell.set();
             wait_for(&[&wait], RELEASE_MS);
         });
-        let mut listening = Listening::start(file)?;
         let mut hearing = Hearing::new(&crate::watch::below(&from, &folder).unwrap_or_default());
         let stop = Arc::new(Event::new()?);
         let stopped = stop.clone();
+        let (begun, has_begun) = std::sync::mpsc::sync_channel(1);
         std::thread::spawn(move || {
+            // Windows takes back what a thread has asked for once that thread ends.
+            // So this one asks, and not the one that only reads the folders once.
+            let mut listening = match Listening::start(file) {
+                Ok(listening) => listening,
+                Err(e) => {
+                    released.set();
+                    drop(removal);
+                    let _ = begun.send(Err(e));
+                    return;
+                }
+            };
+            let _ = begun.send(Ok(()));
             let end = listen(&mut listening, &mut hearing, &shared, [&stopped, &wanted], &from);
             drop(listening);
             released.set();
@@ -184,6 +196,7 @@ impl Ear {
                 shared.end(why);
             }
         });
+        has_begun.recv().map_err(|_| io::ErrorKind::BrokenPipe)??;
         Ok(Self { stop })
     }
 

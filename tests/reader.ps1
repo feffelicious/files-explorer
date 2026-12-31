@@ -73,6 +73,7 @@ try {
         $stops += $stop
     } until ($again -or $stops.Count -ge 45)
     if (-not $again) { throw 'the Tab key does not come around' }
+    if (-not ($stops -match '"Live"')) { throw 'changes in the folder do not show up by themselves' }
     Write-Host '::endgroup::'
 
     Write-Host '::group::Everything on the screen'
