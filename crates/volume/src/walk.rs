@@ -355,6 +355,10 @@ pub fn threads_for(path: &Path) -> usize {
         crate::win::DriveKind::Other => {}
     }
     let _ = path;
+    if cfg!(target_os = "macos") {
+        // Most of the time goes into waiting for the disk, which can do many things at once.
+        return (cores * 2).clamp(12, 24);
+    }
     cores.clamp(4, 32)
 }
 

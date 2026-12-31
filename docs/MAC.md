@@ -1,0 +1,70 @@
+# The Mac version: an experiment
+
+The [spec](SPEC.md) plans for Windows only. This is a trial of how far the same app gets on a Mac. It lives on the branch `claude/mac-experiment`, and is not part of any release.
+
+## What works
+
+- Start page with the volumes that Finder shows, with their names, sizes and free space
+- Scanning a volume or a folder, with all sizes as `du` has them
+- Map, tree, largest files, file types, search and filters, as on Windows
+- Open, show in Finder, copy path, get info, and move to the Trash
+- Keys, words and font as on a Mac. Sizes are decimal, as in Finder, and that can be changed
+- One app for Apple and Intel processors. It was used on macOS 26 on Apple processors and on macOS 15 on Intel. It is built for macOS 11 and later, but nobody has tried the older ones
+
+## What does not work
+
+| | Why | What it would take |
+| --- | --- | --- |
+| Live changes | Not built. The status bar says "Not live" | FSEvents names the folders in which something has changed. Each of them is listed again and compared. The index can take changes already, but goes by record numbers, so it would have to be given the file numbers of macOS |
+| Opening at once the next time | Not built | The stored index works on any system. FSEvents can also tell what has changed since an earlier time, if the app keeps the last event number of the volume |
+| Changes over time | The view is hidden. It compares what was kept once a day | Comes nearly for free with the one above |
+| Clean up | The view is hidden. Its rules only know places on Windows | A second list of rules: `~/Library/Caches`, `DerivedData` and simulators of Xcode, Homebrew, old installers, backups of phones. Those for projects (`node_modules`, `target`) work on any system |
+| Updates | The app never goes online | Replacing an app is simple, but macOS asks about an app without a signature after each update. So this only makes sense after signing |
+| Signing and notarising | Left out on purpose | An account at Apple, 99 US dollars a year. Until then the user has to allow each version in System Settings, and to give Full Disk Access again |
+
+## Decisions
+
+- **The disk is two volumes that macOS shows as one.** The system is on one that cannot be written to, everything else on `/System/Volumes/Data`, and folders such as `/Users` lead from the first to the second. The scan starts at `/`, enters the second volume as well, and leaves out what `/usr/share/firmlinks` says is shown elsewhere. No other volume is entered, nor is any link followed.
+- **Files with several names count once.** macOS gives both volumes the same device number and never uses a file number twice in the two.
+- **Folders are asked for as a whole** with `getattrlistbulk`, which gives names, sizes and dates in one call. Measured below.
+- **Copies made in Finder count in full.** They share their space with the original until one of the two changes (APFS clones), as in `du` and Finder. So the sum can be larger than what is in use, and deleting one of them may free less than the app says.
+- **Files that are only in iCloud** take up nothing. The scan never makes macOS fetch them, nor looks into folders that are only there.
+- **What is missing is said.** Without Full Disk Access, macOS keeps folders such as `~/Library/Mail` closed, and asks the user about others such as Documents. The app says how many folders stayed closed, how much is missing, and how to change that. macOS has no way to ask whether it has that access, so the app tries to open a file that takes it.
+- **In use is more than all files.** Other volumes in the same space hold memory and what the Mac needs to start. The status bar leaves them out of "not accounted for" and names them in the explanation.
+- **Free space is what is really free.** Finder also counts what macOS would delete if it ran out of space, so it can show more.
+- **Only the Trash.** The app uses `trashItemAtURL`, which never deletes. If a disk has no Trash, or macOS refuses, the thing stays and the app says why. Tested with real files in `crates/shell/tests/mac.rs`.
+- **What must stay** is in `crates/shell/src/protect/mac.rs`: macOS itself, the folders that every user has, and single parts of a photo library or of a program, as one piece less can damage all of it.
+- **Get info** is a service that Finder offers to other programs. That way, the app needs no permission to control Finder.
+- **No administrator rights.** A few folders can only be read with them. They belong to macOS, and are counted as closed.
+
+What is for the Mac only is in files of its own: `crates/*/src/mac*`, `crates/shell/src/protect/mac.rs`, `mac/` and `.github/workflows/mac.yml`. `crates/app/src/words.rs` has the words that differ. The rest of the app does not know which system it is on, apart from a few places marked with `target_os = "macos"`.
+
+## Measured
+
+On 2026-12-31, on GitHub's Macs: virtual ones with an M1 and macOS 26.7, whose disks are slow and shared. A real Mac should be faster, but nobody has measured that yet.
+
+| | Found | `du` |
+| --- | --- | --- |
+| `/Applications`, 747,200 files | 35.41 GB | 35.41 GB |
+| `/Library` | 42.43 GB | 42.43 GB |
+| `/usr` | 2.52 GB | 2.52 GB |
+| `/opt` | 6.89 GB | 6.89 GB |
+| A user's folder | 31.62 GB | 31.62 GB |
+
+The whole disk, read as an administrator, came to 229.94 GB, where macOS says that its two volumes take up 231.02 GB. That is 0.5% less.
+
+Time for `/Applications`, with 934,000 files and folders, on 3 to 5 cores:
+
+| Threads | A folder at once | File by file |
+| --- | --- | --- |
+| 1 | 16.3 s | 33.6 s |
+| 2 | 16.2 s | 18.0 s |
+| 4 | 10.8 s | 17.9 s |
+| 8 | 7.6 s | 12.7 s |
+| 12 | 7.0 s | 11.8 s |
+
+So folders are read at once, and by two threads for each core, but at least 12 and at most 24. The times differ a lot from run to run. In the app, the whole disk with 2.5 million files and folders took 45 s with fewer threads.
+
+## Trying it on GitHub
+
+Nobody has a Mac at hand here, so everything runs on GitHub's: `mac.yml` builds the app, compares sizes with `du`, moves files to the Trash, and uses the app with keys and mouse. It writes pictures into the log, as text: paste it after `data:image/jpeg;base64,`. `mac/build.sh` makes the app on any Mac with Rust and the command line tools of Xcode.

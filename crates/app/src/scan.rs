@@ -54,7 +54,7 @@ impl Target {
 
     pub fn name(&self) -> String {
         match self {
-            Self::MadeUp(_) | Self::Busy(_) => "C:".to_owned(),
+            Self::MadeUp(_) | Self::Busy(_) => here!("C:", "Macintosh HD").to_owned(),
             Self::Drive(letter) => format!("{letter}:"),
             #[cfg(target_os = "macos")]
             Self::Volume { name, .. } => name.clone(),

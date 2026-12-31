@@ -191,8 +191,6 @@ pub(crate) struct Lister {
     /// Folders in the second volume that are shown in the first one, if this is
     /// about both of them together.
     joined: Option<HashSet<PathBuf>>,
-    /// Asks for each file on its own instead of all at once, to compare.
-    plain: bool,
 }
 
 impl Lister {
@@ -210,7 +208,6 @@ impl Lister {
             buffer: vec![0; 32 * 1024],
             others: mounted().into_iter().map(|v| v.at).collect(),
             joined: whole.then(joined),
-            plain: std::env::var_os("FX_PLAIN").is_some(),
         }
     }
 
@@ -228,13 +225,6 @@ impl Lister {
     }
 
     pub fn list(&mut self, folder: &Path, each: &mut dyn FnMut(Entry<'_>)) -> io::Result<()> {
-        if self.plain {
-            for entry in std::fs::read_dir(folder)? {
-                let name = entry?.file_name();
-                self.one(folder, name.as_bytes(), each);
-            }
-            return Ok(());
-        }
         let mut buffer = std::mem::take(&mut self.buffer);
         let result = self.all(folder, &mut buffer, each);
         self.buffer = buffer;
@@ -306,7 +296,7 @@ impl Lister {
         }
     }
 
-    /// Asks about one entry of a folder.
+    /// Asks about one entry of a folder, if the listing did not say.
     fn one(&self, folder: &Path, name: &[u8], each: &mut dyn FnMut(Entry<'_>)) {
         let path = folder.join(OsStr::from_bytes(name));
         let Ok(m) = path.symlink_metadata() else { return };

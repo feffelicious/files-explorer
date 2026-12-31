@@ -22,7 +22,7 @@ press() {
   osascript -e "tell application \"System Events\" to $what${2:+ using $2}" || failed=1
   sleep 1
 }
-down=125 up=126 enter=36 backspace=51 escape=53 f10=109
+down=125 up=126 enter=36 backspace=51 escape=53 f10=109 tab=48 space=49
 
 # click X Y [control], in points from the top left.
 click() {
@@ -68,10 +68,26 @@ main() {
 
   start 5
   picture start
+  # With the keyboard to the button that opens the dialog of macOS, and there to a folder.
+  for _ in 1 2 3; do press $tab; done
+  press $space
+  sleep 2
+  picture dialog
+  press g '{command down, shift down}'
+  press /Library/Fonts
+  press $enter
+  sleep 1
+  press $enter
+  sleep 3
+  picture chosen
+  windows | grep /Library/Fonts || complain 'the folder was not chosen'
   stop
+  # As on a Mac that keeps folders closed.
+  launchctl setenv FX_NO_ACCESS 1
   start 45 / --light
   picture disk
   stop
+  launchctl unsetenv FX_NO_ACCESS
 
   # Files that nobody else needs.
   place="$HOME/fx pictures"

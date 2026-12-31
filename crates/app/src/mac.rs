@@ -195,7 +195,9 @@ fn has_full_access() -> bool {
     if let Some((_, answer)) = known.filter(|(when, _)| when.elapsed() < Duration::from_secs(2)) {
         return answer;
     }
-    let answer = std::fs::File::open("/Library/Application Support/com.apple.TCC/TCC.db").is_ok();
+    // GitHub's Macs open everything, so there is a way to act as if they did not.
+    let open = std::fs::File::open("/Library/Application Support/com.apple.TCC/TCC.db").is_ok();
+    let answer = open && std::env::var_os("FX_NO_ACCESS").is_none();
     *known = Some((Instant::now(), answer));
     answer
 }

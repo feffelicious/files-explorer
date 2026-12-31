@@ -32,13 +32,10 @@ whole() {
   compare 'the whole disk' "$a" "$(awk -v n=$used 'BEGIN { printf "%.2f", n / 1e9 }')" 3
 }
 
-# How fast it is, with everything in a folder asked for at once and one by one.
+# How fast it is with so many threads, after a first time that nobody counts.
 speed() {
-  "$bench" walk /Applications > /dev/null
-  for threads in 1 2 3 4 6 8 12; do
-    echo "at once: $("$bench" walk /Applications --threads $threads | head -1)"
-    echo "one by one: $(FX_PLAIN=1 "$bench" walk /Applications --threads $threads | head -1)"
-  done
+  "$bench" walk /Library > /dev/null
+  for threads in 1 2 4 8 16; do "$bench" walk /Library --threads $threads | head -1; done
 }
 
 for what in "$@"; do
