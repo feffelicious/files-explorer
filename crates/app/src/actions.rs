@@ -68,6 +68,18 @@ impl Command {
     }
 }
 
+/// Whether this asks for one of the commands with the keyboard.
+pub fn is_command(event: &egui::Event) -> bool {
+    match event {
+        egui::Event::Copy => true,
+        egui::Event::Key { key, pressed: true, modifiers, .. } => Command::ALL.iter().any(|c| {
+            let keys = c.keys();
+            keys.logical_key == *key && modifiers.matches_logically(keys.modifiers)
+        }),
+        _ => false,
+    }
+}
+
 /// Where the menu opens.
 #[derive(Clone, Copy)]
 pub enum At {

@@ -4,6 +4,7 @@
 //! and past it, and the arrow keys go from row to row. Screen readers are told
 //! which row that is. For everything else egui does most of the work.
 
+use crate::actions::is_command;
 use crate::theme;
 use eframe::egui::accesskit::{self, Node};
 use eframe::egui::{
@@ -117,21 +118,28 @@ pub struct List {
 impl List {
     /// Which of these keys were pressed for this list, and what was held with
     /// each. After a slow frame that can be several, and Shift may be up again
-    /// by now.
+    /// by now. After a key for what is selected, such as Delete, the others do
+    /// not count. It would be about something else otherwise.
     pub fn presses(&self, ui: &Ui, keys: &[Key]) -> Vec<(Key, Modifiers)> {
         let mut all = Vec::new();
         if !self.has_keys {
             return all;
         }
+        let mut over = false;
         ui.input_mut(|i| {
             i.events.retain(|e| match e {
                 egui::Event::Key { key, pressed: true, modifiers, .. }
                     if keys.contains(key) && !modifiers.alt =>
                 {
-                    all.push((*key, *modifiers));
+                    if !over {
+                        all.push((*key, *modifiers));
+                    }
                     false
                 }
-                _ => true,
+                _ => {
+                    over |= is_command(e);
+                    true
+                }
             });
         });
         if !all.is_empty() {
@@ -140,6 +148,12 @@ impl List {
             stay(ui.ctx());
         }
         all
+    }
+
+    /// Gives a key back that was not for the list after all.
+    pub fn give_back(&self, ui: &Ui, key: Key, modifiers: Modifiers) {
+        let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        ui.input_mut(|i| i.events.push(event));
     }
 
     /// Draws the rows. `clip` is what can be seen of them, and `count` how many
@@ -773,11 +787,77 @@ mod tests {
         assert_eq!(s.selected(), graphics);
     }
 
+    /// As on a slow PC.
+    #[test]
+    fn groups_open_and_close_between_keys_of_one_frame() {
+        let [down, up, left, right] = [Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight];
+        let keys = [
+            &[down, down, right, down][..],
+            &[down, left, left, down],
+            &[up, Key::Enter, down, down, left, right, down, down],
+            &[left, Key::Enter, down, down, up],
+            &[right, Key::End, up, Key::Home, down, right, down],
+            &[Key::Space, left, Key::Enter, down, up, right, down],
+        ];
+        let screen = || {
+            let mut s = Screen::new();
+            s.window.pane = Pane::Cleanup;
+            s.wait_for("Temporary files, ");
+            s
+        };
+        let (mut slow, mut fast) = (screen(), screen());
+        for keys in keys {
+            let event = |&key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            slow.frame(keys.iter().map(event).collect());
+            slow.frame(Vec::new());
+            fast.keys(keys);
+            assert_eq!(slow.at(), fast.at(), "{keys:?}");
+            assert_eq!(slow.selected(), fast.selected(), "{keys:?}");
+        }
+    }
+
+    /// Whatever else was pressed in the same frame.
+    #[test]
+    fn commands_are_for_what_was_selected_then() {
+        let event = |&key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let [down, right] = [Key::ArrowDown, Key::ArrowRight];
+        for (pane, keys) in [
+            (Pane::Map, &[down, down, Key::Enter, down][..]),
+            (Pane::Cleanup, &[down, down, right, down, Key::Enter, down, right]),
+        ] {
+            let screen = || {
+                let mut s = Screen::new();
+                s.window.pane = pane;
+                if pane == Pane::Cleanup {
+                    s.wait_for("Temporary files, ");
+                }
+                s
+            };
+            let (mut slow, mut fast) = (screen(), screen());
+            slow.frame(keys.iter().map(event).collect());
+            fast.keys(&keys[..=keys.iter().position(|&k| k == Key::Enter).unwrap()]);
+            assert_ne!(fast.window.view.location, fast.window.disk.tree.root);
+            assert_eq!(slow.window.view.location, fast.window.view.location);
+        }
+    }
+
     #[test]
     fn enter_is_for_what_has_the_keyboard() {
         let mut s = Screen::new();
         s.window.pane = Pane::Types;
-        s.wait();
+        s.wait_for(".pak, Game data, ");
         s.keys(&[Key::ArrowDown, Key::ArrowDown]);
         let before = s.window.view.location;
         s.ctx.memory_mut(|m| m.request_focus(Part::Types.id()));
