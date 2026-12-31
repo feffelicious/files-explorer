@@ -1,4 +1,4 @@
-# Only for a while: looks for a rare mistake, for the third time.
+# Only for a while: looks for a rare mistake, for the fourth time.
 name: Hunt
 on:
   push:
