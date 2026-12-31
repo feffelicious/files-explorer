@@ -356,6 +356,14 @@ impl Live {
         }
         applied
     }
+
+    /// How much is in the Recycle Bin that the tree does not have there, as
+    /// nobody has told about it.
+    pub fn only_marked(&self, tree: &Tree) -> u64 {
+        let marks = self.kept.iter().flat_map(|kept| &kept.recycled);
+        let unknown = marks.filter(|(record, _)| self.node(**record).is_none());
+        unknown.filter_map(|(_, place)| tree.gone.get(place)).map(|was| was.allocated).sum()
+    }
 }
 
 impl Tree {

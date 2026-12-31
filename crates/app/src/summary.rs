@@ -76,7 +76,8 @@ impl Summary {
     }
 
     /// `more`: how much more it is than at an earlier time, and which time that
-    /// is. `safe`: how much is probably safe to remove.
+    /// is. `safe`: how much is probably safe to remove. `bin`: how much is in the
+    /// Recycle Bin.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
@@ -84,6 +85,7 @@ impl Summary {
         view: &mut View,
         more: Option<(i64, String)>,
         safe: Option<u64>,
+        bin: u64,
     ) -> Option<Action> {
         let another = (self.location, self.disk) != (view.location, disk.id);
         if another || self.outdated && self.pace.is_due(ui.ctx()) {
@@ -96,7 +98,7 @@ impl Summary {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // What is not always there gets a place of its own. Otherwise what
                 // follows would become something else for the keyboard.
-                ui.push_id("usage", |ui| self.usage(ui, disk, palette));
+                ui.push_id("usage", |ui| self.usage(ui, disk, bin, palette));
                 let mut link = |text: Option<String>, about: &str, pane: Pane, list: Part| {
                     let part = ui.push_id(about, |ui| {
                         let text = text?;
@@ -127,7 +129,7 @@ impl Summary {
         shown.inner.inner
     }
 
-    fn usage(&self, ui: &mut Ui, disk: &Disk, palette: &Palette) {
+    fn usage(&self, ui: &mut Ui, disk: &Disk, bin: u64, palette: &Palette) {
         let here = disk.bytes(self.location);
         let whole_drive = self.location == disk.tree.root;
         let width = ui.available_width();
@@ -170,7 +172,6 @@ impl Summary {
                 format!("{} of the drive, {} free", percent(here, capacity), size_text(free))
             },
         );
-        let bin = disk.recycle_bin().map_or(0, |n| disk.bytes(n));
         // An empty one still has folders.
         if whole_drive && bin >= 1 << 20 {
             quiet(ui, format!("{} in the Recycle Bin", size_text(bin)));

@@ -715,11 +715,28 @@ impl Window {
         }
     }
 
+    /// What the user has moved to the Recycle Bin since the scan, if that does
+    /// not show up there by itself.
+    fn moved_unseen(&self) -> u64 {
+        if matches!(self.state(), Some(State::Live | State::CatchingUp)) {
+            return 0;
+        }
+        let live = self.follow.as_ref().map(|f| &f.live).or(self.own.as_ref());
+        live.map_or(0, |live| live.only_marked(&self.whole.tree))
+    }
+
+    /// How much the Recycle Bin takes up, if it is among what was read.
+    pub fn in_bin(&self) -> Option<u64> {
+        let bin = self.whole.recycle_bin()?;
+        Some(self.whole.bytes(bin) + self.moved_unseen())
+    }
+
     /// Bytes in use on the drive that belong to nothing in the tree. Negative
     /// if the tree adds up to more, which only an estimate can.
     pub fn unaccounted(&self) -> Option<i64> {
         let (_, used) = self.disk.capacity?;
-        Some(used as i64 - self.whole.bytes(self.whole.tree.root) as i64)
+        let known = self.whole.bytes(self.whole.tree.root) + self.moved_unseen();
+        Some(used as i64 - known as i64)
     }
 }
 

@@ -132,9 +132,27 @@ struct Outcome {
     /// What was not moved, with the reasons.
     failed: Vec<(Chosen, Refusal)>,
     any_moved: bool,
+    /// What was moved is in the Recycle Bin of this drive, and frees so much.
+    frees: Option<(Target, u64)>,
     /// A file that was made, to show it.
     made: Option<PathBuf>,
     since: Instant,
+}
+
+impl Outcome {
+    /// With what emptying the Recycle Bin frees. That is all of it, and it can
+    /// take a moment until what was moved shows up there.
+    fn full_text(&self, w: Option<&Window>) -> String {
+        let Some((target, own)) = self.frees.as_ref().filter(|_| self.any_moved) else {
+            return self.text.clone();
+        };
+        let all = w.filter(|w| w.target == *target).and_then(Window::in_bin).filter(|all| all >= own);
+        match (all, own) {
+            (None | Some(0), 0) => self.text.clone(),
+            (Some(all), _) => format!("{} Emptying it frees {} in all.", self.text, size_text(all)),
+            (None, _) => format!("{} That frees {} once it is emptied.", self.text, size_text(*own)),
+        }
+    }
 }
 
 /// What a button in the notice asks for.
@@ -676,25 +694,23 @@ impl Actions {
             freed = freed.or_else(|| Some(w.freed(&nodes).0));
             w.recycled(moved);
         }
-        let frees = match freed {
-            None | Some(0) => String::new(),
-            Some(bytes) => format!(" Emptying it frees {}.", size_text(bytes)),
-        };
         let text = match (count, &failed[..]) {
             (0, [(_, why)]) => format!("{only} was not moved. {why}"),
             (0, _) => format!("None of the {only} were moved."),
             (n, []) => {
                 let are = if n == 1 { "is" } else { "are" };
-
-                format!("{only} {are} in the Recycle Bin.{frees}")
+                format!("{only} {are} in the Recycle Bin.")
             }
             (n, _) => format!(
-                "{} of {} items went to the Recycle Bin.{frees}",
+                "{} of {} items went to the Recycle Bin.",
                 count_text(n as u64),
                 count_text(all as u64)
             ),
         };
         self.say(text, failed, count > 0);
+        if let (Some(outcome), Some(bytes)) = (&mut self.outcome, freed) {
+            outcome.frees = Some((plan.target, bytes));
+        }
     }
 
     /// Shows a text in the notice, for a while.
@@ -708,7 +724,8 @@ impl Actions {
     }
 
     fn say(&mut self, text: String, failed: Vec<(Chosen, Refusal)>, any_moved: bool) {
-        self.outcome = Some(Outcome { text, failed, any_moved, made: None, since: Instant::now() });
+        self.outcome =
+            Some(Outcome { text, failed, any_moved, frees: None, made: None, since: Instant::now() });
     }
 
     /// Says that there is a new file, with a button that shows it.
@@ -719,7 +736,7 @@ impl Actions {
 
     /// What goes on or has happened, in front of the panes so that nothing in
     /// them has to move. `middle` is the one in the middle.
-    pub fn notice(&mut self, ctx: &egui::Context, middle: egui::Rect) {
+    pub fn notice(&mut self, ctx: &egui::Context, middle: egui::Rect, w: Option<&Window>) {
         if self.moving.is_none() && self.busy.is_none() && self.outcome.is_none() {
             return;
         }
@@ -730,13 +747,12 @@ impl Actions {
         let area = egui::Area::new(id).order(egui::Order::Middle).pivot(egui::Align2::LEFT_BOTTOM);
         area.fixed_pos(egui::pos2(left, middle.bottom() - 14.0)).show(ctx, |ui| {
             let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(14, 9));
-            frame.show(ui, |ui| ui.horizontal(|ui| self.say_it(ui, middle.right() - 290.0)));
+            frame.show(ui, |ui| ui.horizontal(|ui| self.say_it(ui, middle.right() - 290.0, w)));
         });
     }
 
-    fn say_it(&mut self, ui: &mut Ui, most: f32) {
+    fn say_it(&mut self, ui: &mut Ui, most: f32, w: Option<&Window>) {
         let ctx = ui.ctx().clone();
-
         let palette = theme::palette(ui.visuals().dark_mode);
         let line = |ui: &mut Ui, text: &str, width: f32| {
             let g = clipped(ui.painter(), text, theme::regular(13.0), palette.text, width);
@@ -765,7 +781,7 @@ impl Actions {
             _ => buttons.push(("Why?", Press::Details)),
         }
         buttons.push(("Hide", Press::Hide));
-        line(ui, &outcome.text, most);
+        line(ui, &outcome.full_text(w), most);
         ui.add_space(8.0);
         let pressed = buttons.iter().filter(|(t, _)| ui.button(*t).clicked()).map(|(_, p)| *p).last();
         self.press(&ctx, pressed);
@@ -858,8 +874,8 @@ impl Plan {
             facts.push(which);
         }
         facts.push(match self.freed {
-            0 => "Emptying the Recycle Bin frees no space.".to_owned(),
-            bytes => format!("Emptying the Recycle Bin then frees {}.", size_text(bytes)),
+            0 => "This frees no space, even once the Recycle Bin is emptied.".to_owned(),
+            bytes => format!("This frees {} once the Recycle Bin is emptied.", size_text(bytes)),
         });
         if self.full {
             facts.push(
@@ -1035,6 +1051,39 @@ mod tests {
         assert!(actions.why_not(&w, Command::Recycle).unwrap().contains("already"));
         actions.begin(&ctx, &mut w, Command::Recycle);
         assert!(actions.preparing.is_none() && actions.outcome.unwrap().text.contains("already"));
+    }
+
+    #[test]
+    fn emptying_the_bin_frees_all_that_is_in_it() {
+        let ctx = egui::Context::default();
+        let mut w = made_up(20_000);
+        let before = w.in_bin().unwrap();
+        let rest = w.unaccounted();
+        assert!(before > 0 && rest.is_some());
+        let mut all = before;
+        for path in [r"Users\Anna\Videos\2022", r"Users\Anna\Videos\2021"] {
+            let mut actions = Actions::default();
+            let folder = find(&w, path);
+            let own = w.disk.bytes(folder);
+            all += own;
+            w.act(Action::Select(folder));
+            let plan = actions.plan(&mut w, Some(Bin { capacity: 1 << 50, holds: 0 }));
+            let frees = format!("This frees {} once the Recycle Bin is emptied.", size_text(own));
+            assert!(plan.facts().contains(&frees), "{:?}", plan.facts());
+            actions.start(&ctx, plan);
+            wait(&mut actions, &mut w, |a| a.outcome.is_some());
+            w.update(&ctx);
+            assert_eq!(w.in_bin(), Some(all));
+            // It has only moved, so as much is in use as before.
+            assert_eq!(w.unaccounted(), rest);
+            let outcome = actions.outcome.unwrap();
+            let text = outcome.full_text(Some(&w));
+            assert!(text.ends_with(&format!("Emptying it frees {} in all.", size_text(all))), "{text}");
+            // Nobody knows what else is in there.
+            let text = outcome.full_text(None);
+            assert!(text.ends_with(&format!("That frees {} once it is emptied.", size_text(own))), "{text}");
+        }
+        assert!(all > before + (1 << 30));
     }
 
     #[test]

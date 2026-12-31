@@ -6,6 +6,7 @@
 - **Save as CSV**, in the menu "More" or with Ctrl+S, for Excel or a script. It saves the open folder, or what a search has found in it, with the same columns as WizTree. With `--csv` it works from the command line as well, without opening a window
 - A USB drive that is on the screen can be removed safely. Until now Windows said that it was in use, if it was an NTFS drive that was read with administrator rights
 - Keys pressed quickly on a slow PC do what they should. Enter or Delete could be about the next file if an arrow key came right after it, and in "Clean up" an arrow key could go past what had just been opened
+- After something is moved to the Recycle Bin, the message says how much emptying it frees in all, and not only for what was moved last. Where changes do not show up by themselves, the size of the Recycle Bin in the summary now grows as well
 
 ## 0.2.0
 
