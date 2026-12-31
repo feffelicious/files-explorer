@@ -143,10 +143,25 @@ struct Outcome {
     frees: Option<(Target, u64)>,
     /// A file that was made, to show it.
     made: Option<PathBuf>,
+    /// Where what was moved has been, to find out when it leaves the Trash.
+    #[cfg(target_os = "macos")]
+    moved: Vec<Vec<u16>>,
     since: Instant,
 }
 
 impl Outcome {
+    /// Whether the Trash was emptied since, so that the text is not true any more.
+    #[cfg(target_os = "macos")]
+    fn is_over(&self) -> bool {
+        !self.moved.is_empty() && self.moved.iter().all(|path| fx_shell::has_left_trash(path))
+    }
+
+    /// The text stays for a while, and that is all.
+    #[cfg(not(target_os = "macos"))]
+    fn is_over(&self) -> bool {
+        false
+    }
+
     /// With what emptying the Recycle Bin frees. That is all of it, and it can
     /// take a moment until what was moved shows up there.
     fn full_text(&self, w: Option<&Window>) -> String {
@@ -687,6 +702,7 @@ impl Actions {
             && o.failed.is_empty()
         {
             match GOOD_NEWS.checked_sub(o.since.elapsed()) {
+                Some(_) if o.is_over() => self.outcome = None,
                 Some(left) => ctx.request_repaint_after(left),
                 None => self.outcome = None,
             }
@@ -704,6 +720,8 @@ impl Actions {
             }
         }
         let count = moved.len();
+        #[cfg(target_os = "macos")]
+        let paths = moved.iter().map(|(_, path)| path.clone()).collect();
         let mut freed = failed.is_empty().then_some(plan.freed);
         // Another scan has numbers of its own, and has seen it already.
         if let Some(w) = windows.iter_mut().find(|w| w.target == plan.target && w.whole().id == plan.disk) {
@@ -726,6 +744,10 @@ impl Actions {
         if let (Some(outcome), Some(bytes)) = (&mut self.outcome, freed) {
             outcome.frees = Some((plan.target, bytes));
         }
+        #[cfg(target_os = "macos")]
+        if let Some(outcome) = &mut self.outcome {
+            outcome.moved = paths;
+        }
     }
 
     /// Shows a text in the notice, for a while.
@@ -739,8 +761,16 @@ impl Actions {
     }
 
     fn say(&mut self, text: String, failed: Vec<(Chosen, Refusal)>, any_moved: bool) {
-        self.outcome =
-            Some(Outcome { text, failed, any_moved, frees: None, made: None, since: Instant::now() });
+        self.outcome = Some(Outcome {
+            text,
+            failed,
+            any_moved,
+            frees: None,
+            made: None,
+            #[cfg(target_os = "macos")]
+            moved: Vec::new(),
+            since: Instant::now(),
+        });
     }
 
     /// Says that there is a new file, with a button that shows it.
