@@ -113,6 +113,10 @@ mod tests {
             by_folder.read().unwrap();
             (by_journal, by_folder)
         };
+        // This is what followers would do if nobody told them.
+        let volume = source.open().unwrap();
+        println!("While the volume is open: {}", take_out(&disk).expect_err("the volume is still open"));
+        drop(volume);
         let path = format!("{root}in-use");
         let file = File::create(&path).unwrap();
         let _followers = follow();

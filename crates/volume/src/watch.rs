@@ -88,7 +88,13 @@ impl Watch {
         let Known { root, volume, numbers } = known;
         let lister = Lister::new(&volume);
         let looker = Looker { root, lister, numbers, asked: HashMap::new() };
-        Follower { watch: Arc::new(self), looker, first: true, rest_until: Instant::now() }
+        Follower {
+            watch: Arc::new(self),
+            looker,
+            first: true,
+            spent: Duration::ZERO,
+            rest_until: Instant::now(),
+        }
     }
 }
 
@@ -97,6 +103,8 @@ pub struct Follower {
     watch: Arc<Watch>,
     looker: Looker,
     first: bool,
+    /// How long looking took since the last rest.
+    spent: Duration,
     rest_until: Instant,
 }
 
@@ -129,7 +137,11 @@ impl Follower {
             self.wait()?;
             let start = Instant::now();
             look(&self.watch.shared.rounds, |path, seen| self.looker.list(path, seen), &mut seen)?;
-            self.rest_until = Instant::now() + (start.elapsed() * (REST - 1)).max(PAUSE);
+            self.spent += start.elapsed();
+            if !lock(&self.watch.shared.rounds).is_under_way() {
+                let spent = std::mem::take(&mut self.spent);
+                self.rest_until = Instant::now() + (spent * (REST - 1)).max(PAUSE);
+            }
             if std::mem::take(&mut self.first) {
                 break;
             }

@@ -250,6 +250,7 @@ jobs:
           # \\?\disk&ven_msft&...#{class} is the device ID, with # in place of \.
           $env:FX_DISK = ($path -replace '^\\\\\?\\', '' -replace '#\{.*$', '') -replace '#', '\'
           $env:FX_DRIVE = 'V'
+          fsutil usn createjournal m=33554432 a=8388608 V:
           cargo test --locked -p fx-volume -- --ignored --nocapture taken_out
 
   # Moves files to a real Recycle Bin, also where it has no room for them or is off.

@@ -14,7 +14,9 @@ use std::io;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// How much to look at before handing it over.
+/// How much to look at before handing it over. To compare 100 folders with what
+/// was known of them takes 2 to 5 ms, and the window waits for that.
+const FOLDERS: usize = if cfg!(test) { 20 } else { 100 };
 const ENTRIES: usize = if cfg!(test) { 200 } else { 20_000 };
 const TIME: Duration = Duration::from_millis(100);
 /// For how many rounds a folder that has appeared counts as new.
@@ -150,7 +152,7 @@ pub fn look(
     let lock = || rounds.lock().unwrap_or_else(PoisonError::into_inner);
     let start = Instant::now();
     lock().begin();
-    while seen.entries.len() < ENTRIES && start.elapsed() < TIME {
+    while seen.folders.len() < FOLDERS && seen.entries.len() < ENTRIES && start.elapsed() < TIME {
         let Some((path, how)) = lock().now.pop_first() else { break };
         let first = seen.entries.len();
         let mut folder = SeenFolder { deep: how.deep, again: how.again, ..Default::default() };
