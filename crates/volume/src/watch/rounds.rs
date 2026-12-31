@@ -84,6 +84,9 @@ impl Rounds {
 
     /// Someone wants to know what is in a folder.
     pub fn ask(&mut self, path: Path, deep: bool, again: bool) {
+        if !deep && !again && self.now.contains_key(&path) {
+            return;
+        }
         let how = self.next.entry(path).or_default();
         how.deep |= deep;
         how.again |= again;
@@ -168,7 +171,10 @@ pub fn look(
                 match e.kind() {
                     _ if path.is_empty() => return Err(e),
                     io::ErrorKind::NotFound => {
-                        lock().missed();
+                        let mut rounds = lock();
+                        rounds.missed();
+                        // It is gone, and maybe nobody says so.
+                        rounds.next.entry(above(&path).to_vec()).or_default();
                         continue;
                     }
                     io::ErrorKind::NotADirectory => continue,
@@ -209,7 +215,7 @@ fn rename(folders: &mut Folders, from: &[u8], to: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fx_index::model::Model;
+    use fx_index::model::{Model, Telling};
     use fx_index::{Ask, Live, Tree};
     use fx_ntfs::FIRST_USER_RECORD;
     use std::cell::RefCell;
@@ -223,15 +229,17 @@ mod tests {
         Ok(path.to_vec())
     }
 
-    /// Everything by path. Numbers only count where files have them.
-    fn contents(t: &Tree, numbers: bool) -> BTreeMap<String, (u32, u64, u64, u64, u32)> {
+    /// Everything by path. Numbers only count where files have them, and what
+    /// folders say about themselves only if someone tells about that.
+    fn contents(t: &Tree, numbers: bool, dates: bool) -> BTreeMap<String, (u32, u64, u64, u64, u32)> {
         let mut all = BTreeMap::new();
         let mut todo = vec![(t.root, String::new())];
         while let Some((n, path)) = todo.pop() {
             todo.extend(t.children(n).map(|c| (c, format!("{path}/{}", String::from_utf8_lossy(t.name(c))))));
             let n = n as usize;
             let record = if numbers { t.record[n] } else { 0 };
-            all.insert(path, (record, t.modified[n], t.size[n], t.allocated[n], t.files[n]));
+            let own = |value: u64| if !dates && t.is_dir(n as u32) { 0 } else { value };
+            all.insert(path, (record, own(t.modified[n]), t.size[n], own(t.allocated[n]), t.files[n]));
         }
         all
     }
@@ -259,10 +267,12 @@ mod tests {
         }
     }
 
-    fn run(seed: u64, numbers: bool) {
+    fn run(seed: u64, numbers: bool, telling: Telling) {
+        let dates = telling != Telling::OnlyNames;
         let mut model = Model::new(seed);
         (0..200).for_each(|_| model.step());
         model.hear();
+        model.tell_only(telling);
         let next = Arc::new(AtomicU32::new(FIRST_USER_RECORD));
         let mut tree = model.walk(numbers, &next);
         let mut live = Live::new(&tree);
@@ -281,6 +291,10 @@ mod tests {
                 let count = w.on_the_way.len();
                 let some = if quiet { count } else { w.model.below(count + 1) };
                 w.on_the_way.drain(..some).for_each(|h| rounds.lock().unwrap().hear(h));
+            }
+            if turn % 100 == 90 {
+                // Nobody tells about the root itself, so an empty folder in it can stay.
+                rounds.lock().unwrap().hear(Heard::Changed(Vec::new()));
             }
             asked.drain(..).for_each(|a| rounds.lock().unwrap().ask(a.path, a.deep, a.again));
             if !rounds.lock().unwrap().is_empty() {
@@ -311,15 +325,94 @@ mod tests {
             );
             let other = Arc::new(AtomicU32::new(FIRST_USER_RECORD));
             let fresh = world.borrow().model.walk(numbers, &other);
-            let (a, b) = (contents(&tree, numbers), contents(&fresh, numbers));
+            let (a, b) = (contents(&tree, numbers, dates), contents(&fresh, numbers, dates));
             // The deepest one, as it is the reason for those above it.
             let different = b.iter().chain(&a).filter(|(p, _)| a.get(*p) != b.get(*p));
             if let Some((path, _)) = different.max_by_key(|(p, _)| p.matches('/').count()) {
                 panic!("seed {seed}, turn {turn}: {path}: {:?}, not {:?}", a.get(path), b.get(path));
             }
-            assert_eq!((&tree.totals, &tree.lost), (&fresh.totals, &fresh.lost), "seed {seed}");
+            if dates {
+                assert_eq!((&tree.totals, &tree.lost), (&fresh.totals, &fresh.lost), "seed {seed}");
+            }
         }
         assert!(next.load(Relaxed) < 1 << 20);
+    }
+
+    /// Hears what has changed in a model, and looks at it until there is nothing more to do.
+    struct Small {
+        model: Model,
+        rounds: Mutex<Rounds>,
+        next: Arc<AtomicU32>,
+        tree: Tree,
+        live: Live,
+    }
+
+    impl Small {
+        fn new(telling: Telling, make: impl FnOnce(&mut Model)) -> Self {
+            let mut model = Model::new(1);
+            make(&mut model);
+            model.tell_only(telling);
+            model.hear();
+            let next = Arc::new(AtomicU32::new(FIRST_USER_RECORD));
+            let tree = model.walk(true, &next);
+            Self { model, rounds: Mutex::default(), next, live: Live::new(&tree), tree }
+        }
+
+        fn hear(&mut self) {
+            self.model.hear().into_iter().for_each(|h| self.rounds.lock().unwrap().hear(h));
+        }
+
+        /// Gives the folders that were looked at.
+        fn look(&mut self) -> Vec<String> {
+            let mut all = Vec::new();
+            while !self.rounds.lock().unwrap().is_empty() {
+                let mut seen = Seen { next: self.next.clone(), ..Seen::default() };
+                let list = |path: &[u8], seen: &mut Seen| {
+                    all.push(String::from_utf8_lossy(path).into_owned());
+                    list(&self.model, path, true, seen)
+                };
+                look(&self.rounds, list, &mut seen).unwrap();
+                for a in self.live.look(&mut self.tree, &seen).1 {
+                    self.rounds.lock().unwrap().ask(a.path, a.deep, a.again);
+                }
+            }
+            all
+        }
+
+        fn is_right(&self) -> bool {
+            let fresh = self.model.walk(true, &Arc::new(AtomicU32::new(FIRST_USER_RECORD)));
+            contents(&self.tree, true, true) == contents(&fresh, true, true)
+        }
+    }
+
+    /// ReFS does not say it when a folder is deleted.
+    #[test]
+    fn deleted_folders_are_noticed_without_news_of_them() {
+        for with_file in [true, false] {
+            let mut inner = 0;
+            let mut s = Small::new(Telling::LikeRefs, |m| {
+                let a = m.create(fx_ntfs::ROOT_RECORD, "a", true, 0);
+                let b = m.create(a, "b", true, 0);
+                inner = m.create(b, "c", true, 0);
+                if with_file {
+                    m.create(inner, "file", false, 5000);
+                }
+            });
+            s.model.delete(inner);
+            s.hear();
+            let looked = s.look();
+            assert!(s.is_right(), "with a file: {with_file}, looked at {looked:?}");
+        }
+        // Nothing at all is told about the root, but what was in the folder is.
+        let mut folder = 0;
+        let mut s = Small::new(Telling::LikeRefs, |m| {
+            folder = m.create(fx_ntfs::ROOT_RECORD, "a", true, 0);
+            m.create(folder, "file", false, 5000);
+        });
+        s.model.delete(folder);
+        s.hear();
+        assert_eq!(s.look(), ["a", ""]);
+        assert!(s.is_right());
     }
 
     #[test]
@@ -331,7 +424,8 @@ mod tests {
             for _ in 0..8 {
                 s.spawn(|| {
                     while let Some(seed) = Some(next.fetch_add(1, Relaxed)).filter(|&s| s < seeds) {
-                        run(seed, seed % 2 == 0);
+                        let telling = [Telling::All, Telling::OnlyNames, Telling::LikeRefs];
+                        run(seed, seed % 2 == 0, telling[seed as usize % 3]);
                     }
                 });
             }

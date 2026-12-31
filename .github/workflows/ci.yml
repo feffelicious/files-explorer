@@ -246,7 +246,8 @@ jobs:
         shell: pwsh
         run: |
           $failed = $false
-          foreach ($what in @('V:\', 'V:\'), @('X:\', 'X:\'), @('R:\', 'R:\'), @('C:\Users', $env:TEMP)) {
+          $null = New-Item -ItemType Directory R:\inside
+          foreach ($what in @('V:\', 'V:\'), @('X:\', 'X:\'), @('R:\', 'R:\'), @('R:\inside', 'R:\inside'), @('C:\Users', $env:TEMP)) {
             Remove-Item out.txt, code.txt -ErrorAction Ignore
             @(
               '@whoami /groups | findstr /c:"S-1-5-32-544" > out.txt'

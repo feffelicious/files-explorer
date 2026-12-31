@@ -5,17 +5,20 @@ use crate::stir::{Probes, Stir};
 use fx_index::{Live, Tree};
 use fx_volume::walk::{threads_for, walk};
 use fx_volume::watch::{Follower, Remote, Watch};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// If there is no news for so long, nothing is on its way any more ...
 const QUIET: Duration = Duration::from_millis(1500);
 /// ... but elsewhere on the drive there may always be some.
 const AT_MOST: Duration = Duration::from_secs(20);
+
+/// From 1601 until 1970, in units of 100 ns.
+const UNIX_IN_TICKS: u128 = 11_644_473_600 * 10_000_000;
 
 struct Followed {
     tree: Tree,
@@ -36,12 +39,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Makes changes in a new folder in `within`, which is somewhere in `folder`.
 pub fn run(folder: &Path, within: &Path, files: u32, seconds: u64) -> Result<()> {
     let mut stir = Stir::new(within)?;
-    let result = check(folder, &mut stir, files, seconds);
+    // On a Mac, all names of a file tell the same.
+    stir.links_keep_dates = !cfg!(target_os = "macos");
+    let result = check(folder, within, &mut stir, files, seconds);
     stir.remove();
     result
 }
 
-fn check(folder: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()> {
+fn check(folder: &Path, within: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()> {
     let probes = Probes::default();
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -76,6 +81,7 @@ fn check(folder: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()>
             wrong += compare("After many at once", folder, stir, followed)?;
             stir.remove();
             wrong += compare("After deleting it all", folder, stir, followed)?;
+            wrong += empty_folder(within, stir, followed)?;
             let f = lock(followed);
             println!(
                 "Listed {} folders in {} rounds. To apply that took {:.0} ms, {:.1} at most",
@@ -94,6 +100,33 @@ fn check(folder: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()>
             wrong => Err(format!("{wrong} differences in the folder itself").into()),
         }
     })
+}
+
+/// Whether an empty folder comes and goes. Gives the number of times it does not.
+fn empty_folder(within: &Path, stir: &Stir, followed: &Mutex<Followed>) -> Result<usize> {
+    let name = format!("{} empty", stir.name());
+    let there = || {
+        let f = lock(followed);
+        (0..f.tree.len() as u32).any(|n| f.tree.name(n) == name.as_bytes() && !f.tree.is_gone(n))
+    };
+    let mut wrong = 0;
+    for (what, expected) in [("made", true), ("deleted", false)] {
+        let path = within.join(&name);
+        if expected {
+            std::fs::create_dir(path)?
+        } else {
+            std::fs::remove_dir(path)?
+        }
+        let begin = Instant::now();
+        while there() != expected && begin.elapsed() < AT_MOST {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let took = begin.elapsed().as_secs_f32();
+        let ok = there() == expected;
+        println!("An empty folder was {what}: {} after {took:.1} s", if ok { "seen" } else { "NOT SEEN" });
+        wrong += usize::from(!ok);
+    }
+    Ok(wrong)
 }
 
 fn start(folder: &Path) -> Result<(Follower, Arc<Mutex<Followed>>)> {
@@ -205,11 +238,44 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
         let fits = x.allocated > y.allocated && y.allocated >= y.size;
         cfg!(target_os = "macos") && fits && *x == (Facts { allocated: x.allocated, ..*y })
     };
+    // Windows only keeps what a folder says about a file up to date for the name
+    // that is used. If that one is deleted, ReFS still has the old numbers with the
+    // others, and so has a new scan.
+    let mut outdated = 0;
+    let is_right = |path: &str, x: &Facts| {
+        let about = std::fs::metadata(folder.join(path.trim_start_matches('\\')));
+        about.is_ok_and(|m| {
+            let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            let modified = modified.map(|t| t.as_nanos() / 100 + UNIX_IN_TICKS);
+            !x.is_dir && m.len() == x.size && modified == Some(x.modified.into())
+        })
+    };
     let mut say = |path: &str, text: String| {
         if path.contains(&own) { &mut here } else { &mut elsewhere }.push(format!("  {path}: {text}"));
     };
+    // ReFS does not always tell when a folder is deleted. If nothing was in it,
+    // nothing else says so either.
+    #[cfg(target_os = "macos")]
+    let is_refs = None;
+    #[cfg(not(target_os = "macos"))]
+    let is_refs = std::fs::canonicalize(folder).ok().and_then(|f| {
+        let letter = f.to_string_lossy().trim_start_matches(r"\\?\").chars().next()?;
+        Some(fx_volume::drives::volume(letter)?.file_system == "ReFS")
+    });
+    let mut with_files = HashSet::new();
+    for (path, _) in a.iter().filter(|(_, x)| !x.is_some_and(|x| x.is_dir)) {
+        let mut at = &path[..];
+        while let Some((above, _)) = at.rsplit_once('\\')
+            && with_files.insert(above)
+        {
+            at = above;
+        }
+    }
+    let mut empty = 0;
     for (path, x) in &a {
+        let is_empty = x.is_some_and(|x| x.is_dir) && !with_files.contains(&path[..]);
         match b.get(path) {
+            None if is_empty && is_refs == Some(true) => empty += 1,
             None => say(path, format!("only followed, {x:?}")),
             Some(y) if x == y => {}
             Some(y) => match (x, y) {
@@ -219,6 +285,7 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
                     dates += 1
                 }
                 (Some(x), Some(y)) if less(x, y) => taken_back += 1,
+                (Some(x), Some(_)) if !cfg!(target_os = "macos") && is_right(path, x) => outdated += 1,
                 _ => say(path, format!("followed {x:?}, scanned {y:?}")),
             },
         }
@@ -227,7 +294,8 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
         say(path, format!("only scanned, {y:?}"));
     }
     println!(
-        "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates{}",
+        "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates{}, \
+         {outdated} files that the scan has old numbers of, {empty} empty folders that nobody said were deleted",
         b.len(),
         here.len(),
         elsewhere.len(),

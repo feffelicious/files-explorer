@@ -39,6 +39,17 @@ struct Record {
     names: Vec<(u32, String)>,
 }
 
+/// What someone who listens is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Telling {
+    All,
+    /// Nothing about a folder when something in it changes.
+    OnlyNames,
+    /// Nothing when a folder is deleted, only that the one it was in has changed.
+    /// (The real one tells even that only once someone opens it.)
+    LikeRefs,
+}
+
 /// A file system in memory, with a journal.
 pub struct Model {
     records: Vec<Record>,
@@ -46,6 +57,9 @@ pub struct Model {
     journal: Vec<u32>,
     /// The same by path, if anyone listens.
     heard: Option<Vec<Heard>>,
+    telling: Telling,
+    /// The folder that is being deleted, if nobody is told about it.
+    silent: Option<u32>,
     rng: Rng,
     clock: u64,
     named: u32,
@@ -73,7 +87,17 @@ impl Model {
         records[11] = dir(ROOT_RECORD, "$Extend");
         records[WINDOWS as usize] = dir(ROOT_RECORD, "Windows");
         records[store as usize] = dir(WINDOWS, "WinSxS");
-        Self { records, journal: Vec::new(), heard: None, rng: Rng(seed), clock: 1, named: 0, store }
+        Self {
+            records,
+            journal: Vec::new(),
+            heard: None,
+            telling: Telling::All,
+            silent: None,
+            rng: Rng(seed),
+            clock: 1,
+            named: 0,
+            store,
+        }
     }
 
     /// With the files and folders of a drive. `now` is the date for all changes.
@@ -225,6 +249,11 @@ impl Model {
         }
     }
 
+    /// How it goes from now on.
+    pub fn tell_only(&mut self, telling: Telling) {
+        self.telling = telling;
+    }
+
     /// What has changed since the last time, by path.
     pub fn hear(&mut self) -> Vec<Heard> {
         self.heard.replace(Vec::new()).unwrap_or_default()
@@ -276,6 +305,8 @@ impl Model {
         r.allocated = 4096 * (1 + self.clock % 3);
         self.journal.push(folder);
         if folder != ROOT_RECORD
+            && self.telling != Telling::OnlyNames
+            && self.silent != Some(folder)
             && let Some((parent, name)) = self.records[folder as usize].names.first().cloned()
         {
             self.tell(parent, &name, Heard::Changed);
@@ -348,11 +379,18 @@ impl Model {
         let inside: Vec<u32> = (0..all)
             .filter(|&r| self.records[r as usize].names.iter().any(|(p, _)| *p == record) && r != record)
             .collect();
+        let above = self.silent;
+        let silent = self.telling == Telling::LikeRefs && self.records[record as usize].dir;
         for r in inside {
+            self.silent = silent.then_some(record);
             self.unlink(r, record);
         }
+        self.silent = above;
+        self.clock += 1;
         for (parent, name) in std::mem::take(&mut self.records[record as usize].names) {
-            self.tell(parent, &name, Heard::Changed);
+            if !silent {
+                self.tell(parent, &name, Heard::Changed);
+            }
             self.touch(parent);
         }
         self.records[record as usize].in_use = false;

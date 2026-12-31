@@ -268,6 +268,8 @@ The journal also says nothing when Windows writes a compressed or sparse file fr
 - A folder that is new in one place while the same one is gone in another has been moved, if the file system gives it the same number, and what is inside is kept. Otherwise everything in it is read.
 - If more changes at once than Windows keeps in memory for the app (1 MB), it reads everything again once that is over.
 - Servers do not tell everything that others change, so folders on network drives are not followed. The status bar says so.
+- ReFS (Dev Drive) often does not tell when a folder is deleted, only what was in it. That the folder above has changed is told once someone opens it. So the folder above one that is not found any more is listed as well, and so is a folder whose date is another. An empty folder can still stay in the list until something else happens next to it.
+- If a file has several names (hard links), only the name that was used has the right size and date in its folder. The app takes the latest it has seen. So it is right where a new scan on ReFS has old numbers, but it does not notice if the date of such a file is set back.
 
 On GitHub's Windows machines, news of a closed file came after 0.12 s in the middle and 2 s at most, and after 7,000 to 9,000 changes and 20,000 new files there was no difference to a new scan on NTFS, exFAT and a folder on C:.
 

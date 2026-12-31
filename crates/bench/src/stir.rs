@@ -68,6 +68,15 @@ pub struct Stir {
     steps: u32,
     failed: u32,
     first_failure: Option<String>,
+    /// Never sets the date of a file with several names back. Whoever only looks
+    /// into folders takes the latest date, as the other names have old ones.
+    pub links_keep_dates: bool,
+}
+
+/// Whether a file has, or had, several names. It is part of the name here.
+fn had_links(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.contains(".link") || name.starts_with("many-names")
 }
 
 impl Stir {
@@ -83,6 +92,7 @@ impl Stir {
             steps: 0,
             failed: 0,
             first_failure: None,
+            links_keep_dates: false,
         })
     }
 
@@ -188,7 +198,8 @@ impl Stir {
                 let i = self.below(self.files.len());
                 if let Some(from) = self.files.get(i).cloned() {
                     let folder = if kind == 6 { from.parent().unwrap().to_owned() } else { self.folder() };
-                    let to = folder.join(self.new_name(".renamed"));
+                    let end = if had_links(&from) { ".link.renamed" } else { ".renamed" };
+                    let to = folder.join(self.new_name(end));
                     fs::rename(from, &to)?;
                     self.files[i] = to;
                 }
@@ -227,7 +238,14 @@ impl Stir {
                 }
             }
             12 => {
-                if let Some(path) = self.file() {
+                let i = self.below(self.files.len());
+                if let Some(mut path) = self.files.get(i).cloned() {
+                    if !had_links(&path) {
+                        let new = path.with_file_name(self.new_name(".first.link"));
+                        fs::rename(&path, &new)?;
+                        self.files[i].clone_from(&new);
+                        path = new;
+                    }
                     let link = self.folder().join(self.new_name(".link"));
                     fs::hard_link(path, &link)?;
                     self.files.push(link);
@@ -241,7 +259,7 @@ impl Stir {
                 }
             }
             14 => {
-                if let Some(path) = self.file() {
+                if let Some(path) = self.file().filter(|p| !(self.links_keep_dates && had_links(p))) {
                     let time = SystemTime::now() - Duration::from_secs(self.below(1 << 27) as u64);
                     OpenOptions::new().write(true).open(path)?.set_modified(time)?;
                 }
