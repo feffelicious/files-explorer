@@ -363,6 +363,7 @@ impl Live {
         }
         if self.several.contains_key(&record) && file.modified < tree.modified[n] {
             // It was changed under another name, and this one does not know yet.
+            // So it is not noticed if someone sets the date back.
             return false;
         }
         let carrier = self.nodes[record as usize] as usize;

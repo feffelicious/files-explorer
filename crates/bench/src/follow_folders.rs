@@ -40,6 +40,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Makes changes in a new folder in `within`, which is somewhere in `folder`.
 pub fn run(folder: &Path, within: &Path, files: u32, seconds: u64) -> Result<()> {
     let mut stir = Stir::new(within)?;
+    stir.links_keep_dates = true;
     let result = check(folder, within, &mut stir, files, seconds);
     stir.remove();
     result
