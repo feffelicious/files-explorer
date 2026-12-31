@@ -10,13 +10,16 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// If there is no news for so long, nothing is on its way any more ...
 /// ReFS can take 2 seconds to say that something in a folder was deleted.
 const QUIET: Duration = Duration::from_millis(3000);
 /// ... but elsewhere on the drive there may always be some.
 const AT_MOST: Duration = Duration::from_secs(20);
+
+/// From 1601 until 1970, in units of 100 ns.
+const UNIX_IN_TICKS: u128 = 11_644_473_600 * 10_000_000;
 
 struct Followed {
     tree: Tree,
@@ -222,6 +225,18 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
     let (mut here, mut elsewhere) = (Vec::new(), Vec::new());
     // Windows writes these down later, and does not tell when.
     let mut dates = 0;
+    // Windows only keeps what a folder says about a file up to date for the name
+    // that is used. If that one is deleted, ReFS still has the old numbers with the
+    // others, and so has a new scan.
+    let mut outdated = 0;
+    let is_right = |path: &str, x: &Facts| {
+        let about = std::fs::metadata(folder.join(path.trim_start_matches('\\')));
+        about.is_ok_and(|m| {
+            let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            let modified = modified.map(|t| t.as_nanos() / 100 + UNIX_IN_TICKS);
+            !x.is_dir && m.len() == x.size && modified == Some(x.modified.into())
+        })
+    };
     let mut say = |path: &str, text: String| {
         if path.contains(&own) { &mut here } else { &mut elsewhere }.push(format!("  {path}: {text}"));
     };
@@ -231,6 +246,7 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
             Some(y) if x == y => {}
             Some(y) => match (x, y) {
                 (Some(x), Some(y)) if x.is_dir && *x == (Facts { modified: x.modified, ..*y }) => dates += 1,
+                (Some(x), Some(_)) if is_right(path, x) => outdated += 1,
                 _ => say(path, format!("followed {x:?}, scanned {y:?}")),
             },
         }
@@ -239,7 +255,8 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
         say(path, format!("only scanned, {y:?}"));
     }
     println!(
-        "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates of folders",
+        "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates of folders, \
+         {outdated} files that the scan has old numbers of",
         b.len(),
         here.len(),
         elsewhere.len()
