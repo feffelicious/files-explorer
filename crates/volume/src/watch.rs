@@ -13,25 +13,6 @@ use std::time::{Duration, Instant};
 
 mod rounds;
 
-/// Only to find a mistake: what was heard and looked at, and when.
-pub mod trace {
-    use std::sync::Mutex;
-    use std::time::Instant;
-    static LOG: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
-
-    pub fn note(text: String) {
-        LOG.lock().unwrap().push((Instant::now(), text));
-    }
-
-    pub fn with(all: impl FnOnce(&[(Instant, String)])) {
-        all(&LOG.lock().unwrap());
-    }
-
-    pub fn text(path: &[u8]) -> String {
-        String::from_utf8_lossy(path).into_owned()
-    }
-}
-
 pub use rounds::{Rounds, look};
 
 /// A change is rarely alone, so it is worth waiting for others.
@@ -284,7 +265,9 @@ pub(crate) mod notes {
     enum Place {
         /// Below the folder that someone listens to.
         Inside(Vec<u8>),
-        /// It is that folder, or one that it is in.
+        /// It is that folder.
+        Itself,
+        /// It is one that this folder is in.
         Above,
         Elsewhere,
     }
@@ -314,9 +297,11 @@ pub(crate) mod notes {
             let inside = match place {
                 Place::Inside(path) => Some(path),
                 // It may be somewhere else now, which shows when someone looks.
-                Place::Above if matches!(what, What::Gone | What::OldName) => {
+                Place::Above | Place::Itself if matches!(what, What::Gone | What::OldName) => {
                     return Some(Heard::Changed(Vec::new()));
                 }
+                // This may be all there is to hear when something in it is deleted.
+                Place::Itself if what == What::Changed => return Some(Heard::Changed(Vec::new())),
                 _ => None,
             };
             match what {
@@ -352,7 +337,7 @@ pub(crate) mod notes {
             if self.way.is_empty() {
                 Place::Inside(path)
             } else if end >= path.len() {
-                Place::Above
+                Place::Itself
             } else {
                 Place::Inside(path[end..].to_vec())
             }
@@ -469,7 +454,7 @@ mod tests {
             (Changed, "OTHER~1/app/b/c"),
             (Gone, "Program Files/App/b"),
         ];
-        assert_eq!(hear("Program Files/App", &some), ["a.txt", "b/c", "b"].map(changed));
+        assert_eq!(hear("Program Files/App", &some), ["a.txt", "", "b/c", "b"].map(changed));
         assert_eq!(
             hear("", &[(Changed, "a/b"), (Arrived, "c")]),
             [changed("a/b"), Heard::Arrived("c".into())]

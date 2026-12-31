@@ -6,14 +6,15 @@ use crate::AlignedBuf;
 use crate::journal::Problem;
 use crate::watch::Shared;
 use crate::watch::notes::{self, Hearing};
-use fx_ntfs::push_name;
+use fx_ntfs::{Heard, push_name};
 use std::fs::File;
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem as fs;
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
@@ -26,6 +27,10 @@ const SMALL: usize = 64 << 10;
 const CALM: Duration = Duration::from_secs(2);
 /// How long Windows may have to wait until nothing here uses a drive any more.
 const RELEASE_MS: u32 = 5000;
+/// How often to look if the root of a drive has another date. ReFS does not tell
+/// when a folder is deleted, only that the one it was in has changed, and nothing
+/// is told about the root itself.
+const ROOT: Duration = Duration::from_secs(5);
 
 const EVERYTHING: u32 = fs::FILE_NOTIFY_CHANGE_FILE_NAME
     | fs::FILE_NOTIFY_CHANGE_DIR_NAME
@@ -58,11 +63,14 @@ impl Event {
 }
 
 /// Which of the events is set first, if any is in time.
-fn wait_for(events: &[&Event], ms: u32) -> Option<usize> {
+fn wait_for(events: &[&Event], ms: u32) -> io::Result<Option<usize>> {
     let handles: Vec<HANDLE> = events.iter().map(|e| e.handle()).collect();
     // SAFETY: all handles are open, and there are as many as given.
     let which = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, ms) };
-    Some(which.wrapping_sub(WAIT_OBJECT_0) as usize).filter(|&i| i < events.len())
+    if which == WAIT_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(which.wrapping_sub(WAIT_OBJECT_0) as usize).filter(|&i| i < events.len()))
 }
 
 /// A folder about which Windows tells, with everything in it.
@@ -143,6 +151,32 @@ impl Drop for Listening {
     }
 }
 
+/// The date of a drive's root, and when it was looked at.
+struct Root {
+    date: Option<u64>,
+    looked: Instant,
+}
+
+impl Root {
+    fn new(folder: &File) -> Self {
+        Self { date: Self::date(folder), looked: Instant::now() }
+    }
+
+    fn date(folder: &File) -> Option<u64> {
+        folder.metadata().ok().map(|m| m.last_write_time())
+    }
+
+    /// Only looks now and then.
+    fn has_changed(&mut self, folder: &File) -> bool {
+        if self.looked.elapsed() < ROOT {
+            return false;
+        }
+        self.looked = Instant::now();
+        let before = std::mem::replace(&mut self.date, Self::date(folder));
+        before != self.date
+    }
+}
+
 /// Listens until it is dropped.
 pub struct Ear {
     stop: Arc<Event>,
@@ -169,14 +203,16 @@ impl Ear {
         let (tell, wait) = (wanted.clone(), released.clone());
         let removal = Removal::of(&file, move || {
             tell.set();
-            wait_for(&[&wait], RELEASE_MS);
+            let _ = wait_for(&[&wait], RELEASE_MS);
         });
         let mut listening = Listening::start(file)?;
+        let mut root = (from == folder).then(|| Root::new(&listening.folder));
         let mut hearing = Hearing::new(&crate::watch::below(&from, &folder).unwrap_or_default());
         let stop = Arc::new(Event::new()?);
         let stopped = stop.clone();
         std::thread::spawn(move || {
-            let end = listen(&mut listening, &mut hearing, &shared, [&stopped, &wanted], &from);
+            let end =
+                listen(&mut listening, &mut hearing, &shared, [&stopped, &wanted], &from, root.as_mut());
             drop(listening);
             released.set();
             drop(removal);
@@ -206,16 +242,25 @@ fn listen(
     shared: &Shared,
     [stop, wanted]: [&Event; 2],
     from: &Path,
+    mut root: Option<&mut Root>,
 ) -> io::Result<()> {
     let mut lost = None::<Instant>;
     loop {
-        let ms = if lost.is_some() { CALM.as_millis() as u32 } else { INFINITE };
-        match wait_for(&[stop, wanted, &listening.ready], ms) {
+        let ms = match (&lost, &root) {
+            (Some(_), _) => CALM.as_millis() as u32,
+            (None, Some(_)) => ROOT.as_millis() as u32,
+            (None, None) => INFINITE,
+        };
+        let which = wait_for(&[stop, wanted, &listening.ready], ms)?;
+        if root.as_mut().is_some_and(|root| root.has_changed(&listening.folder)) {
+            shared.hear([Heard::Changed(Vec::new())]);
+        }
+        match which {
             Some(0) => return Ok(()),
             Some(1) => return Err(Problem::Removed.into()),
             Some(_) => {}
             None if lost.is_some() => return Err(Problem::TooOld.into()),
-            None => return Err(io::Error::last_os_error()),
+            None => continue,
         }
         if let Some(notes) = listening.end()? {
             let mut heard = Vec::new();
@@ -223,7 +268,6 @@ fn listen(
                 let mut path = Vec::with_capacity(name.len());
                 push_name(&mut path, name);
                 path.iter_mut().filter(|b| **b == b'\\').for_each(|b| *b = b'/');
-                crate::watch::trace::note(format!("told {what:?} {}", crate::watch::trace::text(&path)));
                 heard.extend(hearing.note(what, path, |short| long_name(from, short)));
             });
             shared.hear(heard);

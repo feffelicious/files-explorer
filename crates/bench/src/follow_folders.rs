@@ -4,7 +4,6 @@ use crate::Result;
 use crate::stir::{Probes, Stir};
 use fx_index::{Live, Tree};
 use fx_volume::walk::{threads_for, walk};
-use fx_volume::watch::trace::note;
 use fx_volume::watch::{Follower, Remote, Watch};
 use std::collections::HashMap;
 use std::io;
@@ -14,7 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// If there is no news for so long, nothing is on its way any more ...
-const QUIET: Duration = Duration::from_millis(1500);
+/// ReFS can take 2 seconds to say that something in a folder was deleted.
+const QUIET: Duration = Duration::from_millis(3000);
 /// ... but elsewhere on the drive there may always be some.
 const AT_MOST: Duration = Duration::from_secs(20);
 
@@ -37,12 +37,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Makes changes in a new folder in `within`, which is somewhere in `folder`.
 pub fn run(folder: &Path, within: &Path, files: u32, seconds: u64) -> Result<()> {
     let mut stir = Stir::new(within)?;
-    let result = check(folder, &mut stir, files, seconds);
+    let result = check(folder, within, &mut stir, files, seconds);
     stir.remove();
     result
 }
 
-fn check(folder: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()> {
+fn check(folder: &Path, within: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()> {
     let probes = Probes::default();
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -77,6 +77,7 @@ fn check(folder: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()>
             wrong += compare("After many at once", folder, stir, followed)?;
             stir.remove();
             wrong += compare("After deleting it all", folder, stir, followed)?;
+            wrong += empty_folder(within, stir, followed)?;
             let f = lock(followed);
             println!(
                 "Listed {} folders in {} rounds. To apply that took {:.0} ms, {:.1} at most",
@@ -95,6 +96,33 @@ fn check(folder: &Path, stir: &mut Stir, files: u32, seconds: u64) -> Result<()>
             wrong => Err(format!("{wrong} differences in the folder itself").into()),
         }
     })
+}
+
+/// Whether an empty folder comes and goes. Gives the number of times it does not.
+fn empty_folder(within: &Path, stir: &Stir, followed: &Mutex<Followed>) -> Result<usize> {
+    let name = format!("{} empty", stir.name());
+    let there = || {
+        let f = lock(followed);
+        (0..f.tree.len() as u32).any(|n| f.tree.name(n) == name.as_bytes() && !f.tree.is_gone(n))
+    };
+    let mut wrong = 0;
+    for (what, expected) in [("made", true), ("deleted", false)] {
+        let path = within.join(&name);
+        if expected {
+            std::fs::create_dir(path)?
+        } else {
+            std::fs::remove_dir(path)?
+        }
+        let begin = Instant::now();
+        while there() != expected && begin.elapsed() < AT_MOST {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let took = begin.elapsed().as_secs_f32();
+        let ok = there() == expected;
+        println!("An empty folder was {what}: {} after {took:.1} s", if ok { "seen" } else { "NOT SEEN" });
+        wrong += usize::from(!ok);
+    }
+    Ok(wrong)
 }
 
 fn start(folder: &Path) -> Result<(Follower, Arc<Mutex<Followed>>)> {
@@ -128,23 +156,7 @@ fn keep_up(follower: &mut Follower, followed: &Mutex<Followed>, probes: &Probes)
         let mut f = lock(followed);
         let f = &mut *f;
         let start = Instant::now();
-        let (applied, asks) = f.live.look(&mut f.tree, &seen);
-        for (what, all) in
-            [("gone", &applied.removed), ("new", &applied.added), ("changed", &applied.changed)]
-        {
-            for &n in all.iter().filter(|&&n| f.tree.is_dir(n)) {
-                let name = String::from_utf8_lossy(f.tree.name(n)).into_owned();
-                note(format!("tree: {what} {name} ({})", f.tree.record[n as usize]));
-            }
-        }
-        for a in &asks {
-            note(format!(
-                "tree asks for {} deep {} again {}",
-                String::from_utf8_lossy(&a.path),
-                a.deep,
-                a.again
-            ));
-        }
+        let (_, asks) = f.live.look(&mut f.tree, &seen);
         let took = start.elapsed();
         f.applying += took;
         f.longest = f.longest.max(took);
@@ -155,46 +167,6 @@ fn keep_up(follower: &mut Follower, followed: &Mutex<Followed>, probes: &Probes)
         asks.into_iter().for_each(|a| remote.ask(a.path, a.deep, a.again));
         probes.arrived(&seen.names);
     }
-}
-
-/// Everything about the folders in question.
-fn explain(here: &[String]) {
-    let mut ids: Vec<String> = Vec::new();
-    let number = |name: &str| -> Option<String> {
-        let digits: String = name.trim_start_matches('x').chars().take_while(char::is_ascii_digit).collect();
-        (digits.len() >= 2).then_some(digits)
-    };
-    for line in here.iter().take(3) {
-        let path = line.split(": ").next().unwrap_or_default();
-        ids.extend(path.trim().split('\\').rev().take(3).filter_map(number));
-    }
-    fx_volume::watch::trace::with(|log| {
-        let first = log.first().map(|l| l.0);
-        let has = |text: &str, ids: &[String]| {
-            text.split(|c: char| !c.is_ascii_digit()).any(|part| ids.iter().any(|id| id == part))
-        };
-        // The names that they had before.
-        for (_, text) in log.iter().rev().filter(|(_, t)| t.starts_with("do: rename")) {
-            let Some((from, to)) = text.trim_start_matches("do: rename ").split_once(" => ") else {
-                continue;
-            };
-            let last = |p: &str| p.rsplit('\\').next().and_then(number);
-            if last(to).is_some_and(|id| ids.contains(&id)) {
-                ids.extend(last(from).filter(|id| !ids.contains(id)).into_iter().collect::<Vec<_>>());
-            }
-        }
-        println!("TRACE of {ids:?}, {} lines in all", log.len());
-        let mut lines = 0;
-        for (at, text) in log.iter().filter(|(_, t)| has(t, &ids)) {
-            lines += 1;
-            if lines > 1500 {
-                break;
-            }
-            let short = text.replace(&"x".repeat(20), "").replace("xxxx", "");
-            println!("T {:9.3} {short}", at.duration_since(first.unwrap()).as_secs_f64() * 1e3);
-        }
-        println!("END OF TRACE");
-    });
 }
 
 /// What a scan says about one name.
@@ -274,9 +246,6 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
     );
     for line in here.iter().take(12).chain(elsewhere.iter().take(12)) {
         println!("{line}");
-    }
-    if !here.is_empty() {
-        explain(&here);
     }
     Ok(here.len())
 }

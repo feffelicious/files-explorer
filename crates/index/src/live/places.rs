@@ -164,6 +164,16 @@ impl Live {
         }
         let Finder { records, listed, .. } = finder;
 
+        // The date of a folder says that something was added, removed or renamed
+        // in it. ReFS tells nothing else when a folder is deleted.
+        let mut later = HashSet::new();
+        for i in listings.iter().flat_map(|l| seen.folders[l.seen].entries.clone()) {
+            let file = &seen.entries[i].file;
+            let before = self.node(records[i]).filter(|&n| file.is_dir && is_same(tree, n, file));
+            if before.is_some_and(|n| tree.modified[n as usize] != file.modified) {
+                later.insert(records[i]);
+            }
+        }
         let (changed, now) = self.differences(tree, seen, &listings, &records);
         let applied = self.apply(tree, &changed, &now);
 
@@ -177,16 +187,17 @@ impl Live {
         }
         tree.unreadable.sort_unstable();
         let added: HashSet<u32> = applied.added.iter().copied().filter(|&n| tree.is_dir(n)).collect();
-        if !added.is_empty() {
+        if !added.is_empty() || !later.is_empty() {
             let shallow = listings.iter().map(|l| &seen.folders[l.seen]).filter(|f| !f.deep);
             for i in shallow.flat_map(|f| f.entries.clone()) {
                 let record = records[i];
-                let new = seen.entries[i].file.is_dir
-                    && !listed.contains(&record)
-                    && !unreadable.contains(&record)
-                    && self.node(record).is_some_and(|n| added.contains(&n));
-                if new && let Some(node) = self.node(record) {
-                    asks.push(Ask { path: way_to(tree, node), deep: true, again: false });
+                let other =
+                    seen.entries[i].file.is_dir && !listed.contains(&record) && !unreadable.contains(&record);
+                if let Some(node) = self.node(record).filter(|_| other) {
+                    let deep = added.contains(&node);
+                    if deep || later.contains(&record) {
+                        asks.push(Ask { path: way_to(tree, node), deep, again: false });
+                    }
                 }
             }
         }
