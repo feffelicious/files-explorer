@@ -291,12 +291,14 @@ struct At {
     area: Area,
     /// In a folder that Git looks after.
     in_git: bool,
+    /// The folder says which Python packages it needs.
+    needs_python: bool,
     /// It is a part of something that was found, or not there.
     done: bool,
 }
 
 impl At {
-    const DRIVE: At = At { step: 0, area: Area::Open, in_git: false, done: false };
+    const DRIVE: At = At { step: 0, area: Area::Open, in_git: false, needs_python: false, done: false };
 
     fn enter(self, above: &[u8], name: &[u8], own: Option<&str>) -> Self {
         let is = |a: &[u8], b: &str| a.eq_ignore_ascii_case(b.as_bytes());
@@ -343,6 +345,7 @@ struct Signs {
     cmake_files: bool,
     cmake_lists: bool,
     python: bool,
+    python_needs: bool,
 }
 
 impl Signs {
@@ -378,6 +381,11 @@ impl Signs {
                 b"CMakeCache.txt" => s.cmake_cache = true,
                 b"CMakeLists.txt" => s.cmake_lists = true,
                 b"pyvenv.cfg" => s.python = true,
+                b"pyproject.toml" | b"setup.py" | b"setup.cfg" | b"Pipfile" | b"uv.lock" | b"poetry.lock" => {
+                    s.python_needs = true;
+                }
+                // There can be more than one, such as `requirements-dev.txt`.
+                _ if name.starts_with(b"requirements") && ends(".txt") => s.python_needs = true,
                 _ if ends(".csproj") || ends(".fsproj") || ends(".vbproj") => s.dotnet = true,
                 _ if ends(".uproject") => s.unreal = true,
                 _ => {}
@@ -386,11 +394,13 @@ impl Signs {
         s
     }
 
-    /// What the folder is itself.
-    fn itself(&self) -> Option<Group> {
+    /// What the folder is itself. `needs_python`: whether the one around it says
+    /// which packages belong in there. If nothing does, nobody can bring them
+    /// back, and it may be a program that was installed that way.
+    fn itself(&self, needs_python: bool) -> Option<Group> {
         // Otherwise the source code is in the same folder.
         let made = self.cmake_cache && self.cmake_files && !self.cmake_lists;
-        if self.python { Some(Group::Packages) } else { made.then_some(Group::Built) }
+        if self.python { needs_python.then_some(Group::Packages) } else { made.then_some(Group::Built) }
     }
 
     /// What a folder in there is.
@@ -484,10 +494,11 @@ pub fn find(disk: &Disk, own: Option<&str>) -> Vec<Found> {
             Area::Open => {
                 let signs = Signs::of(tree, folder);
                 here.in_git |= signs.git;
-                if let Some(group) = signs.itself().filter(|_| folder != tree.root) {
+                if let Some(group) = signs.itself(here.needs_python).filter(|_| folder != tree.root) {
                     all.insert(folder, group);
                     continue;
                 }
+                here.needs_python = signs.python_needs;
                 for c in tree.children(folder).filter(|&c| tree.is_dir(c)) {
                     if let Some(group) = signs.inside(tree.name(c), here.in_git) {
                         all.insert(c, group);
@@ -691,8 +702,15 @@ mod tests {
                 r"code\here\CMakeCache.txt",
                 r"code\here\CMakeFiles\a.obj",
                 r"code\learn\notes.py|30",
+                r"code\learn\requirements-dev.txt|40",
                 r"code\learn\venv\pyvenv.cfg",
                 r"code\learn\venv\Lib\site-packages\a.py",
+                // Nothing says what is in there, so it could not be made again.
+                r"code\try\notes.py|30",
+                r"code\try\venv\pyvenv.cfg",
+                r"code\try\venv\Lib\site-packages\a.py",
+                r"Users\Anna\pipx\venvs\tool\pyvenv.cfg",
+                r"Users\Anna\pipx\venvs\tool\Lib\site-packages\a.py",
                 r"code\world\Assets\hero.fbx|5",
                 r"code\world\ProjectSettings\ProjectVersion.txt|70",
                 r"code\world\Library\a",
