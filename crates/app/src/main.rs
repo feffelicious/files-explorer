@@ -1117,14 +1117,14 @@ impl eframe::App for App {
         }
         if self.window().is_none() || self.settings_page.is_some() {
             CentralPanel::default().frame(bare).show(ui, |ui| self.pages(ui, frame));
-            self.actions.notice(&ctx, ctx.content_rect());
+            self.actions.notice(&ctx, ctx.content_rect(), None);
             self.actions.dialogs(&ctx, None);
             keys::end(&ctx);
             return;
         }
         if let Some(w) = self.windows.iter_mut().find(|w| Some(&w.target) == self.showing.as_ref()) {
             let middle = panes(ui, w, &mut self.actions, &drive);
-            self.actions.notice(&ctx, middle);
+            self.actions.notice(&ctx, middle, Some(w));
             self.actions.dialogs(&ctx, Some(w));
         }
         self.results(&ctx);
@@ -1165,7 +1165,8 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
         let safe = w.cleanup.bytes(ui.ctx(), &w.disk, w.view.location, made_up);
         // These lead to views that a Mac does not have yet.
         let (more, safe) = if HAS_ALL_VIEWS { (more, safe) } else { (None, None) };
-        action = w.summary.ui(ui, &w.disk, &mut w.view, more, safe).or(action.take());
+        let bin = w.in_bin().unwrap_or(0);
+        action = w.summary.ui(ui, &w.disk, &mut w.view, more, safe, bin).or(action.take());
     });
     Panel::top("panes").exact_size(36.0).frame(bare.inner_margin(Margin::symmetric(8, 0))).show(ui, |ui| {
         ui.horizontal_centered(|ui| {

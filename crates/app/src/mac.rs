@@ -123,15 +123,17 @@ pub fn below(volume: &Target, folder: &Path) -> Option<Vec<String>> {
     rest.components().map(name).collect()
 }
 
-/// The folder with what the user has deleted, if it is part of this.
+/// The folder with what the user has deleted, if it is part of this. Not if the
+/// app may not look inside, as then nobody knows how much is in there.
 pub fn trash_in(disk: &Disk) -> Option<u32> {
     let whole = PathBuf::from(disk.path(disk.tree.root));
     let home = PathBuf::from(std::env::var_os("HOME")?).join(".Trash");
     let trash = if whole.starts_with("/Volumes") { whole.join(".Trashes") } else { home };
-    trash.strip_prefix(&whole).ok()?.components().try_fold(disk.tree.root, |at, part| {
+    let found = trash.strip_prefix(&whole).ok()?.components().try_fold(disk.tree.root, |at, part| {
         let name = part.as_os_str().as_encoded_bytes();
         disk.tree.children(at).find(|&n| disk.tree.name(n) == name)
-    })
+    });
+    found.filter(|n| !disk.tree.unreadable.contains(n))
 }
 
 /// File types that only a Mac has. `extension` is in small letters.

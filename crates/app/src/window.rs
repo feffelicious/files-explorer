@@ -719,11 +719,30 @@ impl Window {
         }
     }
 
+    /// What the user has moved to the Recycle Bin since the scan, if that does
+    /// not show up there by itself.
+    fn moved_unseen(&self) -> u64 {
+        // On a Mac, the app may not be allowed to look into the Trash. If it is, it
+        // finds the files again by their numbers, and does not count them here.
+        if !cfg!(target_os = "macos") && matches!(self.state(), Some(State::Live | State::CatchingUp)) {
+            return 0;
+        }
+        let live = self.follow.as_ref().map(|f| &f.live).or(self.own.as_ref());
+        live.map_or(0, |live| live.only_marked(&self.whole.tree))
+    }
+
+    /// How much the Recycle Bin takes up, if it is among what was read.
+    pub fn in_bin(&self) -> Option<u64> {
+        let bin = self.whole.recycle_bin()?;
+        Some(self.whole.bytes(bin) + self.moved_unseen())
+    }
+
     /// Bytes in use on the drive that belong to nothing in the tree. Negative
     /// if the tree adds up to more, which only an estimate can.
     pub fn unaccounted(&self) -> Option<i64> {
         let (_, used) = self.disk.capacity?;
-        Some(used as i64 - self.whole.bytes(self.whole.tree.root) as i64)
+        let known = self.whole.bytes(self.whole.tree.root) + self.moved_unseen();
+        Some(used as i64 - known as i64)
     }
 }
 
@@ -992,6 +1011,21 @@ mod tests {
             wait(&mut w, "a file in the Recycle Bin", &|w| gone(w, "b", name) == Some((true, true)));
         }
         assert_eq!(w.whole().tree.totals.files, 4);
+        // Into the Trash of this Mac, or something with its name.
+        #[cfg(target_os = "macos")]
+        {
+            std::fs::create_dir(base.join(".Trash")).unwrap();
+            wait(&mut w, "a Trash", &|w| w.find(&[".Trash".to_owned()]).is_some());
+            let node = at(&w, "b", "3.txt").unwrap();
+            let items = vec![(node, w.whole().wide_path(node).unwrap())];
+            let all = w.whole().bytes(w.whole().tree.root);
+            std::fs::rename(base.join("b/3.txt"), base.join(".Trash/3.txt")).unwrap();
+            w.recycled(items);
+            wait(&mut w, "a file in the Trash", &|w| gone(w, "b", "3.txt") == Some((true, true)));
+            wait(&mut w, "the same file there", &|w| at(w, ".Trash", "3.txt").is_some());
+            // It is neither lost nor counted twice.
+            assert_eq!((w.whole().bytes(w.whole().tree.root), w.moved_unseen()), (all, 0));
+        }
         std::fs::remove_dir_all(&base).unwrap();
         wait(&mut w, "the end", &|w| matches!(w.state(), Some(State::Ended(_))));
     }

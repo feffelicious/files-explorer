@@ -79,6 +79,11 @@ pub(super) fn lower(name: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Every user of a Mac has one in their folder, and so does every other disk.
+fn is_trash(name: &[u8]) -> bool {
+    cfg!(target_os = "macos") && (name == b".Trash" || name == b".Trashes")
+}
+
 impl Live {
     /// From now on, what is deleted leaves something behind.
     pub fn keep_gone(&mut self) {
@@ -124,8 +129,11 @@ impl Live {
         let Some(mut kept) = self.kept.take() else { return };
         let mut leaving = std::mem::take(&mut round.leaving);
         let bin = tree.children(tree.root).find(|&n| tree.name(n).eq_ignore_ascii_case(b"$Recycle.Bin"));
-        let in_bin =
-            |tree: &Tree, n: u32| bin.is_some() && n != NONE && above(tree, n).any(|a| Some(a) == bin);
+        let in_bin = |tree: &Tree, n: u32| {
+            n != NONE
+                && (bin.is_some() || cfg!(target_os = "macos"))
+                && above(tree, n).any(|a| Some(a) == bin || is_trash(tree.name(a)))
+        };
         // Folders that list something that has lost its place.
         let mut relink = Vec::new();
         let mut drop = Vec::new();
@@ -355,6 +363,14 @@ impl Live {
             }
         }
         applied
+    }
+
+    /// How much is in the Recycle Bin that the tree does not have there, as
+    /// nobody has told about it.
+    pub fn only_marked(&self, tree: &Tree) -> u64 {
+        let marks = self.kept.iter().flat_map(|kept| &kept.recycled);
+        let unknown = marks.filter(|(record, _)| self.node(**record).is_none());
+        unknown.filter_map(|(_, place)| tree.gone.get(place)).map(|was| was.allocated).sum()
     }
 }
 

@@ -22,7 +22,7 @@ press() {
   osascript -e "tell application \"System Events\" to $what${2:+ using $2}" || failed=1
   sleep 1
 }
-down=125 up=126 enter=36 backspace=51 escape=53 f10=109 tab=48 space=49
+down=125 up=126 right=124 enter=36 backspace=51 escape=53 f10=109 tab=48 space=49
 
 # click X Y [control], in points from the top left.
 click() {
@@ -143,6 +143,27 @@ main() {
   sleep 1
   stop
   rm -r "$place"
+
+  # Two files, one after the other. What emptying the Trash frees is about both.
+  bin="$HOME/fx bin"
+  mkdir "$bin"
+  mkfile 300m "$bin/first.mp4"; mkfile 200m "$bin/second.mp4"
+  start 25 "$HOME" --light
+  press f 'command down'
+  press 'fx bin'
+  press $enter
+  press $down; press $down; press $right; press $down
+  for _ in 1 2; do
+    press $backspace 'command down'
+    press $enter
+    sleep 3
+    press $down
+  done
+  picture two-in-trash
+  [ -z "$(ls "$bin")" ] || complain 'not both are in the Trash'
+  stop
+  rm -f "$HOME/.Trash/first.mp4" "$HOME/.Trash/second.mp4"
+  rmdir "$bin"
 
   # What macOS says the first time, if it takes the app for a download.
   spctl --status

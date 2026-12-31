@@ -518,7 +518,7 @@ mod tests {
                 begin(ui.ctx());
                 let middle =
                     crate::panes(ui, &mut self.window, &mut self.actions, &crate::measure::Drive::default());
-                self.actions.notice(ui.ctx(), middle);
+                self.actions.notice(ui.ctx(), middle, Some(&self.window));
                 self.actions.dialogs(ui.ctx(), Some(&self.window));
                 end(ui.ctx());
             });
