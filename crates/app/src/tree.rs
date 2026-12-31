@@ -351,6 +351,17 @@ impl Tree {
     }
 }
 
+/// Shows whether something is open, and that it can be.
+pub fn chevron(painter: &egui::Painter, center: egui::Pos2, open: bool, color: egui::Color32) {
+    let c = center;
+    let points = if open {
+        [c + vec2(-3.5, -1.8), c + vec2(0.0, 1.8), c + vec2(3.5, -1.8)]
+    } else {
+        [c + vec2(-1.8, -3.5), c + vec2(1.8, 0.0), c + vec2(-1.8, 3.5)]
+    };
+    painter.add(egui::Shape::line(points.to_vec(), Stroke::new(1.2, color)));
+}
+
 /// Where to scroll to for a row, if it is not in view already.
 pub fn offset_for(row: usize, row_height: f32, offset: f32, height: f32) -> Option<f32> {
     let top = row as f32 * row_height;
@@ -488,14 +499,7 @@ fn draw_row(
     let y = rect.center().y;
     let x = rect.left() + 12.0 + f32::from(row.depth) * columns.indent;
     if folder {
-        let stroke = Stroke::new(1.2, palette.quiet);
-        let c = pos2(x + 4.0, y);
-        let points = if open {
-            [c + vec2(-3.5, -1.8), c + vec2(0.0, 1.8), c + vec2(3.5, -1.8)]
-        } else {
-            [c + vec2(-1.8, -3.5), c + vec2(1.8, 0.0), c + vec2(-1.8, 3.5)]
-        };
-        painter.add(egui::Shape::line(points.to_vec(), stroke));
+        chevron(&painter, pos2(x + 4.0, y), open, palette.quiet);
     }
     let text_x = x + 14.0;
     let font = if node == view.location { theme::strong(13.0) } else { theme::regular(13.0) };

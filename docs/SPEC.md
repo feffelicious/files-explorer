@@ -20,7 +20,7 @@ Three things define success:
 | Stack | Rust, with a GPU-drawn UI (egui on wgpu) |
 | v1 focus | Fast scan, modern overview, live updates |
 | File actions in v1 | Open, reveal, copy path, move to Recycle Bin. No permanent delete |
-| Moved to v2 | Changes over time (snapshots, compare; built, see 5.7) and cleanup guidance |
+| Moved to v2 | Changes over time (snapshots, compare; built, see 5.7) and cleanup guidance (built, see 5.8) |
 | Licence | Open source, MIT |
 | Reference machine | The owner's Windows 11 PC with NVMe SSDs |
 | Admin prompt | One per app session is acceptable. No background service in v1 |
@@ -49,7 +49,7 @@ The gap is an index that is **always current**, combined with a clearer overview
 ### v2
 
 - **Changes over time:** how a drive looked is kept once a day, and compared with how it is now: "what grew since last week" (5.7). Built.
-- **Cleanup guidance:** recognise caches, temp files, old installers, `node_modules`, build output, and say what is probably safe to remove.
+- **Cleanup guidance:** recognise caches, temp files, old installers, `node_modules`, build output, and say what is probably safe to remove (5.8). Built.
 - Candidates, not committed: background service (no admin prompt per launch, index stays current while the app is closed), CSV export, command-line scans.
 
 ### Not planned
@@ -174,6 +174,26 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U38** Dates and times are those of the time zone of the PC, as in Explorer.
 
 A search does not go together with this, as only names and sizes of the larger things are known of the past. The view says so, with a button that clears the search. Folders and drives that are read folder by folder have no past yet.
+
+### 5.8 Cleaning up
+
+- **U39** "Clean up" lists what could go, in groups with a sentence on what each one is and what happens without it. It is up to the user to select and move things to the Recycle Bin, as everywhere else in the app (5.5). The app never removes anything by itself, and there is no button that takes everything at once.
+- **U40** The groups are in four levels. Only the first two count as "probably safe to remove":
+
+  | Level | Groups |
+  |---|---|
+  | Safe to remove: programs do without them, or make them again | Temporary files that have not changed for a week, caches of browsers and apps, graphics caches, crash reports |
+  | You can get these back: that takes a command or a download | Downloads of developer tools (npm, pip, Cargo, NuGet and others), packages in projects (`node_modules`, `venv`), build output |
+  | Only you can tell | Installers and disk images in the downloads that have not changed for 30 days, backups of iPhones and iPads |
+  | Windows has to remove these | The version of Windows before this one, files of Windows Update, temporary files and crash reports of Windows, the Recycle Bin. A button opens the storage settings of Windows |
+
+- **U41** If in doubt, something is left out. A place counts only if it is known for one use, or if what is in it gives it away. `Cache` is a cache only with `Cache_Data` in it. `node_modules` counts only next to a `package.json`, together with a lock file or in a Git repository, and not in programs, games or extensions of editors, which come with such folders as well. `target` needs a `Cargo.toml` or `pom.xml` next to it, and so on. All of this is in `crates/app/src/cleanup/rules.rs`.
+- **U42** For packages and build output, the date is when the rest of the project last changed. That tells which projects are not in use any more.
+- **U43** Selecting a group selects all of it. Where a file in use would keep a whole folder from being moved, as in graphics caches, the files are listed one by one. Things below 1 MB are left out.
+- **U44** On the drive with the user's own folder, those of other users are left out, as they are not theirs to remove.
+- **U45** The summary says how much is probably safe to remove, if it is 1 GB or more. That leads to the list.
+
+Looking for all of this takes about 90 ms for 3 million files, in the background.
 
 ## 6. How it works
 

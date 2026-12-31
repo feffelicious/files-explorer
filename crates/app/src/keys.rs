@@ -18,13 +18,22 @@ pub enum Part {
     Files,
     Types,
     Changes,
+    Cleanup,
     Colours,
     TopFolders,
     TopFiles,
 }
 
-const PARTS: [Part; 7] =
-    [Part::Tree, Part::Files, Part::Types, Part::Changes, Part::Colours, Part::TopFolders, Part::TopFiles];
+const PARTS: [Part; 8] = [
+    Part::Tree,
+    Part::Files,
+    Part::Types,
+    Part::Changes,
+    Part::Cleanup,
+    Part::Colours,
+    Part::TopFolders,
+    Part::TopFiles,
+];
 
 impl Part {
     fn id(self) -> Id {
@@ -37,6 +46,7 @@ impl Part {
             Part::Files | Part::TopFiles => "Largest files",
             Part::Types => "File types",
             Part::Changes => "What has changed",
+            Part::Cleanup => "What could go",
             Part::Colours => "Colours in the map",
             Part::TopFolders => "Largest folders",
         }
@@ -45,7 +55,9 @@ impl Part {
     /// What of a row gets a background when it is selected.
     pub fn plate(self, row: Rect) -> Rect {
         match self {
-            Part::Tree | Part::Files | Part::Types | Part::Changes => row.shrink2(vec2(4.0, 1.0)),
+            Part::Tree | Part::Files | Part::Types | Part::Changes | Part::Cleanup => {
+                row.shrink2(vec2(4.0, 1.0))
+            }
             // It sticks out, so that the text lines up with everything else.
             Part::Colours | Part::TopFolders | Part::TopFiles => row.expand2(vec2(6.0, -1.0)),
         }
@@ -547,11 +559,13 @@ mod tests {
         let mut s = Screen::new();
         let mut names = Vec::new();
         s.window.how = crate::scan::How::MadeUp;
-        for pane in [Pane::Map, Pane::Files, Pane::Types, Pane::Changes] {
+        for pane in [Pane::Map, Pane::Files, Pane::Types, Pane::Changes, Pane::Cleanup] {
             s.window.pane = pane;
             s.wait();
-            if pane == Pane::Changes {
-                s.wait_for("Iron Valley");
+            match pane {
+                Pane::Changes => s.wait_for("Iron Valley"),
+                Pane::Cleanup => s.wait_for("Temporary files"),
+                _ => {}
             }
             let mut stops = Vec::new();
             // Until it starts again.
@@ -690,6 +704,41 @@ mod tests {
             s.window.update(&s.ctx.clone());
         }
         s.wait_for("Clear the search");
+    }
+
+    #[test]
+    fn a_group_of_what_could_go_is_selected_as_a_whole() {
+        let mut s = Screen::new();
+        s.window.how = crate::scan::How::MadeUp;
+        s.window.pane = Pane::Cleanup;
+        s.wait_for("Temporary files");
+        s.keys(&[Key::ArrowDown]);
+        assert!(s.at().starts_with("Temporary files, "), "{}", s.at());
+        let temporary = s.selected();
+        let known = |n: &String| ["tmp", "install", "extract"].iter().any(|start| n.starts_with(start));
+        assert!(temporary.len() > 3 && temporary.iter().all(known), "{temporary:?}");
+        s.keys(&[Key::ArrowDown]);
+        assert!(s.at().starts_with("Caches of browsers and apps, "), "{}", s.at());
+        let caches = s.selected();
+        assert_eq!(caches, ["Cache", "Cache", "Code Cache"]);
+        // What is in there, one by one, and back.
+        s.keys(&[Key::ArrowRight, Key::ArrowDown]);
+        assert_eq!(s.selected().len(), 1);
+        assert!(s.at().contains(" in C:\\Users\\Anna\\AppData\\"), "{}", s.at());
+        s.keys(&[Key::ArrowDown, Key::ArrowLeft]);
+        assert_eq!(s.selected(), caches);
+        s.keys(&[Key::ArrowLeft, Key::ArrowDown]);
+        assert!(s.at().starts_with("Graphics caches, "), "{}", s.at());
+        // Another group as well, and then not any more.
+        let graphics = s.selected();
+        s.press(Key::ArrowUp, Modifiers::COMMAND);
+        assert!(s.at().starts_with("Caches of browsers"), "{}", s.at());
+        assert_eq!(s.selected(), graphics);
+        s.press(Key::Space, Modifiers::COMMAND);
+        assert_eq!(s.selected().len(), graphics.len() + caches.len());
+        assert!(s.at().starts_with("Caches of browsers"), "{}", s.at());
+        s.press(Key::Space, Modifiers::COMMAND);
+        assert_eq!(s.selected(), graphics);
     }
 
     #[test]

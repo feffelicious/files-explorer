@@ -1,5 +1,6 @@
 //! The result of one scan and how the user looks at it.
 
+use crate::cleanup::Cleanup;
 use crate::disk::{self, Disk, News};
 use crate::follow::{Follow, Fresh, State};
 use crate::pace::Pace;
@@ -197,8 +198,8 @@ pub enum Action {
     Out,
     /// Select nothing.
     Clear,
-    /// Show what has changed here.
-    Changes,
+    /// Show this in the middle.
+    Show(Pane),
 }
 
 /// The next folder up, skipping those that hold nothing but this one.
@@ -253,6 +254,7 @@ pub struct Window {
     pub pane: Pane,
     pub lists: Lists,
     pub past: Past,
+    pub cleanup: Cleanup,
     pub tree: tree::Tree,
     pub treemap: treemap::Treemap,
     pub summary: summary::Summary,
@@ -290,6 +292,7 @@ impl Window {
             pane: Pane::Map,
             lists: Lists::default(),
             past: Past::default(),
+            cleanup: Cleanup::default(),
             how,
             complete,
             took,
@@ -546,6 +549,7 @@ impl Window {
         self.summary.update(news);
         self.lists.update(news);
         self.past.update(news);
+        self.cleanup.update(news, self.whole.tree.root);
     }
 
     /// Leaves a folder that is gone, and nothing selected that is, but rather
@@ -586,7 +590,7 @@ impl Window {
         match action {
             Action::Select(node) => self.view.select(Some(node)),
             Action::Clear => self.view.select(None),
-            Action::Changes => self.pane = Pane::Changes,
+            Action::Show(pane) => self.pane = pane,
             Action::Point(node) => self.view.at = Some(node),
             Action::Toggle(node) => self.view.toggle(node),
             Action::Range(nodes, first, last) => {

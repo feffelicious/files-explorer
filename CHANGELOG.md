@@ -3,6 +3,7 @@
 ## Not released yet
 
 - **Changes over time.** The new view "Changes" shows how much more or less a drive or folder takes up than at an earlier time, for example a week ago, and what made the difference: what is new, deleted, moved, or has grown. A line shows the size over time, and the summary says the difference in every view. The first time to compare with is from when you first open a drive with this version
+- **Clean up.** The new view lists what is probably safe to remove, with a sentence on what it is and what happens without it: temporary files, caches, crash reports, packages and build output of projects, old installers and backups of phones. It also shows what Windows can remove in its own settings. Nothing goes until you select it and move it to the Recycle Bin
 - Dates are now in the time zone of your PC, as in Explorer. They were in UTC before
 
 ## 0.1.0

@@ -110,6 +110,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: tests/changes.ps1 target/release/files-explorer.exe
+      - name: Find what could go
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: tests/cleanup.ps1 target/release/files-explorer.exe
       - name: Make the installer
         if: ${{ !cancelled() }}
         shell: pwsh

@@ -445,10 +445,19 @@ impl Actions {
     }
 
     fn open_bin(&self, ctx: &egui::Context) {
+        self.open_in_windows(ctx, "The Recycle Bin", fx_shell::open_recycle_bin);
+    }
+
+    /// Where Windows removes what it does not need any more.
+    pub fn open_storage_settings(&self, ctx: &egui::Context) {
+        self.open_in_windows(ctx, "The storage settings of Windows", fx_shell::open_storage_settings);
+    }
+
+    fn open_in_windows(&self, ctx: &egui::Context, what: &'static str, open: fn() -> std::io::Result<()>) {
         let (ctx, complain) = (ctx.clone(), self.complaints.0.clone());
         std::thread::spawn(move || {
-            if let Err(e) = fx_shell::open_recycle_bin() {
-                let _ = complain.send(format!("The Recycle Bin could not be opened. {e}"));
+            if let Err(e) = open() {
+                let _ = complain.send(format!("{what} could not be opened. {e}"));
                 ctx.request_repaint();
             }
         });

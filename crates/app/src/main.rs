@@ -5,6 +5,7 @@
 mod actions;
 #[cfg(windows)]
 mod check;
+mod cleanup;
 mod date;
 mod disk;
 mod follow;
@@ -997,8 +998,13 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
         .size_range(240.0..=760.0)
         .frame(bare)
         .show(ui, |ui| {
-            action =
-                w.tree.ui(ui, &w.disk, &w.view, drive.scroll, !matches!(w.pane, Pane::Files | Pane::Changes))
+            action = w.tree.ui(
+                ui,
+                &w.disk,
+                &w.view,
+                drive.scroll,
+                !matches!(w.pane, Pane::Files | Pane::Changes | Pane::Cleanup),
+            )
         });
     keys::edge(ui, "summary", Key::ArrowLeft);
     Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
@@ -1008,26 +1014,33 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
         }
         let (origin, now) = (w.origin(), w.now());
         let more = w.past.more(ui.ctx(), &w.disk, w.view.location, origin, now);
-        action = w.summary.ui(ui, &w.disk, &mut w.view, more).or(action.take());
+        let made_up = w.how == How::MadeUp;
+        let safe = w.cleanup.bytes(ui.ctx(), &w.disk, w.view.location, made_up);
+        action = w.summary.ui(ui, &w.disk, &mut w.view, more, safe).or(action.take());
     });
     Panel::top("panes").exact_size(36.0).frame(bare.inner_margin(Margin::symmetric(8, 0))).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let all = [
+            // All of them are to be seen in a small window as well.
+            let mut all = [
                 (Pane::Map, "Map"),
                 (Pane::Files, "Largest files"),
                 (Pane::Types, "File types"),
                 (Pane::Changes, "Changes"),
+                (Pane::Cleanup, "Clean up"),
             ];
-            // All of them are to be seen in a small window as well.
             let font = theme::strong(13.0);
-            let text = |label: &str| {
-                ui.painter().layout_no_wrap(label.to_owned(), font.clone(), palette.text).size().x
+            let width = |(_, label): &(Pane, &'static str)| {
+                ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), palette.text).size().x
             };
-            let widths: f32 = all.iter().map(|(_, label)| text(label)).sum();
-            let padding = (ui.available_width() - 12.0 - widths) / 8.0;
+            let room = ui.available_width() - ui.spacing().item_spacing.x * (all.len() - 1) as f32;
+            let sides = 2.0 * all.len() as f32;
+            if all.iter().map(width).sum::<f32>() + sides * 5.0 > room {
+                (all[1].1, all[2].1) = ("Files", "Types");
+            }
+            let padding = (room - all.iter().map(width).sum::<f32>()) / sides;
             let usual = ui.spacing().button_padding.x;
-            ui.spacing_mut().button_padding.x = padding.floor().clamp(3.0, usual);
+            ui.spacing_mut().button_padding.x = padding.floor().clamp(2.0, usual);
             for (pane, label) in all {
                 let on = w.pane == pane;
                 let font = if on { theme::strong(13.0) } else { theme::regular(13.0) };
@@ -1056,6 +1069,17 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
             match w.past.ui(&mut ui, &w.disk, &w.view, origin, now) {
                 Some(past::Wish::Do(wanted)) => action = Some(wanted),
                 Some(past::Wish::ClearSearch) => w.search_for(String::new(), ui.ctx()),
+                None => {}
+            }
+        } else if w.pane == Pane::Cleanup {
+            match w.cleanup.ui(&mut ui, &w.disk, &w.view, w.how == How::MadeUp) {
+                Some(cleanup::Wish::Do(wanted)) => action = Some(wanted),
+                Some(cleanup::Wish::Menu(first, node)) => {
+                    w.act(first);
+                    action = Some(Action::Menu(node));
+                }
+                Some(cleanup::Wish::ClearSearch) => w.search_for(String::new(), ui.ctx()),
+                Some(cleanup::Wish::Settings) => actions.open_storage_settings(ui.ctx()),
                 None => {}
             }
         } else {

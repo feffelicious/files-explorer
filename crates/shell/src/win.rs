@@ -233,6 +233,11 @@ pub fn open_recycle_bin() -> io::Result<()> {
     there(move || execute(PCWSTR::null(), &bin, None, 0))
 }
 
+/// Has Windows show what takes up space, and what of that it can remove.
+pub fn open_storage_settings() -> io::Result<()> {
+    start("ms-settings:storagesense".encode_utf16().collect())
+}
+
 /// Where something is in Explorer's own terms.
 struct Place(*mut ITEMIDLIST);
 

@@ -330,7 +330,7 @@ fn signed(more: i64) -> String {
 }
 
 /// Something to read in place of the view. Tells whether the button was clicked.
-fn message(ui: &mut Ui, title: &str, text: &str, button: Option<&str>, palette: &Palette) -> bool {
+pub fn message(ui: &mut Ui, title: &str, text: &str, button: Option<&str>, palette: &Palette) -> bool {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.35);
         keys::announce(&ui.label(RichText::new(title).font(theme::strong(16.0))));
@@ -463,7 +463,7 @@ fn chart(ui: &mut Ui, points: &[(u64, u64)], since: u64, now: u64, palette: &Pal
 }
 
 /// As much of a path as there is room for. The last folders say the most.
-fn path_end(painter: &egui::Painter, path: &str, color: Color32, width: f32) -> Arc<egui::Galley> {
+pub fn path_end(painter: &egui::Painter, path: &str, color: Color32, width: f32) -> Arc<egui::Galley> {
     let font = theme::regular(13.0);
     let whole = |text: String| painter.layout_no_wrap(text, font.clone(), color);
     let mut rest = path;

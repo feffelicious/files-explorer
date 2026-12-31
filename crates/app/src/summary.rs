@@ -8,7 +8,7 @@ use crate::pace::Pace;
 use crate::past::in_total;
 use crate::theme::{self, Palette};
 use crate::treemap::{self, BRANCHES, clipped, percent, text_at};
-use crate::{Action, ColorBy, View, views};
+use crate::{Action, ColorBy, Pane, View, views};
 use eframe::egui::{self, Align2, Color32, Key, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use fx_index::NONE;
 use std::cmp::Reverse;
@@ -75,13 +75,15 @@ impl Summary {
         self.pace.done(start, EVERY);
     }
 
-    /// `more`: how much more it is than at an earlier time, and which time that is.
+    /// `more`: how much more it is than at an earlier time, and which time that
+    /// is. `safe`: how much is probably safe to remove.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         disk: &Disk,
         view: &mut View,
         more: Option<(i64, String)>,
+        safe: Option<u64>,
     ) -> Option<Action> {
         let another = (self.location, self.disk) != (view.location, disk.id);
         if another || self.outdated && self.pace.is_due(ui.ctx()) {
@@ -93,18 +95,25 @@ impl Summary {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.usage(ui, disk, palette);
-                let changes = more.is_some_and(|(more, since)| {
+                let mut link = |text: String, about: &str, pane: Pane| {
                     ui.add_space(6.0);
-                    let text = format!("{} since {since}", in_total(more));
                     let link = egui::Link::new(egui::RichText::new(text).color(palette.link()));
-                    let response = ui.add(link).on_hover_text("Click to see what has changed");
-                    response.clicked()
+                    ui.add(link).on_hover_text(about).clicked().then_some(Action::Show(pane))
+                };
+                let changes = more.and_then(|(more, since)| {
+                    let text = format!("{} since {since}", in_total(more));
+                    link(text, "Click to see what has changed", Pane::Changes)
+                });
+                // Less is not worth a line of its own.
+                let cleanup = safe.filter(|&bytes| bytes >= 1 << 30).and_then(|bytes| {
+                    let text = format!("{} probably safe to remove", size_text(bytes));
+                    link(text, "Click to see what it is", Pane::Cleanup)
                 });
                 ui.add_space(20.0);
                 self.legend(ui, disk, view, palette);
                 let folder = self.list(ui, disk, view, palette, Part::TopFolders, &self.folders);
                 let file = self.list(ui, disk, view, palette, Part::TopFiles, &self.files);
-                changes.then_some(Action::Changes).or(file).or(folder)
+                changes.or(cleanup).or(file).or(folder)
             })
         });
         shown.inner.inner

@@ -221,6 +221,11 @@ impl Disk {
         self.shown.is_some()
     }
 
+    /// The time that ages are from, as a FILETIME.
+    pub fn now(&self) -> u64 {
+        self.fixed.now
+    }
+
     /// The folder with what was deleted in Explorer.
     pub fn recycle_bin(&self) -> Option<u32> {
         let is_it = |&n: &u32| self.tree.name(n).eq_ignore_ascii_case(b"$Recycle.Bin");

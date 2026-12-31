@@ -122,7 +122,10 @@ pub struct Contrast {
 }
 
 #[cfg(windows)]
-pub use win::{bin_for, browse, contrast, is_elevated, open, open_recycle_bin, properties, recycle, reveal};
+pub use win::{
+    bin_for, browse, contrast, is_elevated, open, open_recycle_bin, open_storage_settings, properties,
+    recycle, reveal,
+};
 
 #[cfg(not(windows))]
 mod elsewhere {
@@ -158,6 +161,10 @@ mod elsewhere {
     }
 
     pub fn open_recycle_bin() -> io::Result<()> {
+        none()
+    }
+
+    pub fn open_storage_settings() -> io::Result<()> {
         none()
     }
 

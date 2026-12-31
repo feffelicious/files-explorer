@@ -70,6 +70,19 @@ impl Maker {
         self.add(parent, name, 0, true)
     }
 
+    /// Finds or makes the folder with this path.
+    fn path(&mut self, root: u32, path: &str) -> u32 {
+        path.split('/').fold(root, |at, name| {
+            let b = &self.batch;
+            let start = |l: &Link| l.name_offset as usize;
+            let is_it = |l: &&Link| {
+                l.parent == at && b.names[start(l)..start(l) + usize::from(l.name_len)] == *name.as_bytes()
+            };
+            let known = b.links.iter().find(is_it).map(|l| l.record);
+            known.unwrap_or_else(|| self.dir(at, name))
+        })
+    }
+
     fn file(&mut self, parent: u32, name: &str, size: u64) {
         self.add(parent, name, size, false);
     }
@@ -453,6 +466,41 @@ pub fn batch(target: u32) -> Batch {
         let modules = d.dir(at, "node_modules");
         let count = (left / projects.len() as u64).saturating_sub(420);
         d.scatter(modules, count, code, &["js", "js", "map", "json", "md", "tsx"], 300, 90 * KB);
+    }
+
+    // What could go, apart from what is there anyway.
+    for path in [
+        "Users/Anna/AppData/Local/Browser/User Data/Default/Cache/Cache_Data",
+        "Users/Anna/AppData/Local/Browser/User Data/Default/Code Cache/js",
+        "Users/Anna/AppData/Roaming/Chat/Cache/Cache_Data",
+    ] {
+        let at = d.path(root, path);
+        d.scatter(at, 260, &["f_", "data_"], &["bin", "js"], 40 * KB, 9 * MB);
+    }
+    for (path, name, count, size) in [
+        ("Users/Anna/AppData/Local/NVIDIA/DXCache", "shaders.nvph", 40, 90 * MB),
+        ("Users/Anna/AppData/Local/D3DSCache/4f1c", "cache.idx", 6, 60 * MB),
+        ("Users/Anna/AppData/Local/CrashDumps", "OrbitFreight.exe.dmp", 3, 640 * MB),
+        ("Users/Anna/AppData/Local/npm-cache/_cacache/content-v2", "sha512", 300, 14 * MB),
+        ("Users/Anna/.nuget/packages/runtime", "package.nupkg", 60, 40 * MB),
+        ("Users/Anna/Projects/engine/target/debug", "engine.pdb", 120, 80 * MB),
+        ("Users/Anna/AppData/Roaming/Apple Computer/MobileSync/Backup/00008110", "backup.db", 400, 90 * MB),
+        ("Windows.old/Windows/System32", "library.dll", 900, 30 * MB),
+        ("Windows/SoftwareDistribution/Download", "update.cab", 12, 300 * MB),
+        ("Windows/LiveKernelReports", "WATCHDOG.dmp", 2, 900 * MB),
+    ] {
+        let at = d.path(root, path);
+        for i in 0..count {
+            let size = d.size(size / 8, size * 2);
+            d.file(at, &format!("{i:03} {name}"), size);
+        }
+    }
+    let engine = d.path(root, "Users/Anna/Projects/engine");
+    d.file(engine, "Cargo.toml", 900);
+    for project in projects {
+        let at = d.path(root, &format!("Users/Anna/Projects/{project}"));
+        d.file(at, "package.json", 900);
+        d.file(at, "package-lock.json", 300 * KB);
     }
 
     let data = d.dir(root, "ProgramData");

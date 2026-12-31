@@ -28,6 +28,7 @@ Choose a drive, choose a folder, or drop a folder on the window.
 - **What is deleted meanwhile stays in its place, crossed out**, until you scan again. It no longer counts towards any total.
 - **The next time, the drive opens as it was**, and catches up with what has changed. For that the program keeps a list of all files in `%LOCALAPPDATA%\Files Explorer`, about 20 bytes for each. **Remember drives** in the settings turns that off and deletes it.
 - **Changes shows what has grown or shrunk since an earlier time**, for example since last week, and which files and folders made the difference. For that the program keeps once a day how large everything was, without what is smaller than 1 MB. That takes a few MB each, and there are never more than 30. It works for whole NTFS drives that are read with administrator rights.
+- **Clean up lists what is probably safe to remove**, and says what each kind is and what happens without it: temporary files, caches, crash reports, `node_modules` and build output of projects, old installers and more. Nothing goes until you select it and move it to the Recycle Bin. What only Windows can remove, such as the version before an upgrade, is listed too, with a button that opens its storage settings.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.
 - Click a column's name in the folder tree to sort by it. More columns appear when you make that part wider.

@@ -25,6 +25,8 @@ pub enum Pane {
     Types,
     /// See [`crate::past`].
     Changes,
+    /// See [`crate::cleanup`].
+    Cleanup,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +78,7 @@ impl Lists {
         let palette = theme::palette(ui.visuals().dark_mode);
         ui.spacing_mut().item_spacing.y = 0.0;
         match pane {
-            Pane::Map | Pane::Changes => None,
+            Pane::Map | Pane::Changes | Pane::Cleanup => None,
             Pane::Files => {
                 let work = move || with_gone(&shared, location, FILES);
                 let rows = self.files.get(ui.ctx(), key, work)?;
