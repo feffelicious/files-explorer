@@ -1,5 +1,6 @@
 //! The treemap pane: colours, labels, zoom animation and pointer handling.
 
+use crate::date::date_text;
 use crate::disk::{self, Disk, News, count_text, size_text};
 use crate::gpu::{self, Instance, Mesh, Placement};
 use crate::kinds::Kind;
@@ -632,7 +633,7 @@ fn tooltip(ui: &mut Ui, disk: &Disk, location: u32, b: &Block) {
             ),
             false,
         );
-    } else if let Some(date) = disk::date_text(disk.tree.modified[node as usize]) {
+    } else if let Some(date) = date_text(disk.tree.modified[node as usize]) {
         line(ui, format!("Changed {date}"), false);
     }
     line(ui, disk.path(node), true);

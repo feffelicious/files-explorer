@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod compare;
 mod live;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
@@ -10,6 +11,7 @@ pub mod store;
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, Stats};
 use std::collections::HashMap;
 
+pub use compare::{Change, Changes, compare};
 pub use live::{Applied, DEAD, Live};
 
 /// "No node", "no parent", "no child" and so on.

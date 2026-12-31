@@ -2,8 +2,8 @@
 //! small ones, and the usual suspects. The same on every run.
 
 use crate::disk::Disk;
-use fx_index::Tree;
 use fx_index::model::Model;
+use fx_index::{NONE, Tree};
 use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FileEntry, Link, ROOT_RECORD};
 use fx_volume::journal::{Changes, Position};
 use std::collections::VecDeque;
@@ -178,6 +178,128 @@ pub fn disk(target: u32) -> Disk {
     let used = disk.bytes(disk.tree.root);
     disk.capacity = Some((used + 118 * GB, used));
     disk
+}
+
+/// How the made-up drive was so many days before it was as in `now`, which has
+/// no small files.
+pub fn past(now: &Tree, days: u64) -> Tree {
+    let mut then = Past(now.without_small(0));
+    let Some(user) = then.find(&["Users", "Anna"]) else { return then.0 };
+    let long_ago = |day: u64| days >= day;
+    if long_ago(6) {
+        then.remove(&["Program Files (x86)", "Game Library", "Castle Keeper II"]);
+        let library = then.find(&["Program Files (x86)", "Game Library"]);
+        let game = then.add(library, "Iron Valley", 0, true);
+        for i in 0..12 {
+            then.add(game, &format!("level{i:02}.pak"), 5 * GB + i * 40 * MB, false);
+        }
+    }
+    if long_ago(40) {
+        then.remove(&["Users", "Anna", "Projects", "dashboard"]);
+    }
+    // What came one after the other: a video every few days, and downloads.
+    for (folder, every) in [("Videos", 3), ("Downloads", 2), ("Pictures", 1)] {
+        let Some(folder) = then.0.children(user).find(|&n| then.0.name(n) == folder.as_bytes()) else {
+            continue;
+        };
+        let mut files = then.files(folder);
+        files.sort_by_key(|&n| std::cmp::Reverse(then.0.modified[n as usize]));
+        files.into_iter().take((days / every) as usize).for_each(|n| then.take_out(n));
+    }
+    // Where it was before it went to the videos.
+    let films = then.find(&["Users", "Anna", "Videos", "2024"]).map_or(Vec::new(), |at| then.files(at));
+    let film = films.into_iter().max_by_key(|&n| then.0.allocated[n as usize]);
+    if let (Some(film), true) = (film, long_ago(3)) {
+        let downloads = then.find(&["Users", "Anna", "Downloads"]);
+        let (name, bytes) = (then.0.name(film).to_vec(), then.0.allocated[film as usize]);
+        let (record, sequence) = (then.0.record[film as usize], then.0.sequence[film as usize]);
+        then.take_out(film);
+        if let Some(n) = then.add(downloads, &String::from_utf8_lossy(&name), bytes, false) {
+            (then.0.record[n as usize], then.0.sequence[n as usize]) = (record, sequence);
+        }
+    }
+    if long_ago(2) {
+        let downloads = then.find(&["Users", "Anna", "Downloads"]);
+        then.add(downloads, "Installation image.iso", 5 * GB + 700 * MB, false);
+    }
+    let images = ["Program Files", "Virtual Machine Images", "Linux build server.vhdx"];
+    if let Some(image) = then.find(&images) {
+        then.resize(image, -((days * 260 * MB).min(38 * GB) as i64));
+    }
+    let cache = then.find(&["Users", "Anna", "AppData", "Local", "Browser"]);
+    if let Some(cache) = cache {
+        let less = then.0.allocated[cache as usize] / 200 * days.min(30);
+        then.resize(cache, -(less as i64));
+    }
+    // Leaves out what was taken out.
+    then.0.without_small(0)
+}
+
+/// Changes a tree, and keeps the sizes of folders right.
+struct Past(Tree);
+
+impl Past {
+    fn find(&self, path: &[&str]) -> Option<u32> {
+        let step = |at, name: &&str| self.0.children(at).find(|&n| self.0.name(n) == name.as_bytes());
+        path.iter().try_fold(self.0.root, step)
+    }
+
+    fn files(&self, folder: u32) -> Vec<u32> {
+        let (mut files, mut todo) = (Vec::new(), vec![folder]);
+        while let Some(n) = todo.pop() {
+            for c in self.0.children(n) {
+                if self.0.is_dir(c) { todo.push(c) } else { files.push(c) }
+            }
+        }
+        files
+    }
+
+    fn resize(&mut self, mut node: u32, by: i64) {
+        while node != NONE {
+            let bytes = &mut self.0.allocated[node as usize];
+            *bytes = bytes.saturating_add_signed(by);
+            node = self.0.parent[node as usize];
+        }
+    }
+
+    fn remove(&mut self, path: &[&str]) {
+        if let Some(node) = self.find(path) {
+            self.take_out(node);
+        }
+    }
+
+    fn take_out(&mut self, node: u32) {
+        let bytes = self.0.allocated[node as usize];
+        self.resize(node, -(bytes as i64));
+        let folder = self.0.parent[node as usize];
+        let left: Vec<u32> = self.0.children(folder).filter(|&n| n != node).collect();
+        self.0.first_child[folder as usize] = NONE;
+        for n in left.into_iter().rev() {
+            self.0.next_sibling[n as usize] = std::mem::replace(&mut self.0.first_child[folder as usize], n);
+        }
+        self.0.parent[node as usize] = NONE;
+    }
+
+    fn add(&mut self, folder: Option<u32>, name: &str, bytes: u64, dir: bool) -> Option<u32> {
+        let folder = folder?;
+        let tree = &mut self.0;
+        let node = tree.len() as u32;
+        tree.parent.push(folder);
+        tree.first_child.push(NONE);
+        tree.next_sibling.push(std::mem::replace(&mut tree.first_child[folder as usize], node));
+        tree.name_offset.push(tree.names.len() as u32);
+        tree.name_len.push(name.len() as u16);
+        tree.names.extend_from_slice(name.as_bytes());
+        tree.record.push(NONE - 10 - node);
+        tree.sequence.push(1);
+        tree.attributes.push(if dir { FILE_ATTRIBUTE_DIRECTORY } else { 0x20 });
+        tree.modified.push(NOW);
+        tree.size.push(bytes);
+        tree.allocated.push(0);
+        tree.files.push(u32::from(!dir));
+        self.resize(node, bytes as i64);
+        Some(node)
+    }
 }
 
 pub fn tree(target: u32) -> Tree {

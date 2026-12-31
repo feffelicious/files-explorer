@@ -482,7 +482,7 @@ fn size(text: &str, step: f64) -> Option<u64> {
     (number >= 0.0).then_some((number * step.powi(unit)) as u64)
 }
 
-/// The first and last moment of a year, month or day, as a FILETIME (UTC).
+/// The first and last moment of a year, month or day, here, as a FILETIME.
 fn date(text: &str) -> Option<(u64, u64)> {
     let parts: Vec<i64> = text.split('-').map(|p| p.parse().ok()).collect::<Option<_>>()?;
     let (from, to) = match parts[..] {
@@ -494,7 +494,9 @@ fn date(text: &str) -> Option<(u64, u64)> {
         [year, month, day] => (days(year, month, day)?, days(year, month, day)? + 1),
         _ => return None,
     };
-    Some((from * DAY, to * DAY - 1))
+    // Days are meant as they are here.
+    let start = |day: u64| fx_volume::from_local(day * DAY);
+    Some((start(from), start(to) - 1))
 }
 
 /// Days since 1601 of a civil date, by Howard Hinnant's algorithm.
@@ -519,7 +521,7 @@ fn days(year: i64, month: i64, day: i64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::date_text;
+    use crate::date::date_text;
 
     const GB: u64 = 1 << 30;
 

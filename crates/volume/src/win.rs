@@ -37,6 +37,30 @@ pub fn ioctl(file: &File, code: u32, input: &[u32], output: &mut [u8]) -> io::Re
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(returned as usize) }
 }
 
+/// Changes a FILETIME to local time, or back. It stays as it is if Windows cannot tell.
+pub fn shift(time: u64, to_local: bool) -> u64 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time as clock;
+    let whole = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    let halves = FILETIME { dwLowDateTime: time as u32, dwHighDateTime: (time >> 32) as u32 };
+    let (mut from, mut to) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    let (mut start, mut end) = (FILETIME::default(), FILETIME::default());
+    // SAFETY: all pointers are to values that live until the end, and no time
+    // zone stands for the one of this PC.
+    let known = unsafe {
+        clock::FileTimeToSystemTime(&halves, &mut from) != 0
+            && if to_local {
+                clock::SystemTimeToTzSpecificLocalTime(std::ptr::null(), &from, &mut to) != 0
+            } else {
+                clock::TzSpecificLocalTimeToSystemTime(std::ptr::null(), &from, &mut to) != 0
+            }
+            && clock::SystemTimeToFileTime(&from, &mut start) != 0
+            && clock::SystemTimeToFileTime(&to, &mut end) != 0
+    };
+    // Those only know milliseconds.
+    if known { time.wrapping_add(whole(end)).wrapping_sub(whole(start)) } else { time }
+}
+
 /// Model and connection of the disk behind a volume, for benchmark reports.
 /// The serial number is deliberately not read.
 pub fn disk(file: &File) -> io::Result<(String, String)> {

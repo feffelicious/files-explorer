@@ -1,5 +1,10 @@
 # Changes
 
+## Not released yet
+
+- **Changes over time.** The new view "Changes" shows how much more or less a drive or folder takes up than at an earlier time, for example a week ago, and what made the difference: what is new, deleted, moved, or has grown. A line shows the size over time, and the summary says the difference in every view. The first time to compare with is from when you first open a drive with this version
+- Dates are now in the time zone of your PC, as in Explorer. They were in UTC before
+
 ## 0.1.0
 
 The first release. It is an early version: it does what is listed here and is tested on every build, but few people have used it yet.

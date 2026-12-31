@@ -45,6 +45,11 @@ impl Palette {
         if self.edge.is_some() { self.line } else { mix(self.window, self.text, 0.14) }
     }
 
+    /// Text that leads somewhere.
+    pub fn link(&self) -> Color32 {
+        if self.edge.is_some() { self.text } else { self.accent }
+    }
+
     /// Around what has the keyboard. Not the same as around what is selected.
     pub fn focus(&self) -> Color32 {
         self.edge.unwrap_or(self.accent)
@@ -339,6 +344,7 @@ mod tests {
                 assert!(contrast(p.text, *back) >= 7.0, "{back:?}");
             }
             assert!(contrast(p.quiet, p.window) >= 4.5 && contrast(p.quiet, p.selected) >= 4.5);
+            assert!(contrast(p.link(), p.window) >= 4.5);
             for fill in p.kinds.iter().chain(&p.ages) {
                 assert!(contrast(ink_on(*fill), *fill) >= 4.5, "{fill:?} {}", contrast(ink_on(*fill), *fill));
             }

@@ -20,7 +20,7 @@ Three things define success:
 | Stack | Rust, with a GPU-drawn UI (egui on wgpu) |
 | v1 focus | Fast scan, modern overview, live updates |
 | File actions in v1 | Open, reveal, copy path, move to Recycle Bin. No permanent delete |
-| Moved to v2 | Changes over time (snapshots, compare) and cleanup guidance |
+| Moved to v2 | Changes over time (snapshots, compare; built, see 5.7) and cleanup guidance |
 | Licence | Open source, MIT |
 | Reference machine | The owner's Windows 11 PC with NVMe SSDs |
 | Admin prompt | One per app session is acceptable. No background service in v1 |
@@ -48,7 +48,7 @@ The gap is an index that is **always current**, combined with a clearer overview
 
 ### v2
 
-- **Changes over time:** saved snapshots, compare two points, "what grew since last week".
+- **Changes over time:** how a drive looked is kept once a day, and compared with how it is now: "what grew since last week" (5.7). Built.
 - **Cleanup guidance:** recognise caches, temp files, old installers, `node_modules`, build output, and say what is probably safe to remove.
 - Candidates, not committed: background service (no admin prompt per launch, index stays current while the app is closed), CSV export, command-line scans.
 
@@ -163,6 +163,18 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U31** The app looks for a newer version a few seconds after it starts, and once a day while it stays open, or after an hour if that failed. If there is one, a button next to the menu says so, in every view, and nothing else gets in the way. One click fetches the installer, shows how far that is, and starts it. Windows then asks for administrator rights, the app closes, and the new version opens and says that it is one. If anything goes wrong, the old version stays and says why. If looking fails, only the settings say so, as being offline is no problem worth a message. A copy that was not installed cannot replace itself, so there the button leads to the page of the release. The settings also have a button to look now, and one for what is new.
 - **U26** v1 is in English, with UI text kept in one place so translation can follow.
 
+### 5.7 Changes over time
+
+- **U32** "Changes" stands next to the map and the lists. It says how much more or less the folder that is shown takes up than at an earlier time, and lists what made the difference, the largest first. At first that is the time closest to a week ago. A list has the others.
+- **U33** The list goes down to what explains a change: to the one file in a folder that grew, but to the folder if many things in it did. A last line says what the smaller changes add up to, so that everything together is always the whole difference.
+- **U34** Each row has the size then and now, and a bar to the right for more and to the left for less. Instead of a size it can say that something is new, deleted or moved. Something that was renamed or moved to another folder is recognised, and both rows say where it was or is.
+- **U35** A line shows how large the folder was at each of these times. The part since the chosen one stands out. A click on it chooses another time.
+- **U36** The summary has the same difference in one line, in every view, which leads to the list.
+- **U37** What takes up less than 1 MB is not kept. If something was not there at the earlier time, the app says that it was not there or smaller than that.
+- **U38** Dates and times are those of the time zone of the PC, as in Explorer.
+
+A search does not go together with this, as only names and sizes of the larger things are known of the past. The view says so, with a button that clears the search. Folders and drives that are read folder by folder have no past yet.
+
 ## 6. How it works
 
 ### 6.1 Processes
@@ -240,7 +252,9 @@ If the volume's serial number or size is another one, or the stored index is dam
 
 If a drive has no journal, the status bar says that changes cannot be followed. Offering to enable one is left for later, as Windows 11 keeps one on its own drive by itself.
 
-**Privacy.** The stored index lists file names from the whole drive, including other users' folders. It lives in the user's `%LOCALAPPDATA%`, readable only by that user, and administrators. "Remember drives" in the settings turns it off, which also deletes what is there. Drives that were not opened for half a year are forgotten.
+**Earlier times.** Next to the stored index there is a smaller file for each earlier time, with everything that took up 1 MB or more. For a drive with 2.4 million files that is one twentieth of the entries and 3 MB. Keeping one takes about 50 ms in the background, reading it 6 ms and comparing 70 ms. One is made when a drive is opened again, of how it was in the end the last time, and one a day while it is open. The last one of each day stays for 8 days, then the first one of each week for 60 days, and then the first one of each 30 days until they are 400 days old. That is less than 30 in all. The two trees are compared by name, folder by folder. What is gone in one place and new in another is the same thing if NTFS has it under the same number, which also counts how often that number was used.
+
+**Privacy.** The stored index lists file names from the whole drive, including other users' folders. It lives in the user's `%LOCALAPPDATA%`, readable only by that user, and administrators. "Remember drives" in the settings turns it off, which also deletes what is there, the earlier times as well. Drives that were not opened for half a year are forgotten.
 
 ### 6.5 Counting sizes correctly
 

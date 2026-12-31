@@ -49,6 +49,22 @@ pub fn now() -> u64 {
     (since.as_nanos() / 100) as u64 + 116_444_736_000_000_000
 }
 
+/// A FILETIME as clocks here show it, with summer time as it was on that day.
+pub fn to_local(time: u64) -> u64 {
+    #[cfg(windows)]
+    return win::shift(time, true);
+    #[cfg(not(windows))]
+    time
+}
+
+/// What a clock here shows as a FILETIME.
+pub fn from_local(time: u64) -> u64 {
+    #[cfg(windows)]
+    return win::shift(time, false);
+    #[cfg(not(windows))]
+    time
+}
+
 /// Runs a scan and keeps everything it finds.
 fn collect(scan: impl FnOnce(Sink<'_>) -> io::Result<mft::Scan>) -> io::Result<mft::Scan> {
     let pieces = Mutex::new(Vec::new());

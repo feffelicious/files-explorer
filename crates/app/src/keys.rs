@@ -17,13 +17,14 @@ pub enum Part {
     Tree,
     Files,
     Types,
+    Changes,
     Colours,
     TopFolders,
     TopFiles,
 }
 
-const PARTS: [Part; 6] =
-    [Part::Tree, Part::Files, Part::Types, Part::Colours, Part::TopFolders, Part::TopFiles];
+const PARTS: [Part; 7] =
+    [Part::Tree, Part::Files, Part::Types, Part::Changes, Part::Colours, Part::TopFolders, Part::TopFiles];
 
 impl Part {
     fn id(self) -> Id {
@@ -35,6 +36,7 @@ impl Part {
             Part::Tree => "Folders and files",
             Part::Files | Part::TopFiles => "Largest files",
             Part::Types => "File types",
+            Part::Changes => "What has changed",
             Part::Colours => "Colours in the map",
             Part::TopFolders => "Largest folders",
         }
@@ -43,7 +45,7 @@ impl Part {
     /// What of a row gets a background when it is selected.
     pub fn plate(self, row: Rect) -> Rect {
         match self {
-            Part::Tree | Part::Files | Part::Types => row.shrink2(vec2(4.0, 1.0)),
+            Part::Tree | Part::Files | Part::Types | Part::Changes => row.shrink2(vec2(4.0, 1.0)),
             // It sticks out, so that the text lines up with everything else.
             Part::Colours | Part::TopFolders | Part::TopFiles => row.expand2(vec2(6.0, -1.0)),
         }
@@ -505,6 +507,15 @@ mod tests {
             }
         }
 
+        /// Until something with a name like this is there.
+        fn wait_for(&mut self, name: &str) {
+            let started = std::time::Instant::now();
+            while !self.nodes.values().any(|n| n.label().is_some_and(|l| l.starts_with(name))) {
+                assert!(started.elapsed().as_secs() < 20, "{name} did not come");
+                self.wait();
+            }
+        }
+
         fn press(&mut self, key: Key, modifiers: Modifiers) {
             let event =
                 |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
@@ -535,9 +546,13 @@ mod tests {
     fn every_stop_of_the_tab_key_has_a_name() {
         let mut s = Screen::new();
         let mut names = Vec::new();
-        for pane in [Pane::Map, Pane::Files, Pane::Types] {
+        s.window.how = crate::scan::How::MadeUp;
+        for pane in [Pane::Map, Pane::Files, Pane::Types, Pane::Changes] {
             s.window.pane = pane;
             s.wait();
+            if pane == Pane::Changes {
+                s.wait_for("Iron Valley");
+            }
             let mut stops = Vec::new();
             // Until it starts again.
             while stops.is_empty() || !stops[1..].contains(&stops[0]) {
@@ -647,6 +662,34 @@ mod tests {
         assert!(wider > before + 20.0, "{before} {wider}");
         s.keys(&[Key::ArrowLeft]);
         assert!(width(&s) < wider && s.at() == "Resize panel");
+    }
+
+    #[test]
+    fn what_is_gone_has_a_place_among_the_changes() {
+        let mut s = Screen::new();
+        s.window.how = crate::scan::How::MadeUp;
+        s.window.pane = Pane::Changes;
+        s.wait_for("Iron Valley");
+        s.keys(&[Key::ArrowDown]);
+        assert!(s.at().starts_with("Iron Valley, \u{2212}62.6 GB, in "), "{}", s.at());
+        assert!(s.at().ends_with("Now: Deleted.") && s.selected().is_empty());
+        s.keys(&[Key::ArrowDown]);
+        assert!(s.at().starts_with("Castle Keeper II, +32.8 GB"), "{}", s.at());
+        assert_eq!(s.selected(), ["Castle Keeper II"]);
+        s.keys(&[Key::ArrowUp]);
+        assert!(s.at().starts_with("Iron Valley") && s.selected().is_empty());
+        // Looks inside, where everything is new.
+        s.keys(&[Key::ArrowDown, Key::Enter]);
+        s.wait_for("Content");
+        assert_eq!(s.window.disk.name(s.window.view.location), "Castle Keeper II");
+        s.keys(&[Key::Home]);
+        assert!(s.at().contains("Then: New. Now: "), "{}", s.at());
+        s.window.search_for("ext:pak".into(), &s.ctx.clone());
+        while !s.window.disk.is_filtered() {
+            s.wait();
+            s.window.update(&s.ctx.clone());
+        }
+        s.wait_for("Clear the search");
     }
 
     #[test]

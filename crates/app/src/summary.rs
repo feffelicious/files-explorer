@@ -5,6 +5,7 @@ use crate::keys::{self, List, Part};
 use crate::kinds;
 use crate::layout::follow;
 use crate::pace::Pace;
+use crate::past::in_total;
 use crate::theme::{self, Palette};
 use crate::treemap::{self, BRANCHES, clipped, percent, text_at};
 use crate::{Action, ColorBy, View, views};
@@ -74,7 +75,14 @@ impl Summary {
         self.pace.done(start, EVERY);
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, disk: &Disk, view: &mut View) -> Option<Action> {
+    /// `more`: how much more it is than at an earlier time, and which time that is.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        disk: &Disk,
+        view: &mut View,
+        more: Option<(i64, String)>,
+    ) -> Option<Action> {
         let another = (self.location, self.disk) != (view.location, disk.id);
         if another || self.outdated && self.pace.is_due(ui.ctx()) {
             self.fill(disk, view);
@@ -85,10 +93,18 @@ impl Summary {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.usage(ui, disk, palette);
+                let changes = more.is_some_and(|(more, since)| {
+                    ui.add_space(6.0);
+                    let text = format!("{} since {since}", in_total(more));
+                    let link = egui::Link::new(egui::RichText::new(text).color(palette.link()));
+                    let response = ui.add(link).on_hover_text("Click to see what has changed");
+                    response.clicked()
+                });
                 ui.add_space(20.0);
                 self.legend(ui, disk, view, palette);
                 let folder = self.list(ui, disk, view, palette, Part::TopFolders, &self.folders);
-                self.list(ui, disk, view, palette, Part::TopFiles, &self.files).or(folder)
+                let file = self.list(ui, disk, view, palette, Part::TopFiles, &self.files);
+                changes.then_some(Action::Changes).or(file).or(folder)
             })
         });
         shown.inner.inner

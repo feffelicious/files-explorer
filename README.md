@@ -27,6 +27,7 @@ Choose a drive, choose a folder, or drop a folder on the window.
 - **What changes on such a drive shows up by itself**, usually within a second. The status bar says "Live". Folders, network drives and other file systems need F5 for that.
 - **What is deleted meanwhile stays in its place, crossed out**, until you scan again. It no longer counts towards any total.
 - **The next time, the drive opens as it was**, and catches up with what has changed. For that the program keeps a list of all files in `%LOCALAPPDATA%\Files Explorer`, about 20 bytes for each. **Remember drives** in the settings turns that off and deletes it.
+- **Changes shows what has grown or shrunk since an earlier time**, for example since last week, and which files and folders made the difference. For that the program keeps once a day how large everything was, without what is smaller than 1 MB. That takes a few MB each, and there are never more than 30. It works for whole NTFS drives that are read with administrator rights.
 - Double-click a folder or turn the mouse wheel to zoom in. Backspace, the mouse back button or the wheel go out again.
 - Click a file type or age on the right to pick it out in the treemap.
 - Click a column's name in the folder tree to sort by it. More columns appear when you make that part wider.

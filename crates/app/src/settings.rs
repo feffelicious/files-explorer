@@ -150,8 +150,9 @@ impl Page {
             section(ui, "Drives");
             if let Some((mut on, bytes)) = self.kept {
                 let mut text = "Drives you have looked at open at once the next time, and only what has \
-                                changed is read. For that, the names of all files are kept where only \
-                                your Windows account can read them. "
+                                changed is read. Once a day, it is also kept how large everything was, to \
+                                show what has changed since. For that, the names of all files are kept \
+                                where only your Windows account can read them. "
                     .to_owned();
                 text += &match (on, bytes) {
                     (false, _) => "Nothing is kept now.".to_owned(),

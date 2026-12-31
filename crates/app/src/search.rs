@@ -1,6 +1,7 @@
 //! The search box, its menu of common filters, and filtering in the background.
 
-use crate::disk::{Disk, date_text};
+use crate::date::date_text;
+use crate::disk::Disk;
 use crate::keys;
 use crate::kinds;
 use crate::query::{self, Query, word_for};

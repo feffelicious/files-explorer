@@ -3,6 +3,7 @@
 use crate::disk::{self, Disk, News};
 use crate::follow::{Follow, Fresh, State};
 use crate::pace::Pace;
+use crate::past::{Origin, Past};
 use crate::scan::{Found, How, Target};
 use crate::search::Search;
 use crate::stored::{About, Store};
@@ -194,6 +195,10 @@ pub enum Action {
     Menu(u32),
     Go(u32),
     Out,
+    /// Select nothing.
+    Clear,
+    /// Show what has changed here.
+    Changes,
 }
 
 /// The next folder up, skipping those that hold nothing but this one.
@@ -247,6 +252,7 @@ pub struct Window {
     pub view: View,
     pub pane: Pane,
     pub lists: Lists,
+    pub past: Past,
     pub tree: tree::Tree,
     pub treemap: treemap::Treemap,
     pub summary: summary::Summary,
@@ -283,6 +289,7 @@ impl Window {
             search: Search::default(),
             pane: Pane::Map,
             lists: Lists::default(),
+            past: Past::default(),
             how,
             complete,
             took,
@@ -296,6 +303,7 @@ impl Window {
             self.disk = Arc::new(found);
         }
         self.pane = old.pane;
+        self.past.continue_from(&old.past);
         let location = old.disk.ancestors(old.view.location);
         let wanted = old.tree.expanded().chain(old.view.chosen()).chain(location.iter().copied());
         let same = find_again(&old.disk, &self.disk, wanted);
@@ -353,6 +361,20 @@ impl Window {
     pub fn search_for(&mut self, text: String, ctx: &egui::Context) {
         if let Some(disk) = self.search.set(text, &self.whole, ctx) {
             self.disk = disk;
+        }
+    }
+
+    /// The time to go by, as a FILETIME.
+    pub fn now(&self) -> u64 {
+        if self.how == How::MadeUp { crate::synthetic::NOW } else { fx_volume::now() }
+    }
+
+    /// Where to find how it was at earlier times.
+    pub fn origin(&self) -> Origin {
+        match (&self.how, self.serial, self.whole.capacity) {
+            (How::MadeUp, ..) => Origin::MadeUp,
+            (How::WholeDrive, Some(serial), Some((capacity, _))) => Origin::Drive(serial, capacity),
+            _ => Origin::Nowhere,
         }
     }
 
@@ -416,11 +438,13 @@ impl Window {
         // If it does not work, the drive is read again the next time.
         std::thread::spawn(move || {
             if tree.gone.is_empty() {
-                return store.save(&about, &tree);
+                store.save(&about, &tree)?;
+                return store.remember_today(&about, &tree);
             }
             let there = tree.without_gone();
             drop(tree);
-            store.save(&about, &there)
+            store.save(&about, &there)?;
+            store.remember_today(&about, &there)
         });
     }
 
@@ -521,6 +545,7 @@ impl Window {
         self.treemap.update(news);
         self.summary.update(news);
         self.lists.update(news);
+        self.past.update(news);
     }
 
     /// Leaves a folder that is gone, and nothing selected that is, but rather
@@ -560,6 +585,8 @@ impl Window {
     pub fn act(&mut self, action: Action) {
         match action {
             Action::Select(node) => self.view.select(Some(node)),
+            Action::Clear => self.view.select(None),
+            Action::Changes => self.pane = Pane::Changes,
             Action::Point(node) => self.view.at = Some(node),
             Action::Toggle(node) => self.view.toggle(node),
             Action::Range(nodes, first, last) => {

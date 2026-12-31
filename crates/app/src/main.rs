@@ -5,15 +5,18 @@
 mod actions;
 #[cfg(windows)]
 mod check;
+mod date;
 mod disk;
 mod follow;
 mod gpu;
 mod graphics;
 mod keys;
 mod kinds;
+mod later;
 mod layout;
 mod measure;
 mod pace;
+mod past;
 mod query;
 mod scan;
 mod search;
@@ -993,21 +996,39 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
         .default_size((total * 0.27).clamp(300.0, 460.0))
         .size_range(240.0..=760.0)
         .frame(bare)
-        .show(ui, |ui| action = w.tree.ui(ui, &w.disk, &w.view, drive.scroll, w.pane != Pane::Files));
+        .show(ui, |ui| {
+            action =
+                w.tree.ui(ui, &w.disk, &w.view, drive.scroll, !matches!(w.pane, Pane::Files | Pane::Changes))
+        });
     keys::edge(ui, "summary", Key::ArrowLeft);
     Panel::right("summary").default_size(296.0).size_range(240.0..=460.0).frame(bare).show(ui, |ui| {
         if w.view.selected().is_some() {
             let frame = bare.inner_margin(Margin::symmetric(16, 12));
             Panel::bottom("selection").frame(frame).show(ui, |ui| command = actions.selection(ui, w));
         }
-        action = w.summary.ui(ui, &w.disk, &mut w.view).or(action.take());
+        let (origin, now) = (w.origin(), w.now());
+        let more = w.past.more(ui.ctx(), &w.disk, w.view.location, origin, now);
+        action = w.summary.ui(ui, &w.disk, &mut w.view, more).or(action.take());
     });
     Panel::top("panes").exact_size(36.0).frame(bare.inner_margin(Margin::symmetric(8, 0))).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (pane, label) in
-                [(Pane::Map, "Map"), (Pane::Files, "Largest files"), (Pane::Types, "File types")]
-            {
+            let all = [
+                (Pane::Map, "Map"),
+                (Pane::Files, "Largest files"),
+                (Pane::Types, "File types"),
+                (Pane::Changes, "Changes"),
+            ];
+            // All of them are to be seen in a small window as well.
+            let font = theme::strong(13.0);
+            let text = |label: &str| {
+                ui.painter().layout_no_wrap(label.to_owned(), font.clone(), palette.text).size().x
+            };
+            let widths: f32 = all.iter().map(|(_, label)| text(label)).sum();
+            let padding = (ui.available_width() - 12.0 - widths) / 8.0;
+            let usual = ui.spacing().button_padding.x;
+            ui.spacing_mut().button_padding.x = padding.floor().clamp(3.0, usual);
+            for (pane, label) in all {
                 let on = w.pane == pane;
                 let font = if on { theme::strong(13.0) } else { theme::regular(13.0) };
                 let button = egui::Button::selectable(on, RichText::new(label).font(font));
@@ -1030,6 +1051,13 @@ fn panes(ui: &mut Ui, w: &mut Window, actions: &mut Actions, drive: &measure::Dr
             action = nothing(&mut ui, w).or(action.take());
         } else if w.pane == Pane::Map {
             action = w.treemap.ui(&mut ui, &w.disk, &w.view, pointer).or(action.take());
+        } else if w.pane == Pane::Changes {
+            let (origin, now) = (w.origin(), w.now());
+            match w.past.ui(&mut ui, &w.disk, &w.view, origin, now) {
+                Some(past::Wish::Do(wanted)) => action = Some(wanted),
+                Some(past::Wish::ClearSearch) => w.search_for(String::new(), ui.ctx()),
+                None => {}
+            }
         } else {
             match w.lists.ui(&mut ui, &w.disk, &w.view, w.pane) {
                 Some(views::Wish::Do(wanted)) => action = Some(wanted),

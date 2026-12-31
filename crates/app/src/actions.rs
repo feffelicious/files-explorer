@@ -1,6 +1,7 @@
 //! What the user can do with files and folders, and what there is to say about it.
 
-use crate::disk::{Disk, count_text, date_text, fate_in_full, size_text};
+use crate::date::date_text;
+use crate::disk::{Disk, count_text, fate_in_full, size_text};
 use crate::follow::State;
 use crate::keys;
 use crate::scan::{How, Target};

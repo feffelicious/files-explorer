@@ -1,9 +1,10 @@
 //! The largest files, and the types of files, as lists in place of the treemap.
 
-use crate::disk::{Disk, News, count_text, date_text, fate_in_full, fate_in_short, size_text, threads};
+use crate::date::date_text;
+use crate::disk::{Disk, News, count_text, fate_in_full, fate_in_short, size_text, threads};
 use crate::keys::{self, List, Part};
 use crate::kinds::Kind;
-use crate::pace::Pace;
+use crate::later::Later;
 use crate::theme::{self, Palette};
 use crate::tree::offset_for;
 use crate::treemap::{clipped, clipped_as, percent, text_at};
@@ -12,12 +13,8 @@ use eframe::egui::{self, Align2, Key, Rect, Role, Sense, Stroke, Ui, WidgetInfo,
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
 
-/// How often the lists change while the drive is in use.
-const EVERY: Duration = Duration::from_secs(2);
-const ROW: f32 = 26.0;
+pub const ROW: f32 = 26.0;
 const FILES: usize = 1000;
 const LONGEST: usize = 12;
 
@@ -26,61 +23,8 @@ pub enum Pane {
     Map,
     Files,
     Types,
-}
-
-/// Something worked out in the background. Until it is ready the last one stays.
-struct Later<T> {
-    key: Option<(u64, u32)>,
-    value: Option<T>,
-    job: Option<(Receiver<T>, Instant)>,
-    /// The drive has changed since.
-    outdated: bool,
-    pace: Pace,
-}
-
-impl<T> Default for Later<T> {
-    fn default() -> Self {
-        Self { key: None, value: None, job: None, outdated: false, pace: Pace::default() }
-    }
-}
-
-impl<T: Send + 'static> Later<T> {
-    /// `key` tells when to work it out again.
-    fn get(
-        &mut self,
-        ctx: &egui::Context,
-        key: (u64, u32),
-        work: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<&T> {
-        let again = self.outdated && self.job.is_none() && self.pace.is_due(ctx);
-        if self.key != Some(key) || again {
-            self.key = Some(key);
-            self.outdated = false;
-            let (send, receive) = channel();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = send.send(work());
-                ctx.request_repaint();
-            });
-            self.job = Some((receive, Instant::now()));
-        }
-        self.receive();
-        self.value.as_ref()
-    }
-
-    fn receive(&mut self) {
-        if let Some((value, started)) = self.job.as_ref().and_then(|(j, s)| Some((j.try_recv().ok()?, *s))) {
-            self.value = Some(value);
-            self.job = None;
-            self.pace.done(started, EVERY);
-        }
-    }
-
-    fn update(&mut self, news: &News) {
-        // Whatever is ready by now is from before.
-        self.receive();
-        self.outdated |= self.key.is_some_and(|(_, location)| news.is_about(location));
-    }
+    /// See [`crate::past`].
+    Changes,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,8 +39,8 @@ struct TypeRow {
 
 #[derive(Default)]
 pub struct Lists {
-    files: Later<Vec<u32>>,
-    types: Later<Vec<TypeRow>>,
+    files: Later<(u64, u32), Vec<u32>>,
+    types: Later<(u64, u32), Vec<TypeRow>>,
     /// How far the list of files is scrolled.
     offset: f32,
     /// The same for the list of types.
@@ -114,8 +58,8 @@ pub enum Wish {
 impl Lists {
     /// The drive has changed.
     pub fn update(&mut self, news: &News) {
-        self.files.update(news);
-        self.types.update(news);
+        self.files.update(news, |key| key.1);
+        self.types.update(news, |key| key.1);
         if let Some(files) = &mut self.files.value {
             if !news.replaced.is_empty() {
                 files.iter_mut().for_each(|n| *n = news.replaced.get(n).copied().unwrap_or(*n));
@@ -132,7 +76,7 @@ impl Lists {
         let palette = theme::palette(ui.visuals().dark_mode);
         ui.spacing_mut().item_spacing.y = 0.0;
         match pane {
-            Pane::Map => None,
+            Pane::Map | Pane::Changes => None,
             Pane::Files => {
                 let work = move || with_gone(&shared, location, FILES);
                 let rows = self.files.get(ui.ctx(), key, work)?;
@@ -148,7 +92,7 @@ impl Lists {
 }
 
 /// Draws the line with the names of the columns.
-fn header(ui: &mut Ui, columns: &[(f32, Align2, &str)], palette: &Palette) {
+pub fn header(ui: &mut Ui, columns: &[(f32, Align2, &str)], palette: &Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
     let painter = ui.painter_at(rect);
     for &(x, align, text) in columns {

@@ -416,6 +416,14 @@ impl Work {
         disk.capacity = Some(capacity(volume));
         let mut follow = self.follow(&disk, letter, access, Some(about.position));
         follow.from_store = true;
+        // How it was the last time is what most people want to compare with.
+        let (tree, last) = (disk.tree.clone(), about.clone());
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            // Without it there is less to compare with, but nothing else is wrong.
+            let _ = Store::new().map(|store| store.remember(&last, &tree));
+            wake();
+        });
         let found = self.found(disk, How::WholeDrive);
         Some(Found { follow: Some(follow), serial: Some(volume.serial), stored: Some(about), ..found })
     }

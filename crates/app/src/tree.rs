@@ -1,6 +1,7 @@
 //! The folder tree: only the rows on screen are laid out.
 
-use crate::disk::{Disk, News, count_text, date_text, fate_in_full, fate_in_short, size_text};
+use crate::date::date_text;
+use crate::disk::{Disk, News, count_text, fate_in_full, fate_in_short, size_text};
 use crate::keys::{self, List, Part};
 use crate::pace::Pace;
 use crate::theme::{self, Palette};
