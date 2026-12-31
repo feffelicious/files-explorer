@@ -9,14 +9,15 @@ The [spec](SPEC.md) plans for Windows only. This is a trial of how far the same 
 - Map, tree, largest files, file types, search and filters, as on Windows
 - Open, show in Finder, copy path, get info, and move to the Trash
 - Keys, words and font as on a Mac. Sizes are decimal, as in Finder, and that can be changed
+- Changes on the disk show up by themselves, and what is deleted stays visible, crossed out
+- Saving as CSV
 - One app for Apple and Intel processors. It was used on macOS 26 on Apple processors and on macOS 15 on Intel. It is built for macOS 11 and later, but nobody has tried the older ones
 
 ## What does not work
 
 | | Why | What it would take |
 | --- | --- | --- |
-| Live changes | Not built. The status bar says "Not live" | Less than it was. The Windows version is getting a way to follow folders without the journal of NTFS (`crates/volume/src/watch.rs`, not on `main` yet), of which only the part that listens is for Windows. A Mac needs one for FSEvents, which names the folders in which something has changed |
-| Opening at once the next time | Not built | The stored index works on any system. FSEvents can also tell what has changed since an earlier time, if the app keeps the last event number of the volume |
+| Opening at once the next time | Not built | The stored index works on any system. Live changes come from FSEvents, which can also tell what has changed since an earlier time, if the app keeps the last event number of the volume |
 | Changes over time | The view is hidden. It compares what was kept once a day | Comes nearly for free with the one above |
 | Clean up | The view is hidden. Its rules only know places on Windows | A second list of rules: `~/Library/Caches`, `DerivedData` and simulators of Xcode, Homebrew, old installers, backups of phones. Those for projects (`node_modules`, `target`) work on any system |
 | Updates | The app never goes online | Replacing an app is simple, but macOS asks about an app without a signature after each update. So this only makes sense after signing |
@@ -30,6 +31,9 @@ The [spec](SPEC.md) plans for Windows only. This is a trial of how far the same 
 - **Copies made in Finder count in full.** They share their space with the original until one of the two changes (APFS clones), as in `du` and Finder. So the sum can be larger than what is in use, and deleting one of them may free less than the app says.
 - **Files that are only in iCloud** take up nothing. The scan never makes macOS fetch them, nor looks into folders that are only there.
 - **What is missing is said.** Without Full Disk Access, macOS keeps folders such as `~/Library/Mail` closed, and asks the user about others such as Documents. The app says how many folders stayed closed, how much is missing, and how to change that. macOS has no way to ask whether it has that access, so the app tries to open a file that takes it.
+- **Changes come from FSEvents**, and the folders they are in are listed again, as in the Windows version without administrator rights (`crates/volume/src/watch.rs`). macOS may tell of a folder that moved before it tells what happened inside it earlier, by the old path. So all of a folder is read again when it has moved. If macOS lost track, everything is.
+- **Every file has the number that macOS gives it.** That way it is recognised after a move, and counts once when it gets a second name later.
+- **Files that programs keep open**, such as logs and databases, show their new size when they are closed. macOS does not tell earlier. On exFAT it does not tell when only a date changes. Network disks are not followed.
 - **In use is more than all files.** Other volumes in the same space hold memory and what the Mac needs to start. The status bar leaves them out of "not accounted for" and names them in the explanation.
 - **Free space is what is really free.** Finder also counts what macOS would delete if it ran out of space, so it can show more.
 - **Only the Trash.** The app uses `trashItemAtURL`, which never deletes. If a disk has no Trash, or macOS refuses, the thing stays and the app says why. Tested with real files in `crates/shell/tests/mac.rs`.
@@ -67,10 +71,9 @@ So folders are read at once, and by two threads for each core, but at least 12 a
 
 ## What to do next
 
-1. **Live changes**, as above. It is what is missed most, and most of the work is done elsewhere.
-2. **Clean up.** The view is there, so this is a list of rules and tests for them. Each rule has to be right, as people delete what it names.
-3. **Opening at once**, and **Changes** with it.
-4. **Updates**, only if the app is signed one day.
+1. **Clean up.** The view is there, so this is a list of rules and tests for them. Each rule has to be right, as people delete what it names.
+2. **Opening at once**, and **Changes** with it.
+3. **Updates**, only if the app is signed one day.
 
 ## Opening it
 

@@ -76,6 +76,7 @@ jobs:
           mkdir "$TMPDIR/fx"
           target/release/fxbench follow "$TMPDIR/fx" --files 20000 --seconds 20
           target/release/fxbench follow "$HOME" --files 20000 --seconds 20
+          for _ in 1 2 3; do target/release/fxbench follow "$TMPDIR/fx" --files 1000 --seconds 15; done
           hdiutil create -quiet -size 2g -fs ExFAT -volname fx-exfat exfat.dmg
           hdiutil attach -quiet exfat.dmg
           target/release/fxbench follow /Volumes/fx-exfat --files 5000 --seconds 20

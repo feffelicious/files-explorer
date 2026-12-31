@@ -193,6 +193,11 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
     let (mut here, mut elsewhere) = (Vec::new(), Vec::new());
     // Windows writes these down later, and does not tell when.
     let mut dates = 0;
+    // On such disks, macOS says nothing if only the date of a file changes.
+    #[cfg(target_os = "macos")]
+    let silent = fx_volume::mac::describe(folder).is_some_and(|v| v.file_system == "exFAT");
+    #[cfg(not(target_os = "macos"))]
+    let silent = false;
     let mut say = |path: &str, text: String| {
         if path.contains(&own) { &mut here } else { &mut elsewhere }.push(format!("  {path}: {text}"));
     };
@@ -201,7 +206,11 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
             None => say(path, format!("only followed, {x:?}")),
             Some(y) if x == y => {}
             Some(y) => match (x, y) {
-                (Some(x), Some(y)) if x.is_dir && *x == (Facts { modified: x.modified, ..*y }) => dates += 1,
+                (Some(x), Some(y))
+                    if (x.is_dir || silent) && *x == (Facts { modified: x.modified, ..*y }) =>
+                {
+                    dates += 1
+                }
                 _ => say(path, format!("followed {x:?}, scanned {y:?}")),
             },
         }
@@ -210,10 +219,11 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
         say(path, format!("only scanned, {y:?}"));
     }
     println!(
-        "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates of folders",
+        "{what}: {} names, {} differences in the folder itself, {} elsewhere, {dates} dates{}",
         b.len(),
         here.len(),
-        elsewhere.len()
+        elsewhere.len(),
+        if silent { "" } else { " of folders" }
     );
     for line in here.iter().take(12).chain(elsewhere.iter().take(12)) {
         println!("{line}");

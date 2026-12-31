@@ -27,6 +27,7 @@ const MOUNT: u32 = 0x40;
 const UNMOUNT: u32 = 0x80;
 const CREATED: u32 = 0x100;
 const RENAMED: u32 = 0x800;
+const IS_FOLDER: u32 = 0x2_0000;
 
 #[repr(C)]
 struct Context {
@@ -95,6 +96,9 @@ struct Hearing {
 enum Told {
     Nothing,
     Heard(Heard),
+    /// A folder has another name or place. What happened in it before has the
+    /// old path, and macOS may tell of it later. So all of it has to be looked at.
+    Moved(Vec<u8>),
     /// Too much happened to tell of each thing. Somewhere in this folder.
     Lost(Vec<u8>),
 }
@@ -130,6 +134,9 @@ impl Hearing {
             };
         }
         let Some(inside) = below(&self.root, &path) else { return Told::Nothing };
+        if flags & RENAMED != 0 && flags & IS_FOLDER != 0 && !inside.is_empty() {
+            return Told::Moved(inside);
+        }
         if flags & (CREATED | RENAMED | MOUNT) != 0 && !inside.is_empty() {
             // Or it is gone, if it was renamed. Both show when someone looks.
             return Told::Heard(Heard::Arrived(inside));
@@ -163,6 +170,11 @@ extern "C" fn hear(
         match listening.hearing.note(path, flags) {
             Told::Nothing => {}
             Told::Heard(what) => heard.push(what),
+            Told::Moved(folder) => {
+                // This also has the folder looked at that it is in.
+                listening.shared.hear([Heard::Arrived(folder.clone())]);
+                listening.shared.hear_all(folder);
+            }
             // To read all of it again is faster with many threads.
             Told::Lost(folder) if folder.is_empty() => listening.shared.end(Problem::TooOld.into()),
             Told::Lost(folder) => listening.shared.hear_all(folder),
@@ -277,6 +289,8 @@ mod tests {
         assert_eq!(note("/Volumes/Stick/a", 0x1000), Told::Nothing);
         assert_eq!(note("/", HISTORY_DONE), Told::Nothing);
         assert_eq!(note("/a", CREATED), Told::Heard(Heard::Arrived("a".into())));
+        assert_eq!(note("/a", RENAMED), Told::Heard(Heard::Arrived("a".into())));
+        assert_eq!(note("/a", RENAMED | IS_FOLDER), Told::Moved("a".into()));
         assert_eq!(note("/Users", MUST_SCAN), Told::Lost("Users".into()));
 
         let folder = hearing("/Users/anna");
