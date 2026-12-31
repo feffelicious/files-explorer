@@ -81,17 +81,21 @@ pub enum Problem {
     NoJournal,
     /// The journal is not the one it was, or no longer goes back that far.
     TooOld,
+    /// The drive was about to be taken out, or is gone.
+    Removed,
 }
 
 const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
 const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
 const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
+const ERROR_DEVICE_REMOVED: i32 = 1617;
 
 impl Problem {
     pub fn of(e: &io::Error) -> Option<Self> {
         match e.raw_os_error()? {
             ERROR_JOURNAL_NOT_ACTIVE | ERROR_JOURNAL_DELETE_IN_PROGRESS => Some(Self::NoJournal),
             ERROR_JOURNAL_ENTRY_DELETED => Some(Self::TooOld),
+            ERROR_DEVICE_REMOVED => Some(Self::Removed),
             _ => None,
         }
     }
@@ -102,6 +106,7 @@ impl From<Problem> for io::Error {
         Self::from_raw_os_error(match problem {
             Problem::NoJournal => ERROR_JOURNAL_NOT_ACTIVE,
             Problem::TooOld => ERROR_JOURNAL_ENTRY_DELETED,
+            Problem::Removed => ERROR_DEVICE_REMOVED,
         })
     }
 }
@@ -113,7 +118,7 @@ pub use live::{Follower, start};
 mod live {
     use super::{Changes, Entry, Position, Problem, concerned, parse};
     use crate::source::{AlignedBuf, Reader, Source};
-    use crate::win::ioctl;
+    use crate::win::{ioctl, removal::Removal};
     use crate::{layout, mft, now};
     use fx_ntfs::{
         ATTR_ATTRIBUTE_LIST, AttrBody, Attributes, Batch, FILE_ATTRIBUTE_COMPRESSED,
@@ -122,8 +127,8 @@ mod live {
     };
     use std::collections::{HashMap, HashSet};
     use std::io;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
     const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
@@ -206,8 +211,37 @@ mod live {
         Ok(Position { journal: journal.id, next: next.unwrap_or(end) })
     }
 
-    #[derive(Debug)]
+    /// Tells what changes on a volume, until the drive is to be taken out.
     pub struct Follower {
+        _removal: Option<Removal>,
+        /// Closed by then.
+        open: Arc<Mutex<Option<Open>>>,
+    }
+
+    impl Follower {
+        /// Goes on from a position that [`start`] or an earlier [`Changes`] gave.
+        pub fn open(source: &Source, from: Position) -> io::Result<Self> {
+            let open = Arc::new(Mutex::new(Some(Open::new(source, from)?)));
+            let to_close = open.clone();
+            // This waits until nobody reads.
+            let close = move || drop(lock(&to_close).take());
+            let removal = lock(&open).as_ref().map(|o| Removal::of(o.journal.reader.file(), close));
+            Ok(Self { _removal: removal.and_then(Result::ok), open })
+        }
+
+        /// Looks at what has changed since the last time. Does not wait for
+        /// changes: without any the result is empty.
+        pub fn read(&mut self) -> io::Result<Changes> {
+            lock(&self.open).as_mut().ok_or(Problem::Removed)?.read()
+        }
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[derive(Debug)]
+    struct Open {
         source: Source,
         journal: Journal,
         geometry: Geometry,
@@ -222,9 +256,8 @@ mod live {
         later: HashMap<u32, Instant>,
     }
 
-    impl Follower {
-        /// Goes on from a position that [`start`] or an earlier [`Changes`] gave.
-        pub fn open(source: &Source, from: Position) -> io::Result<Self> {
+    impl Open {
+        fn new(source: &Source, from: Position) -> io::Result<Self> {
             let journal = Journal::open(source)?;
             let [first, end] = journal.ends;
             if from.journal != journal.id || !(first..=end).contains(&from.next) {
@@ -244,9 +277,7 @@ mod live {
             })
         }
 
-        /// Looks at what has changed since the last time. Does not wait for
-        /// changes: without any the result is empty.
-        pub fn read(&mut self) -> io::Result<Changes> {
+        fn read(&mut self) -> io::Result<Changes> {
             if self.waiting.is_empty() {
                 self.waiting = self.read_journal().map_err(|e| self.explain(e))?;
                 self.look_again();
@@ -313,7 +344,7 @@ mod live {
 
         /// Asks Windows for everything about the files with these numbers. Unlike the
         /// disk, it knows of changes at once.
-        pub fn look(&self, records: &[u32]) -> io::Result<Batch> {
+        fn look(&self, records: &[u32]) -> io::Result<Batch> {
             const EACH: usize = 256;
             let threads = records.len().div_ceil(EACH).clamp(1, 8);
             let next = AtomicUsize::new(0);

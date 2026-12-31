@@ -189,6 +189,9 @@ impl Follow {
     fn end(&mut self, why: &io::Error) {
         self.state = match Problem::of(why) {
             _ if why.raw_os_error() == Some(DECLINED) => State::Declined,
+            Some(Problem::Removed) => {
+                State::Ended("The drive was about to be taken out, so nothing here uses it any more.".into())
+            }
             _ if self.from_store && self.state == State::CatchingUp => State::Behind,
             Some(Problem::TooOld) => State::Behind,
             Some(Problem::NoJournal) => {
@@ -274,6 +277,8 @@ mod tests {
         let raw = |p: Problem| io::Error::from(p).raw_os_error().unwrap();
         let [too_old, no_journal] = [Problem::TooOld, Problem::NoJournal].map(raw);
         assert_eq!(states(true, vec![Err(DECLINED)]), [CatchingUp, Declined]);
+        let removed = states(true, vec![Err(raw(Problem::Removed))]).pop();
+        assert!(matches!(removed, Some(Ended(_))), "reading it again would keep it in use: {removed:?}");
         assert_eq!(states(true, vec![Err(too_old)]), [CatchingUp, Behind]);
         // Without a journal nothing is known about what happened since it was kept.
         assert_eq!(states(true, vec![Ok(false), Err(no_journal)]), [CatchingUp, Behind]);

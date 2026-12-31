@@ -241,6 +241,16 @@ jobs:
             Write-Output ("::notice title=follow $($what[0])::" + $short.Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
           }
           if ($failed) { throw 'it did not end up the same as a new scan' }
+      - name: Take out a drive that is followed
+        shell: pwsh
+        run: |
+          $disks = @(Get-Partition -DriveLetter V | Get-Disk)
+          $path = $disks[0].Path
+          Write-Output $path
+          # \\?\disk&ven_msft&...#{class} is the device ID, with # in place of \.
+          $env:FX_DISK = ($path -replace '^\\\\\?\\', '' -replace '#\{.*$', '') -replace '#', '\'
+          $env:FX_DRIVE = 'V'
+          cargo test --locked -p fx-volume -- --ignored --nocapture taken_out
 
   # Moves files to a real Recycle Bin, also where it has no room for them or is off.
   shell:

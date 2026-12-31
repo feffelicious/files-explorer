@@ -1,5 +1,6 @@
 //! Hears what changes in a folder, through `ReadDirectoryChangesW`.
 
+use super::removal::Removal;
 use super::{DriveKind, check, drive_kind, open_with, volume_root, wide};
 use crate::AlignedBuf;
 use crate::journal::Problem;
@@ -12,13 +13,10 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Devices::DeviceAndDriverInstallation as devices;
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem as fs;
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 
 /// Windows keeps what happens between two calls in as much memory.
 const BUFFER: usize = 1 << 20;
@@ -65,78 +63,6 @@ fn wait_for(events: &[&Event], ms: u32) -> Option<usize> {
     // SAFETY: all handles are open, and there are as many as given.
     let which = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, ms) };
     Some(which.wrapping_sub(WAIT_OBJECT_0) as usize).filter(|&i| i < events.len())
-}
-
-/// Tells when a drive is about to be taken out. As long as anything on it is
-/// open, Windows would refuse that.
-struct Removal {
-    registration: devices::HCMNOTIFICATION,
-    context: Box<Context>,
-}
-
-struct Context {
-    wanted: Event,
-    released: Event,
-}
-
-// SAFETY: the registration is only a number, and events can be used from any thread.
-unsafe impl Send for Removal {}
-
-impl Removal {
-    /// For the drive that something open is on.
-    fn of(file: &File) -> io::Result<Self> {
-        let context = Box::new(Context { wanted: Event::new()?, released: Event::new()? });
-        let filter = devices::CM_NOTIFY_FILTER {
-            cbSize: size_of::<devices::CM_NOTIFY_FILTER>() as u32,
-            FilterType: devices::CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE,
-            u: devices::CM_NOTIFY_FILTER_0 {
-                DeviceHandle: devices::CM_NOTIFY_FILTER_0_1 { hTarget: file.as_raw_handle() as _ },
-            },
-            ..Default::default()
-        };
-        let mut registration = std::ptr::null_mut();
-        // SAFETY: the filter is complete, and `context` stays where it is until the registration ends.
-        let failed = unsafe {
-            let context = std::ptr::from_ref::<Context>(&context).cast();
-            devices::CM_Register_Notification(&filter, context, Some(on_removal), &mut registration)
-        };
-        if failed != 0 {
-            return Err(io::Error::other(format!("no word of removal, reason {failed}")));
-        }
-        Ok(Self { registration, context })
-    }
-}
-
-impl Drop for Removal {
-    /// Everything on the drive has to be closed before.
-    fn drop(&mut self) {
-        self.context.released.set();
-        // SAFETY: it was registered, and this waits until nobody uses `context` any more.
-        unsafe { devices::CM_Unregister_Notification(self.registration) };
-    }
-}
-
-unsafe extern "system" fn on_removal(
-    _: devices::HCMNOTIFICATION,
-    context: *const core::ffi::c_void,
-    action: devices::CM_NOTIFY_ACTION,
-    _: *const devices::CM_NOTIFY_EVENT_DATA,
-    _: u32,
-) -> u32 {
-    // SAFETY: this is what was given to Windows, and it is still there.
-    let context = unsafe { &*context.cast::<Context>() };
-    match action {
-        devices::CM_NOTIFY_ACTION_DEVICEQUERYREMOVE => {
-            context.wanted.set();
-            // SAFETY: the handle is open.
-            unsafe { WaitForSingleObject(context.released.handle(), RELEASE_MS) };
-        }
-        devices::CM_NOTIFY_ACTION_DEVICEREMOVEPENDING | devices::CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE => {
-            context.wanted.set();
-        }
-        _ => {}
-    }
-    0
 }
 
 /// A folder about which Windows tells, with everything in it.
@@ -238,15 +164,21 @@ impl Ear {
             Ok(file) if folder.starts_with(&root) => (PathBuf::from(root), file),
             _ => (folder.clone(), open_with(&folder, flags)?),
         };
-        let removal = Removal::of(&file).ok();
+        // What to set when the drive is to be taken out, and what is set once nothing here uses it.
+        let [wanted, released] = [Arc::new(Event::new()?), Arc::new(Event::new()?)];
+        let (tell, wait) = (wanted.clone(), released.clone());
+        let removal = Removal::of(&file, move || {
+            tell.set();
+            wait_for(&[&wait], RELEASE_MS);
+        });
         let mut listening = Listening::start(file)?;
         let mut hearing = Hearing::new(&crate::watch::below(&from, &folder).unwrap_or_default());
         let stop = Arc::new(Event::new()?);
         let stopped = stop.clone();
         std::thread::spawn(move || {
-            let end = listen(&mut listening, &mut hearing, &shared, &stopped, removal.as_ref(), &from);
+            let end = listen(&mut listening, &mut hearing, &shared, [&stopped, &wanted], &from);
             drop(listening);
-            // Only now, as Windows may be waiting for it.
+            released.set();
             drop(removal);
             if let Err(why) = end {
                 shared.end(why);
@@ -272,18 +204,16 @@ fn listen(
     listening: &mut Listening,
     hearing: &mut Hearing,
     shared: &Shared,
-    stop: &Event,
-    removal: Option<&Removal>,
+    [stop, wanted]: [&Event; 2],
     from: &Path,
 ) -> io::Result<()> {
     let mut lost = None::<Instant>;
     loop {
-        let events = [stop, &listening.ready].into_iter().chain(removal.map(|r| &r.context.wanted));
         let ms = if lost.is_some() { CALM.as_millis() as u32 } else { INFINITE };
-        match wait_for(&events.collect::<Vec<_>>(), ms) {
+        match wait_for(&[stop, wanted, &listening.ready], ms) {
             Some(0) => return Ok(()),
-            Some(1) => {}
-            Some(_) => return Err(io::Error::other("the drive is about to be removed")),
+            Some(1) => return Err(Problem::Removed.into()),
+            Some(_) => {}
             None if lost.is_some() => return Err(Problem::TooOld.into()),
             None => return Err(io::Error::last_os_error()),
         }

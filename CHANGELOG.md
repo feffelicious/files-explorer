@@ -1,5 +1,10 @@
 # Changes
 
+## Not released yet
+
+- **Folders are live too.** What changes in a folder shows up by itself, as it does for whole drives. That needs no administrator rights, so it also works for drives that are read without them, and for USB sticks and other drives that are not NTFS. Only network drives still need F5
+- A USB drive that is on the screen can be removed safely. Until now Windows said that it was in use, if it was an NTFS drive that was read with administrator rights
+
 ## 0.2.0
 
 Shows what has changed over time, and what is probably safe to remove.

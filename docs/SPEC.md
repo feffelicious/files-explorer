@@ -258,7 +258,18 @@ Windows writes some things to the journal only when a file is closed. A log that
 
 The journal also says nothing when Windows writes a compressed or sparse file from memory to the disk, which is seconds after the file was closed, and is what decides how much space it takes. So the helper looks at such files once more after 15 seconds.
 
-**While open, everything else.** Not live yet, and the status bar does not claim it. Planned: directory change notifications on the scanned root. If Windows reports lost notifications, the affected folder is rescanned.
+**While open, everything else.** For folders, other file systems, and drives without administrator rights, Windows tells the path of what has changed (`ReadDirectoryChangesW`), and nothing else about it. So the folder that it is in is listed again, and compared with what the index has. That gives the same as a new scan, and works on every local file system. How it goes:
+
+- The app listens from before the first folder is read, so nothing is missed in between.
+- It listens at the root of the drive and picks out what is in the scanned folder. Listening to the folder itself would keep the folders above it from being renamed.
+- It waits 50 ms for more, and spends at most a fifth of the time on listing.
+- A folder that is new in one place while the same one is gone in another has been moved, if the file system gives it the same number, and what is inside is kept. Otherwise everything in it is read.
+- If more changes at once than Windows keeps in memory for the app (1 MB), it reads everything again once that is over.
+- Servers do not tell everything that others change, so folders on network drives are not followed. The status bar says so.
+
+On GitHub's Windows machines, news of a closed file came after 0.12 s in the middle and 2 s at most, and after 7,000 to 9,000 changes and 20,000 new files there was no difference to a new scan on NTFS, exFAT and a folder on C:.
+
+**Taking out a drive.** Windows does not let go of a USB drive while a program has anything open on it, and following keeps a folder or the drive itself open. So the app and the helper ask to be told beforehand, close it, and stop following. What was found stays on the screen.
 
 **On reopen.** The app stores the index together with the journal's ID and position. The next time it shows the stored index at once, marked "catching up", and applies everything that happened since. Catching up needs the helper, and therefore the approval in U2. The index is stored after a scan, and again whenever the journal has grown by 8 MB. So closing the app takes no time, and there is little to catch up with. A new file replaces the old one only when it is complete.
 

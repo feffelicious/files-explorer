@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::Storage::FileSystem as fs;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+pub(crate) mod removal;
 pub(crate) mod watch;
 
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
