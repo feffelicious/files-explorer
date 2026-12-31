@@ -253,15 +253,17 @@ mod tests {
         Ok(path.to_vec())
     }
 
-    /// Everything by path. Numbers only count where files have them.
-    fn contents(t: &Tree, numbers: bool) -> BTreeMap<String, (u32, u64, u64, u64, u32)> {
+    /// Everything by path. Numbers only count where files have them, and what
+    /// folders say about themselves only if someone tells about that.
+    fn contents(t: &Tree, numbers: bool, terse: bool) -> BTreeMap<String, (u32, u64, u64, u64, u32)> {
         let mut all = BTreeMap::new();
         let mut todo = vec![(t.root, String::new())];
         while let Some((n, path)) = todo.pop() {
             todo.extend(t.children(n).map(|c| (c, format!("{path}/{}", String::from_utf8_lossy(t.name(c))))));
             let n = n as usize;
             let record = if numbers { t.record[n] } else { 0 };
-            all.insert(path, (record, t.modified[n], t.size[n], t.allocated[n], t.files[n]));
+            let own = |value: u64| if terse && t.is_dir(n as u32) { 0 } else { value };
+            all.insert(path, (record, own(t.modified[n]), t.size[n], own(t.allocated[n]), t.files[n]));
         }
         all
     }
@@ -289,10 +291,13 @@ mod tests {
         }
     }
 
-    fn run(seed: u64, numbers: bool) {
+    fn run(seed: u64, numbers: bool, terse: bool) {
         let mut model = Model::new(seed);
         (0..200).for_each(|_| model.step());
         model.hear();
+        if terse {
+            model.be_terse();
+        }
         let next = Arc::new(AtomicU32::new(FIRST_USER_RECORD));
         let mut tree = model.walk(numbers, &next);
         let mut live = Live::new(&tree);
@@ -341,13 +346,15 @@ mod tests {
             );
             let other = Arc::new(AtomicU32::new(FIRST_USER_RECORD));
             let fresh = world.borrow().model.walk(numbers, &other);
-            let (a, b) = (contents(&tree, numbers), contents(&fresh, numbers));
+            let (a, b) = (contents(&tree, numbers, terse), contents(&fresh, numbers, terse));
             // The deepest one, as it is the reason for those above it.
             let different = b.iter().chain(&a).filter(|(p, _)| a.get(*p) != b.get(*p));
             if let Some((path, _)) = different.max_by_key(|(p, _)| p.matches('/').count()) {
                 panic!("seed {seed}, turn {turn}: {path}: {:?}, not {:?}", a.get(path), b.get(path));
             }
-            assert_eq!((&tree.totals, &tree.lost), (&fresh.totals, &fresh.lost), "seed {seed}");
+            if !terse {
+                assert_eq!((&tree.totals, &tree.lost), (&fresh.totals, &fresh.lost), "seed {seed}");
+            }
         }
         assert!(next.load(Relaxed) < 1 << 20);
     }
@@ -361,7 +368,7 @@ mod tests {
             for _ in 0..8 {
                 s.spawn(|| {
                     while let Some(seed) = Some(next.fetch_add(1, Relaxed)).filter(|&s| s < seeds) {
-                        run(seed, seed % 2 == 0);
+                        run(seed, seed % 2 == 0, seed % 4 < 2);
                     }
                 });
             }

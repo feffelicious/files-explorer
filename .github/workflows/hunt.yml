@@ -31,7 +31,7 @@ jobs:
         run: |
           $failed = 0
           for ($i = 1; $i -le 12; $i++) {
-            target\release\fxbench.exe follow R:\ --in R:\ --files 0 --seconds 20
+            target\release\fxbench.exe follow R:\ --in R:\ --files 1 --seconds 20
             if ($LASTEXITCODE) { $failed++ }
           }
           Write-Output "::notice::$failed of 12 failed"

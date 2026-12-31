@@ -46,6 +46,7 @@ pub struct Model {
     journal: Vec<u32>,
     /// The same by path, if anyone listens.
     heard: Option<Vec<Heard>>,
+    terse: bool,
     rng: Rng,
     clock: u64,
     named: u32,
@@ -73,7 +74,16 @@ impl Model {
         records[11] = dir(ROOT_RECORD, "$Extend");
         records[WINDOWS as usize] = dir(ROOT_RECORD, "Windows");
         records[store as usize] = dir(WINDOWS, "WinSxS");
-        Self { records, journal: Vec::new(), heard: None, rng: Rng(seed), clock: 1, named: 0, store }
+        Self {
+            records,
+            journal: Vec::new(),
+            heard: None,
+            terse: false,
+            rng: Rng(seed),
+            clock: 1,
+            named: 0,
+            store,
+        }
     }
 
     /// With the files and folders of a drive. `now` is the date for all changes.
@@ -225,6 +235,11 @@ impl Model {
         }
     }
 
+    /// From now on, nothing is told about a folder when something in it changes.
+    pub fn be_terse(&mut self) {
+        self.terse = true;
+    }
+
     /// What has changed since the last time, by path.
     pub fn hear(&mut self) -> Vec<Heard> {
         self.heard.replace(Vec::new()).unwrap_or_default()
@@ -276,6 +291,7 @@ impl Model {
         r.allocated = 4096 * (1 + self.clock % 3);
         self.journal.push(folder);
         if folder != ROOT_RECORD
+            && !self.terse
             && let Some((parent, name)) = self.records[folder as usize].names.first().cloned()
         {
             self.tell(parent, &name, Heard::Changed);
