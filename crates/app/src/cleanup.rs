@@ -219,7 +219,7 @@ impl Cleanup {
         });
         let rows = self.rows(found);
         let current = current.and_then(|(group, node)| find(&rows, group, node));
-        let room = (width - 38.0).min(640.0);
+        let room = (columns.size - 38.0).min(640.0);
         let abouts: Vec<Option<Arc<Galley>>> = rows
             .iter()
             .map(|row| match row {

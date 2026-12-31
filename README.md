@@ -7,7 +7,16 @@ A fast disk space overview for Windows. Working name, early days: see the [spec]
   <img src="docs/pictures/light.png" alt="The window of Files Explorer: a folder tree on the left, a treemap coloured by type of file in the middle, and a summary of the drive on the right. The drive is made up.">
 </picture>
 
-It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree, as lists of the largest files and of file types, and as a summary. NTFS drives stay up to date while they are on the screen, and open at once the next time. Files can be opened, shown in Explorer and moved to the Recycle Bin.
+It shows what takes up space on a drive or in a folder: as a treemap, as a folder tree, as lists of the largest files and of file types, and as a summary. It also shows what has changed since an earlier time, and what is probably safe to remove. NTFS drives stay up to date while they are on the screen, and open at once the next time. Files can be opened, shown in Explorer and moved to the Recycle Bin.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/changes-dark.png">
+  <img width="49%" src="docs/pictures/changes-light.png" alt="The view Changes: how much less the drive takes up than on 22 December, a line with its size since July, and a list of what is deleted, new, moved and larger.">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/clean-up-dark.png">
+  <img width="49%" src="docs/pictures/clean-up-light.png" alt="The view Clean up: how much is probably safe to remove, and groups such as temporary files, caches and build output, each with a sentence on what it is.">
+</picture>
 
 ## Using it
 
