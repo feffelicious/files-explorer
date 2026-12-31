@@ -97,21 +97,26 @@ impl Summary {
                 // What is not always there gets a place of its own. Otherwise what
                 // follows would become something else for the keyboard.
                 ui.push_id("usage", |ui| self.usage(ui, disk, palette));
-                let mut link = |text: Option<String>, about: &str, pane: Pane| {
+                let mut link = |text: Option<String>, about: &str, pane: Pane, list: Part| {
                     let part = ui.push_id(about, |ui| {
                         let text = text?;
                         ui.add_space(6.0);
                         let link = egui::Link::new(palette.link_text(text));
-                        ui.add(link).on_hover_text(about).clicked().then_some(Action::Show(pane))
+                        let clicked = ui.add(link).on_hover_text(about).clicked();
+                        clicked.then(|| {
+                            // The keyboard goes along.
+                            ui.memory_mut(|m| m.request_focus(list.id()));
+                            Action::Show(pane)
+                        })
                     });
                     part.inner
                 };
                 let text = more.map(|(more, since)| format!("{} since {since}", in_total(more)));
-                let changes = link(text, "Click to see what has changed", Pane::Changes);
+                let changes = link(text, "Click to see what has changed", Pane::Changes, Part::Changes);
                 // Less is not worth a line of its own.
                 let text = safe.filter(|&bytes| bytes >= 1 << 30);
                 let text = text.map(|bytes| format!("{} probably safe to remove", size_text(bytes)));
-                let cleanup = link(text, "Click to see what it is", Pane::Cleanup);
+                let cleanup = link(text, "Click to see what it is", Pane::Cleanup, Part::Cleanup);
                 ui.add_space(20.0);
                 self.legend(ui, disk, view, palette);
                 let folder = self.list(ui, disk, view, palette, Part::TopFolders, &self.folders);

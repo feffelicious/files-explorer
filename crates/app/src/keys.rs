@@ -36,7 +36,7 @@ const PARTS: [Part; 8] = [
 ];
 
 impl Part {
-    fn id(self) -> Id {
+    pub fn id(self) -> Id {
         Id::unique(("part", self))
     }
 
@@ -719,6 +719,24 @@ mod tests {
         s.frame(Vec::new());
         let lines = s.nodes.values().filter_map(|n| n.label()).filter(|l| l.contains(" since ")).count();
         assert_eq!((lines, &*s.at()), (0, "Colour by age"));
+    }
+
+    #[test]
+    fn the_keyboard_goes_along_to_what_a_link_opens() {
+        for (link, list, first) in [
+            (" since 22 December", Part::Changes, "Iron Valley, "),
+            (" probably safe to remove", Part::Cleanup, "Temporary files, "),
+        ] {
+            let mut s = Screen::new();
+            while !s.at().ends_with(link) {
+                s.keys(&[Key::Tab]);
+            }
+            s.keys(&[Key::Enter]);
+            assert_eq!(s.at(), list.name());
+            s.wait_for(first);
+            s.keys(&[Key::ArrowDown]);
+            assert!(s.at().starts_with(first), "{}", s.at());
+        }
     }
 
     #[test]
