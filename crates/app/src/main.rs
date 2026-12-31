@@ -64,8 +64,9 @@ const NAME: &str = "Files Explorer";
 const SIZE: [f32; 2] = [1440.0, 860.0];
 /// How many scanned folders to keep in memory. Drives are all kept.
 const FOLDERS_KEPT: usize = 3;
-/// "Changes" needs drives that are kept, and "Clean up" only knows Windows.
-const HAS_ALL_VIEWS: bool = cfg!(not(target_os = "macos"));
+/// "Changes" needs drives that are kept, and "Clean up" only knows Windows. The
+/// tests of the panes are the same everywhere.
+const HAS_ALL_VIEWS: bool = cfg!(any(test, not(target_os = "macos")));
 
 /// What the command line asks for.
 #[derive(Default, Clone)]

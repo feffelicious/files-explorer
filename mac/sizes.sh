@@ -1,7 +1,9 @@
 #!/bin/bash
 # Compares what the scanner finds on a real Mac with `du`, and with what macOS says is in use.
-# sizes.sh FXBENCH, where the user may use sudo without a password.
+# sizes.sh FXBENCH, then either folders to compare, `whole` for the whole disk as
+# an administrator, which must work without a password, or `speed`.
 bench=$1
+shift
 failed=0
 
 # Bytes in a folder according to the scanner. Text about it goes to the screen.
@@ -18,31 +20,35 @@ compare() {
 
 du_gb() { awk '{ printf "%.2f", $1 * 1024 / 1e9 }'; }
 
-# Folder by folder, with the rights that a user has.
-for folder in /Applications /Library /usr /opt "$HOME"; do
-  a=$(found "$bench" walk "$folder")
-  b=$(du -skx "$folder" 2> /dev/null | du_gb)
-  compare "$folder" "$a" "$b" 0.5
-done
-
-# Everything, as an administrator, or it would leave out too much to compare. What
-# is on the disk is in two volumes that macOS shows as one.
-a=$(found sudo "$bench" walk /)
-used=0
-for volume in / /System/Volumes/Data; do
-  part=$(diskutil info -plist "$volume" | plutil -extract CapacityInUse raw - )
-  used=$((used + part))
-done
-compare 'the whole disk' "$a" "$(awk -v n=$used 'BEGIN { printf "%.2f", n / 1e9 }')" 3
-
-echo '== How fast, and how it compares'
-"$bench" walk /Applications > /dev/null
-for threads in 1 2 3 4 6 8 12; do
-  for way in all plain; do
-    [ $way = plain ] && export FX_PLAIN=1 || unset FX_PLAIN
-    echo "$way: $("$bench" walk /Applications --threads $threads | head -1)"
+# Everything. A user could not see enough of it to compare. What is on the disk is
+# in two volumes that macOS shows as one.
+whole() {
+  a=$(found sudo "$bench" walk /)
+  used=0
+  for volume in / /System/Volumes/Data; do
+    part=$(diskutil info -plist "$volume" | plutil -extract CapacityInUse raw -)
+    used=$((used + part))
   done
+  compare 'the whole disk' "$a" "$(awk -v n=$used 'BEGIN { printf "%.2f", n / 1e9 }')" 3
+}
+
+# How fast it is, with everything in a folder asked for at once and one by one.
+speed() {
+  "$bench" walk /Applications > /dev/null
+  for threads in 1 2 3 4 6 8 12; do
+    echo "at once: $("$bench" walk /Applications --threads $threads | head -1)"
+    echo "one by one: $(FX_PLAIN=1 "$bench" walk /Applications --threads $threads | head -1)"
+  done
+}
+
+for what in "$@"; do
+  case "$what" in
+    whole | speed) "$what" ;;
+    *)
+      a=$(found "$bench" walk "$what")
+      b=$(du -skx "$what" 2> /dev/null | du_gb)
+      compare "$what" "$a" "$b" 0.5
+      ;;
+  esac
 done
-unset FX_PLAIN
-time du -skx /Applications
 exit $failed

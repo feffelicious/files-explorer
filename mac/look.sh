@@ -42,7 +42,6 @@ start() {
   local wait=$1; shift
   open -n -a "$app" --args "$@"
   sleep "$wait"
-  osascript -e 'tell application "System Events" to set frontmost of process "files-explorer" to true'
   pgrep -x files-explorer > /dev/null || complain 'it ended by itself'
 }
 
@@ -55,7 +54,8 @@ stop() {
 windows() { osascript -e 'tell application "System Events" to get {name, position, size} of every window of process "files-explorer"'; }
 
 main() {
-  app=$1
+  # With its whole path, or macOS looks for it among those it knows.
+  app=$(cd "$1" && pwd)
   start 6 --made-up 300000 --light
   windows
   picture start-made-up
@@ -77,6 +77,8 @@ main() {
   place="$HOME/fx pictures"
   mkdir -p "$place/more"
   mkfile 300m "$place/film.mp4"; mkfile 200m "$place/other film.mov"; mkfile 20m "$place/more/song.mp3"
+  sync
+  stat -f '%N: %z bytes, %b blocks' "$place"/*
   start 5 "$place" --dark
   press $down; press $down
   press $f10 'shift down'
@@ -100,10 +102,17 @@ main() {
   sleep 2
   picture finder
   rm -f "$HOME/.Trash/film.mp4"
-  osascript -e 'tell application "System Events" to set frontmost of process "files-explorer" to true'
+  open -a "$app"
+  sleep 1
+  press i 'command down'
+  sleep 2
+  picture info
+  open -a "$app"
+  sleep 1
   stop
   rm -r "$place"
   exit $failed
 }
 
-[ "${BASH_SOURCE[0]}" = "$0" ] && main "$@"
+# Other scripts only borrow what is above.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

@@ -246,11 +246,17 @@ fn fonts() -> FontDefinitions {
     let mut strong = fallback.clone();
     for (regular, bold, variable) in FONTS {
         let (Ok(regular), Ok(bold)) = (std::fs::read(regular), std::fs::read(bold)) else { continue };
-        let mut bold = FontData::from_owned(bold);
+        let (mut regular, mut bold) = (FontData::from_owned(regular), FontData::from_owned(bold));
+        if cfg!(target_os = "macos") {
+            // Without this, the letters stand as close together as in large headings.
+            for font in [&mut regular, &mut bold] {
+                font.tweak.coords.push(b"opsz", 17.0);
+            }
+        }
         if variable {
             bold.tweak.coords.push(b"wght", 600.0);
         }
-        fonts.font_data.insert("ui".into(), Arc::new(FontData::from_owned(regular)));
+        fonts.font_data.insert("ui".into(), Arc::new(regular));
         fonts.font_data.insert("ui strong".into(), Arc::new(bold));
         fonts.families.get_mut(&FontFamily::Proportional).expect("built in").insert(0, "ui".into());
         strong.insert(0, "ui strong".into());
