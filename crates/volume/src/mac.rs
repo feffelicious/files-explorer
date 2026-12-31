@@ -1,6 +1,7 @@
 //! What only macOS can tell: which volumes there are, and what is in a folder.
 
 mod bulk;
+pub(crate) mod watch;
 
 use crate::drives::{Kind, Volume as About};
 use crate::walk::{Entry, Volume};
@@ -179,6 +180,11 @@ pub(crate) fn volume(root: &Path) -> io::Result<Volume> {
     Ok(Volume { ntfs: false, cluster_size: 512, root: Some(id(&root.symlink_metadata()?)) })
 }
 
+/// The path of a folder as it really is.
+pub(crate) fn real_path(folder: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(folder)
+}
+
 /// Listings always tell.
 pub(crate) fn size_on_disk(_: &Path) -> u64 {
     0
@@ -186,6 +192,8 @@ pub(crate) fn size_on_disk(_: &Path) -> u64 {
 
 pub(crate) struct Lister {
     buffer: Vec<u64>,
+    /// The device that all of it is on.
+    device: Option<u64>,
     /// Places where other volumes begin.
     others: HashSet<PathBuf>,
     /// Folders in the second volume that are shown in the first one, if this is
@@ -206,6 +214,7 @@ impl Lister {
         let whole = Path::new("/").symlink_metadata().is_ok_and(|m| Some(id(&m)) == volume.root);
         Self {
             buffer: vec![0; 32 * 1024],
+            device: volume.root.map(|id| (id >> 64) as u64),
             others: mounted().into_iter().map(|v| v.at).collect(),
             joined: whole.then(joined),
         }
@@ -241,6 +250,12 @@ impl Lister {
                 file => OwnedFd::from_raw_fd(file),
             }
         };
+        let about = std::fs::File::from(open.try_clone()?).metadata()?;
+        let online = std::os::macos::fs::MetadataExt::st_flags(&about) & DATALESS != 0;
+        if online || self.device.is_some_and(|device| device != about.dev()) {
+            // Another volume has taken its place since, or macOS would have to fetch it.
+            return Ok(());
+        }
         let mut list = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
             reserved: 0,
@@ -288,7 +303,7 @@ impl Lister {
                     modified: filetime(e.modified.0, e.modified.1),
                     size: e.length,
                     allocated: Some(e.allocated),
-                    id: (e.names > 1).then(|| u128::from(e.device) << 64 | u128::from(e.id)),
+                    id: Some(u128::from(e.device) << 64 | u128::from(e.id)),
                     enter: is_dir && !online && (e.mounted == 0 || self.enters(folder, e.name)),
                 });
             })
@@ -312,7 +327,7 @@ impl Lister {
             modified: filetime(m.mtime(), m.mtime_nsec()),
             size: m.size(),
             allocated: Some(m.blocks() * 512),
-            id: (m.nlink() > 1 && !m.is_dir()).then(|| id(&m)),
+            id: Some(id(&m)),
             enter: m.is_dir() && !online && self.enters(folder, name),
         });
     }

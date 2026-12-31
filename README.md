@@ -33,7 +33,7 @@ Choose a drive, choose a folder, or drop a folder on the window.
 
 - **For NTFS drives, Windows asks for administrator rights**, once each time you start the program. With them the whole drive is read in seconds. If you say no, it is read folder by folder: slower, and without protected folders.
 - Only a small helper gets those rights. It can do nothing but read which files there are and which of them change, and it ends with the program. It changes nothing on the drive.
-- **What changes on such a drive shows up by itself**, usually within a second. The status bar says "Live". Folders, network drives and other file systems need F5 for that.
+- **What changes shows up by itself**, usually within a second. The status bar says "Live". Only network drives need F5 for that.
 - **What is deleted meanwhile stays in its place, crossed out**, until you scan again. It no longer counts towards any total.
 - **The next time, the drive opens as it was**, and catches up with what has changed. For that the program keeps a list of all files in `%LOCALAPPDATA%\Files Explorer`, about 20 bytes for each. **Remember drives** in the settings turns that off and deletes it.
 - **Changes shows what has grown or shrunk since an earlier time**, for example since last week, and which files and folders made the difference. For that the program keeps once a day how large everything was, without what is smaller than 1 MB. That takes a few MB each, and there are never more than 30. It works for whole NTFS drives that are read with administrator rights.
@@ -94,6 +94,19 @@ Ctrl+F goes to the search box, Escape clears it. Everything on screen then shows
 | `-ext:dll` | Everything but this. Works with all of the above |
 
 Several of them together find what matches all.
+
+## Saving a table
+
+**Save as CSV** in the menu **More**, or Ctrl+S, saves the open folder with everything in it for Excel or a script. After a search, that is only what it found. The columns are those of WizTree. Between them is what Windows has set as the list separator, as Excel expects.
+
+It also works without opening a window, for example every night. This looks for everything above 100 MB:
+
+```
+$app = "C:\Program Files\Files Explorer\files-explorer.exe"
+Start-Process $app 'C: --find size:>100MB --csv D:\large.csv' -Wait
+```
+
+`--find` takes the same as the search box, and can be left out. The exit code is 0 if the file was saved and 1 if not. Here there are always commas between the columns. For a whole NTFS drive Windows asks for administrator rights, unless you start it with them, or turn that off in the settings.
 
 ## Running the benchmark
 

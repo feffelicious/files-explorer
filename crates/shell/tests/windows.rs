@@ -340,3 +340,9 @@ fn windows_open() {
     fx_shell::open_recycle_bin().unwrap();
     assert!(fx_shell::open(&wide(&dir.0.join("missing.txt"))).is_err());
 }
+
+#[test]
+fn there_is_a_list_separator() {
+    let separator = fx_shell::list_separator();
+    assert!([',', ';', '\t', '|'].contains(&separator), "{separator:?}");
+}

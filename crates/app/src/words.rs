@@ -9,6 +9,7 @@ mod own {
     /// The keys to scan again, and for the settings.
     pub const AGAIN: &str = "F5";
     pub const SETTINGS: &str = "Ctrl+,";
+    pub const SAVE: &str = "Ctrl+S";
     pub const LINE_END: &str = "\r\n";
 }
 
@@ -20,6 +21,7 @@ mod own {
     pub const DRIVES: &str = "Disks";
     pub const AGAIN: &str = "⌘R";
     pub const SETTINGS: &str = "⌘,";
+    pub const SAVE: &str = "⌘S";
     pub const LINE_END: &str = "\n";
 }
 

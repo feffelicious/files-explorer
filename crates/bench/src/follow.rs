@@ -29,6 +29,7 @@ fn why(e: std::io::Error) -> String {
     match Problem::of(&e) {
         Some(Problem::NoJournal) => "Windows keeps no journal of this drive".into(),
         Some(Problem::TooOld) => "the journal does not go back that far".into(),
+        Some(Problem::Removed) => "the drive was about to be taken out".into(),
         None => format!("cannot follow the journal: {e}"),
     }
 }

@@ -1,8 +1,11 @@
 //! Hears of what changes on a drive after it was scanned.
 
 use crate::disk::Disk;
-use fx_index::Live;
+use crate::words::here;
+use fx_index::{Ask, Live};
+use fx_ntfs::Seen;
 use fx_volume::journal::{Changes, Position, Problem};
+use fx_volume::watch::Remote;
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
@@ -19,7 +22,32 @@ pub type Capacity = (u64, u64);
 
 pub enum Fresh {
     Changes(Box<Changes>),
+    /// What is in some folders now, on a drive without news about single files.
+    Seen(Box<Seen>),
     Capacity(Capacity),
+}
+
+impl From<Changes> for Fresh {
+    fn from(changes: Changes) -> Self {
+        Self::Changes(Box::new(changes))
+    }
+}
+
+impl From<Seen> for Fresh {
+    fn from(seen: Seen) -> Self {
+        Self::Seen(Box::new(seen))
+    }
+}
+
+impl Fresh {
+    /// Whether nothing more is to come for now.
+    pub fn is_last(&self) -> bool {
+        match self {
+            Self::Changes(changes) => changes.up_to_date,
+            Self::Seen(seen) => seen.up_to_date,
+            Self::Capacity(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +71,10 @@ pub struct Follow {
     /// It goes on from what was kept from an earlier time. If that does not
     /// work for any reason, the drive has to be read again.
     pub from_store: bool,
+    /// Answers questions about single folders, if that is how it is followed.
+    pub remote: Option<Remote>,
+    /// Files have the same numbers when the drive is read again.
+    pub lasting: bool,
     news: Receiver<io::Result<Fresh>>,
     /// Already taken, but nobody could use it yet.
     waiting: Option<Fresh>,
@@ -52,9 +84,9 @@ pub struct Follow {
 impl Follow {
     /// `next` waits for the next changes, and fails once `stop` is called. `wake`
     /// is called when there are some.
-    pub fn start(
+    pub fn start<T: Into<Fresh>>(
         disk: &Disk,
-        mut next: impl FnMut() -> io::Result<Changes> + Send + 'static,
+        mut next: impl FnMut() -> io::Result<T> + Send + 'static,
         stop: impl Fn() + Send + 'static,
         capacity: impl Fn() -> Option<Capacity> + Send + 'static,
         wake: Arc<dyn Fn() + Send + Sync>,
@@ -66,9 +98,9 @@ impl Follow {
         let (send_capacity, wake_too) = (send.clone(), wake.clone());
         std::thread::spawn(move || {
             loop {
-                let changes = next();
-                let last = changes.is_err();
-                if send.send(changes.map(|c| Fresh::Changes(Box::new(c)))).is_err() || last {
+                let news = next();
+                let last = news.is_err();
+                if send.send(news.map(Into::into)).is_err() || last {
                     return wake();
                 }
                 wake();
@@ -96,6 +128,8 @@ impl Follow {
             state: State::CatchingUp,
             position: None,
             from_store: false,
+            remote: None,
+            lasting: true,
             news,
             waiting: None,
             stop: Box::new(stop),
@@ -109,12 +143,21 @@ impl Follow {
             state: State::CatchingUp,
             position: None,
             from_store: false,
+            remote: None,
+            lasting: true,
             news: sync_channel(0).1,
             waiting: None,
             stop: Box::new(|| {}),
         };
         follow.end(why);
         follow
+    }
+
+    /// Has some folders looked at.
+    pub fn ask(&self, asks: Vec<Ask>) {
+        if let Some(remote) = &self.remote {
+            asks.into_iter().for_each(|a| remote.ask(a.path, a.deep, a.again));
+        }
     }
 
     /// What there is to apply, if anything.
@@ -147,11 +190,24 @@ impl Follow {
     fn end(&mut self, why: &io::Error) {
         self.state = match Problem::of(why) {
             _ if why.raw_os_error() == Some(DECLINED) => State::Declined,
+            Some(Problem::Removed) => {
+                State::Ended("The drive was about to be taken out, so nothing here uses it any more.".into())
+            }
             _ if self.from_store && self.state == State::CatchingUp => State::Behind,
             Some(Problem::TooOld) => State::Behind,
             Some(Problem::NoJournal) => {
                 State::Ended("Windows keeps no journal of this drive, so changes cannot be followed.".into())
             }
+            None if why.kind() == io::ErrorKind::NotFound => {
+                State::Ended("The folder is not there any more. It was moved, renamed or deleted.".into())
+            }
+            None if why.kind() == io::ErrorKind::Unsupported => State::Ended(
+                here!(
+                    "Windows does not tell reliably what changes on network drives. F5 scans again.",
+                    "macOS does not tell what changes on network disks. ⌘R scans again."
+                )
+                .into(),
+            ),
             None => State::Ended(format!("Changes cannot be followed any more. The reason given is: {why}.")),
         };
     }
@@ -212,7 +268,7 @@ mod tests {
         while changes < 5 || asked.last().is_none_or(|&t| t < last) {
             assert!(clock.elapsed() < 20 * CAPACITY);
             match follow.next() {
-                Some(Fresh::Changes(_)) => changes += 1,
+                Some(Fresh::Changes(_) | Fresh::Seen(_)) => changes += 1,
                 Some(Fresh::Capacity((_, t))) => asked.push(t),
                 None => std::thread::sleep(Duration::from_millis(1)),
             }
@@ -226,6 +282,8 @@ mod tests {
         let raw = |p: Problem| io::Error::from(p).raw_os_error().unwrap();
         let [too_old, no_journal] = [Problem::TooOld, Problem::NoJournal].map(raw);
         assert_eq!(states(true, vec![Err(DECLINED)]), [CatchingUp, Declined]);
+        let removed = states(true, vec![Err(raw(Problem::Removed))]).pop();
+        assert!(matches!(removed, Some(Ended(_))), "reading it again would keep it in use: {removed:?}");
         assert_eq!(states(true, vec![Err(too_old)]), [CatchingUp, Behind]);
         // Without a journal nothing is known about what happened since it was kept.
         assert_eq!(states(true, vec![Ok(false), Err(no_journal)]), [CatchingUp, Behind]);

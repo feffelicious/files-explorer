@@ -49,8 +49,8 @@ pub fn settings(ui: &mut Ui, page: &Page, now: Settings) -> Option<Change> {
             choices(ui, "Sizes", &mut new.decimal, &[(true, "As in Finder"), (false, "Binary")]);
         });
         section(ui, "About");
-        let trial = "An early trial for the Mac. Unlike the one for Windows, it does not yet follow changes \
-                     on the disk by itself, compare with earlier times, look for what could go, or update \
+        let trial = "An early trial for the Mac. Unlike the one for Windows, it does not yet open disks \
+                     at once the next time, compare with earlier times, look for what could go, or update \
                      itself. It never goes online.";
         setting(ui, concat!("Version ", env!("CARGO_PKG_VERSION")), trial, |_| {});
         setting(ui, "Files Explorer", "Open source, under the MIT licence.", |ui| {
@@ -157,17 +157,29 @@ pub fn kind_of_place(name: &[u8], top: bool) -> Option<Kind> {
     ends(&media).then_some(Kind::Media)
 }
 
-/// Shows the dialog of macOS. That has to begin here, on the first thread, but
-/// the wait for the answer is on another.
-pub fn pick_folder(ctx: &egui::Context, frame: &eframe::Frame) -> Receiver<Option<PathBuf>> {
-    let answer = rfd::AsyncFileDialog::new().set_parent(frame).set_title("Choose a folder").pick_folder();
+/// Shows a dialog of macOS. That has to begin here, on the first thread, but the
+/// wait for the answer is on another.
+fn answer(
+    ctx: &egui::Context,
+    dialog: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+) -> Receiver<Option<PathBuf>> {
     let (send, receive) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let _ = send.send(wait_for(answer).map(|folder| folder.path().to_owned()));
+        let _ = send.send(wait_for(dialog).map(|chosen| chosen.path().to_owned()));
         ctx.request_repaint();
     });
     receive
+}
+
+pub fn pick_folder(ctx: &egui::Context, frame: &eframe::Frame) -> Receiver<Option<PathBuf>> {
+    let dialog = rfd::AsyncFileDialog::new().set_parent(frame).set_title("Choose a folder");
+    answer(ctx, dialog.pick_folder())
+}
+
+pub fn choose_file(ctx: &egui::Context, frame: &eframe::Frame, name: String) -> Receiver<Option<PathBuf>> {
+    let dialog = rfd::AsyncFileDialog::new().set_parent(frame).set_title("Save as CSV").set_file_name(name);
+    answer(ctx, dialog.add_filter("CSV", &["csv"]).save_file())
 }
 
 fn wait_for<T>(work: impl Future<Output = T>) -> T {
@@ -250,12 +262,6 @@ pub fn accuracy(ui: &mut Ui, w: &Window, text: &impl Fn(String) -> RichText) {
         );
     }
     keys::label_with_hint(ui, text(format!("{amount} not accounted for")), &hint);
-}
-
-/// That changes do not show up by themselves.
-pub fn not_live(ui: &mut Ui, text: &impl Fn(String) -> RichText) {
-    let hint = "What changes on the disk does not show up by itself yet. Scan again to see it (⌘R).";
-    keys::label_with_hint(ui, text("Not live".into()), hint);
 }
 
 #[cfg(test)]

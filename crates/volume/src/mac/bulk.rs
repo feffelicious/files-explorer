@@ -13,14 +13,13 @@ pub const FLAGS: u32 = 0x4_0000;
 pub const ID: u32 = 0x200_0000;
 /// Only folders have this.
 pub const MOUNTED: u32 = 0x4;
-/// And only files these. The first one is how many names it has.
-pub const NAMES: u32 = 0x1;
+/// And only files these.
 pub const ALLOCATED: u32 = 0x4;
 pub const LENGTH: u32 = 0x200;
 
 pub const COMMON: u32 = RETURNED | ERROR | NAME | DEVICE | KIND | MODIFIED | FLAGS | ID;
 pub const FOLDER: u32 = MOUNTED;
-pub const FILE: u32 = NAMES | ALLOCATED | LENGTH;
+pub const FILE: u32 = ALLOCATED | LENGTH;
 
 /// Kinds of entries.
 pub const IS_FOLDER: u32 = 2;
@@ -40,7 +39,6 @@ pub struct Entry<'a> {
     pub flags: u32,
     pub id: u64,
     pub mounted: u32,
-    pub names: u32,
     pub length: u64,
     pub allocated: u64,
 }
@@ -108,9 +106,6 @@ pub fn parse<'a>(mut buffer: &'a [u8], count: usize, each: &mut dyn FnMut(&Entry
         if folder & MOUNTED != 0 {
             e.mounted = f.u32()?;
         }
-        if file & NAMES != 0 {
-            e.names = f.u32()?;
-        }
         if file & ALLOCATED != 0 {
             e.allocated = f.u64()?;
         }
@@ -153,7 +148,7 @@ mod tests {
         let u64 = |n: u64| n.to_ne_bytes();
         let common = COMMON & !ERROR;
         let start = |kind| [&u32(7)[..], &u32(kind), &u64(1000), &u64(500), &u32(9), &u64(42)].concat();
-        let file = [start(1), [&u32(2)[..], &u64(8192), &u64(5000)].concat()].concat();
+        let file = [start(1), [u64(8192), u64(5000)].concat()].concat();
         let folder = [start(IS_FOLDER), u32(1).to_vec()].concat();
         let buffer = [
             entry("år.txt", [common, 0, FILE], &[&file]),
@@ -170,7 +165,7 @@ mod tests {
         };
         let known = Entry { device: 7, modified: (1000, 500), flags: 9, id: 42, ..Entry::default() };
         let expected = [
-            ("år.txt".to_owned(), Entry { kind: 1, names: 2, allocated: 8192, length: 5000, ..known }),
+            ("år.txt".to_owned(), Entry { kind: 1, allocated: 8192, length: 5000, ..known }),
             ("folder".to_owned(), Entry { kind: IS_FOLDER, mounted: 1, ..known }),
             ("locked".to_owned(), Entry { error: 13, ..Entry::default() }),
         ];

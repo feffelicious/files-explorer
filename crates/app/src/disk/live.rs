@@ -4,7 +4,8 @@ use super::{
     COUNTS, Disk, FILE, FOLDER, Fixed, LARGEST, LEADS, LENGTH, MATCHES, Sums, WIDTH, add, class_of, place_of,
 };
 use crate::kinds::Kind;
-use fx_index::{Applied, Live, NONE, Tree};
+use fx_index::{Applied, Ask, Live, NONE, Tree};
+use fx_ntfs::Seen;
 use fx_volume::journal::Changes;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -47,6 +48,23 @@ pub fn apply(
     change(whole, shown, None, |tree| live.apply(tree, &changes.records, &changes.now))
 }
 
+/// The same for what is in some of its folders now. Also tells which folders
+/// have to be looked at because of that.
+pub fn look(
+    whole: &mut Arc<Disk>,
+    shown: &mut Arc<Disk>,
+    live: &mut Live,
+    seen: &Seen,
+) -> Option<(News, Vec<Ask>)> {
+    let mut asks = Vec::new();
+    let news = change(whole, shown, None, |tree| {
+        let applied;
+        (applied, asks) = live.look(tree, seen);
+        applied
+    })?;
+    Some((news, asks))
+}
+
 /// The same for the drive's capacity and the bytes in use.
 pub fn fill(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, capacity: (u64, u64)) -> Option<News> {
     change(whole, shown, Some(capacity), |_| Applied::default())
@@ -63,7 +81,7 @@ pub fn carry_over(
     change(whole, shown, None, |tree| live.carry_over(tree, &before.tree, then))
 }
 
-/// The same for what the user has moved to the Recycle Bin, on a drive that nobody follows.
+/// The same for what the user has moved to the Recycle Bin, where nobody else tells.
 pub fn recycle(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, live: &mut Live, nodes: &[u32]) -> Option<News> {
     change(whole, shown, None, |tree| live.recycle(tree, nodes))
 }
@@ -509,6 +527,85 @@ mod tests {
     }
 
     /// `cargo test --release -p files-explorer -- --ignored --nocapture following`
+    /// Every folder is listed again as it is, with one file that has grown.
+    #[test]
+    #[ignore = "prints how long it takes to compare folders among three million files"]
+    fn looking_at_folders() {
+        use fx_ntfs::{FileEntry, SeenFolder, wide_name};
+        let mut whole = Arc::new(synthetic::disk(3_000_000));
+        let mut shown = whole.clone();
+        let mut live = Live::new(&whole.tree);
+        let tree = whole.tree.clone();
+        let mut folders: Vec<u32> = (0..tree.len() as u32).filter(|&n| tree.is_dir(n)).collect();
+        folders.sort_by_key(|&n| std::cmp::Reverse(tree.children(n).count()));
+        let list = |seen: &mut Seen, folder: u32| {
+            let start = seen.entries.len();
+            for (i, n) in tree.children(folder).enumerate() {
+                let (at, is_dir) = (n as usize, tree.is_dir(n));
+                let grown = u64::from(i == 0 && !is_dir) * 4096;
+                let file = FileEntry {
+                    record: tree.record[at],
+                    sequence: tree.sequence[at],
+                    is_dir,
+                    attributes: tree.attributes[at],
+                    modified: tree.modified[at],
+                    size: if is_dir { 0 } else { tree.size[at] + grown },
+                    allocated: if is_dir { 0 } else { tree.allocated[at] + grown },
+                };
+                let name: Vec<u8> = wide_name(tree.name(n)).into_iter().flat_map(u16::to_le_bytes).collect();
+                seen.push(file, &name);
+            }
+            let names: Vec<&[u8]> = whole_path(&tree, folder).into_iter().map(|n| tree.name(n)).collect();
+            seen.folders.push(SeenFolder {
+                path: names.join(&b'/'),
+                entries: start..seen.entries.len(),
+                readable: true,
+                deep: false,
+                again: false,
+            });
+        };
+        let small: Vec<u32> = folders.iter().copied().filter(|&n| tree.children(n).count() < 100).collect();
+        let mut rounds = vec![("the largest", vec![folders[0]])];
+        rounds
+            .extend([1, 10, 100, 1000].map(|n| {
+                ("small ones", (0..n).map(|i| small[i * 7919 % small.len()]).collect::<Vec<u32>>())
+            }));
+        let rounds: Vec<_> = rounds
+            .into_iter()
+            .map(|(what, some)| {
+                let mut seen = Seen { up_to_date: true, ..Seen::default() };
+                some.iter().for_each(|&f| list(&mut seen, f));
+                (what, seen)
+            })
+            .collect();
+        drop(tree);
+        for (what, seen) in &rounds {
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let (news, asks) = look(&mut whole, &mut shown, &mut live, seen).unwrap();
+                println!(
+                    "{what}: {} folders with {} names: {:.2} ms, {} folders of the tree changed, {} asked",
+                    seen.folders.len(),
+                    seen.entries.len(),
+                    start.elapsed().as_secs_f64() * 1e3,
+                    news.folders.len(),
+                    asks.len()
+                );
+            }
+        }
+    }
+
+    /// The folders on the way to this one, without the root.
+    fn whole_path(tree: &Tree, mut n: u32) -> Vec<u32> {
+        let mut way = Vec::new();
+        while n != tree.root {
+            way.push(n);
+            n = tree.parent[n as usize];
+        }
+        way.reverse();
+        way
+    }
+
     #[test]
     #[ignore = "prints how long it takes to follow changes among three million files"]
     fn following() {

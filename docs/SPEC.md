@@ -49,8 +49,9 @@ The gap is an index that is **always current**, combined with a clearer overview
 ### v2
 
 - **Changes over time:** how a drive looked is kept once a day, and compared with how it is now: "what grew since last week" (5.7). Built.
+- **Tables:** what is shown can be saved as CSV, also from the command line without a window (U32). Built.
 - **Cleanup guidance:** recognise caches, temp files, old installers, `node_modules`, build output, and say what is probably safe to remove (5.8). Built.
-- Candidates, not committed: background service (no admin prompt per launch, index stays current while the app is closed), CSV export, command-line scans.
+- Candidates, not committed: background service (no admin prompt per launch, index stays current while the app is closed).
 
 ### Not planned
 
@@ -161,6 +162,7 @@ Provisional until milestone M0 has measured them on real hardware. Scan times ru
 - **U25** Units match Explorer by default (1 GB = 1024³ bytes) so numbers can be compared. Decimal SI units are a setting. A search for `size:>1GB` then means the decimal one as well.
 - **U29** The settings are a page of their own, opened from the menu or with Ctrl+comma: colours as in Windows, light or dark; units (U25); remembering drives (6.4); whether to ask for administrator rights, for those who cannot give them; and whether to look for newer versions (U31). What changes at once needs no button to save it. They are kept as readable text in `%LOCALAPPDATA%\Files Explorer\settings.txt`, and what the app does not understand there counts as not set. Something only becomes a setting if people need it different ways, not because we could not decide.
 - **U31** The app looks for a newer version a few seconds after it starts, and once a day while it stays open, or after an hour if that failed. If there is one, a button next to the menu says so, in every view, and nothing else gets in the way. One click fetches the installer, shows how far that is, and starts it. Windows then asks for administrator rights, the app closes, and the new version opens and says that it is one. If anything goes wrong, the old version stays and says why. If looking fails, only the settings say so, as being offline is no problem worth a message. A copy that was not installed cannot replace itself, so there the button leads to the page of the release. The settings also have a button to look now, and one for what is new.
+- **U32** What is shown can be saved as a table: the open folder with everything in it, or what the search finds there. The columns are WizTree's, so that what reads its files reads these too. In the app the list separator of Windows goes between them, as Excel only then splits them, and a script gets commas everywhere. The file is written in the background under another name and then replaces an older one. Three million rows take 3 s. The app says so when Excel cannot open all of them. From the command line, `--csv` does it without a window.
 - **U26** v1 is in English, with UI text kept in one place so translation can follow.
 
 ### 5.7 Changes over time
@@ -258,7 +260,18 @@ Windows writes some things to the journal only when a file is closed. A log that
 
 The journal also says nothing when Windows writes a compressed or sparse file from memory to the disk, which is seconds after the file was closed, and is what decides how much space it takes. So the helper looks at such files once more after 15 seconds.
 
-**While open, everything else.** Not live yet, and the status bar does not claim it. Planned: directory change notifications on the scanned root. If Windows reports lost notifications, the affected folder is rescanned.
+**While open, everything else.** For folders, other file systems, and drives without administrator rights, Windows tells the path of what has changed (`ReadDirectoryChangesW`), and nothing else about it. So the folder that it is in is listed again, and compared with what the index has. That gives the same as a new scan, and works on every local file system. How it goes:
+
+- The app listens from before the first folder is read, so nothing is missed in between.
+- It listens at the root of the drive and picks out what is in the scanned folder. Listening to the folder itself would keep the folders above it from being renamed.
+- It waits 50 ms for more, and spends at most a fifth of the time on listing.
+- A folder that is new in one place while the same one is gone in another has been moved, if the file system gives it the same number, and what is inside is kept. Otherwise everything in it is read.
+- If more changes at once than Windows keeps in memory for the app (1 MB), it reads everything again once that is over.
+- Servers do not tell everything that others change, so folders on network drives are not followed. The status bar says so.
+
+On GitHub's Windows machines, news of a closed file came after 0.12 s in the middle and 2 s at most, and after 7,000 to 9,000 changes and 20,000 new files there was no difference to a new scan on NTFS, exFAT and a folder on C:.
+
+**Taking out a drive.** Windows does not let go of a USB drive while a program has anything open on it, and following keeps a folder or the drive itself open. So the app and the helper ask to be told beforehand, close it, and stop following. What was found stays on the screen.
 
 **On reopen.** The app stores the index together with the journal's ID and position. The next time it shows the stored index at once, marked "catching up", and applies everything that happened since. Catching up needs the helper, and therefore the approval in U2. The index is stored after a scan, and again whenever the journal has grown by 8 MB. So closing the app takes no time, and there is little to catch up with. A new file replaces the old one only when it is complete.
 

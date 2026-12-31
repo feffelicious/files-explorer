@@ -12,7 +12,7 @@ use fx_ntfs::{Batch, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACC
 use std::collections::HashMap;
 
 pub use compare::{Change, Changes, compare};
-pub use live::{Applied, DEAD, Live};
+pub use live::{Applied, Ask, DEAD, Live};
 
 /// "No node", "no parent", "no child" and so on.
 pub const NONE: u32 = u32::MAX;

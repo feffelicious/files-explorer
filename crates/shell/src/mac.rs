@@ -4,7 +4,7 @@ use crate::{Bin, Contrast, Item, Refusal, Wide};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPerformService, NSWorkspace};
-use objc2_foundation::{NSArray, NSError, NSFileManager, NSString, NSURL};
+use objc2_foundation::{NSArray, NSError, NSFileManager, NSLocale, NSString, NSURL};
 use std::ffi::CString;
 use std::io;
 use std::path::PathBuf;
@@ -42,6 +42,13 @@ pub fn is_elevated() -> bool {
 
 pub fn contrast() -> Option<Contrast> {
     None
+}
+
+/// What stands between the columns of a table in a text file. Where the comma is
+/// for decimals, as in Sweden, Numbers and Excel expect a semicolon.
+pub fn list_separator() -> char {
+    let decimal = autoreleasepool(|_| NSLocale::currentLocale().decimalSeparator().to_string());
+    if decimal == "," { ';' } else { ',' }
 }
 
 pub fn open(path: &[u16]) -> io::Result<()> {

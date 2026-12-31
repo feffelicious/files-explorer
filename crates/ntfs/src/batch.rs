@@ -140,6 +140,27 @@ pub fn push_name(out: &mut Vec<u8>, utf16: &[u8]) {
     }
 }
 
+/// Turns what [`push_name`] has made back into UTF-16.
+pub fn wide_name(mut name: &[u8]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(name.len());
+    loop {
+        let valid = name.utf8_chunks().next().map_or("", |part| part.valid());
+        out.extend(valid.encode_utf16());
+        name = match &name[valid.len()..] {
+            [] => return out,
+            // One half of a character.
+            [0xED, b @ 0xA0..0xC0, c @ 0x80..0xC0, rest @ ..] => {
+                out.push(0xD000 | u16::from(b & 0x3F) << 6 | u16::from(c & 0x3F));
+                rest
+            }
+            [_, rest @ ..] => {
+                out.push(0xFFFD);
+                rest
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +190,17 @@ mod tests {
         assert_eq!(a.files.iter().map(|f| f.record).collect::<Vec<_>>(), [1, 2]);
         let l = a.links[1];
         assert_eq!((l.record, &a.names[l.name_offset as usize..]), (2, &b"c"[..]));
+    }
+
+    #[test]
+    fn names_come_back_as_they_were() {
+        let film: Vec<u16> = "aé漢🎬z".encode_utf16().collect();
+        for units in
+            [&film[..], &[], &[0xD800, 0x41], &[0xDC00], &[0xD83C, 0xD83C, 0xDFAC, 0xDFFF], &[0xD7FF, 0xE000]]
+        {
+            assert_eq!(wide_name(&convert(units)), units);
+        }
+        assert_eq!(wide_name(b"a\xFF\xEDb"), [0x61, 0xFFFD, 0xFFFD, 0x62]);
     }
 
     #[test]

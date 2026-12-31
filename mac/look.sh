@@ -96,6 +96,13 @@ main() {
   sync
   stat -f '%N: %z bytes, %b blocks' "$place"/*
   start 5 "$place" --dark
+  # What another program does shows up by itself.
+  mkfile 150m "$place/new film.mp4"
+  rm "$place/more/song.mp3"
+  sleep 3
+  picture live
+  rm "$place/new film.mp4"
+  sleep 2
   press $down; press $down
   press $f10 'shift down'
   picture menu

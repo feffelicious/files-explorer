@@ -60,6 +60,29 @@ jobs:
       - run: cargo build --release --locked -p fxbench
       - run: mac/sizes.sh target/release/fxbench ${{ matrix.what }}
 
+  # Makes thousands of changes while they are followed, and compares with new scans.
+  follow:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked -p fxbench
+      - name: A folder, a user's folder and another disk
+        run: |
+          mkdir "$TMPDIR/fx"
+          target/release/fxbench follow "$TMPDIR/fx" --files 20000 --seconds 20
+          target/release/fxbench follow "$HOME" --files 20000 --seconds 20
+          hdiutil create -quiet -size 2g -fs ExFAT -volname fx-exfat exfat.dmg
+          hdiutil attach -quiet exfat.dmg
+          target/release/fxbench follow /Volumes/fx-exfat --files 5000 --seconds 20
+      - name: The whole disk
+        if: ${{ !cancelled() }}
+        run: target/release/fxbench follow / --in "$HOME" --files 20000 --seconds 20
+
   program:
     runs-on: macos-latest
     timeout-minutes: 20

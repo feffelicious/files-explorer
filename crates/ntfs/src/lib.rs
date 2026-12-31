@@ -10,8 +10,9 @@ mod boot;
 mod bytes;
 mod record;
 mod runs;
+mod seen;
 
-pub use batch::{Batch, FileEntry, Link, Part, Stats, push_name};
+pub use batch::{Batch, FileEntry, Link, Part, Stats, push_name, wide_name};
 pub use boot::{BootError, Geometry};
 pub use bytes::{u16_at, u32_at, u64_at};
 pub use record::{
@@ -19,6 +20,7 @@ pub use record::{
     parse_record, reference,
 };
 pub use runs::{Run, Runs};
+pub use seen::{Heard, Seen, SeenEntry, SeenFolder};
 
 pub const ATTR_STANDARD_INFORMATION: u32 = 0x10;
 pub const ATTR_ATTRIBUTE_LIST: u32 = 0x20;

@@ -291,6 +291,7 @@ impl Stir {
     }
 
     /// A file that takes up less than it holds, but only once Windows has written it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn compressed(&self) -> io::Result<&'static str> {
         const NAME: &str = "compressed-later";
         let path = self.base.join(NAME);

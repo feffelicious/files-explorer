@@ -1246,6 +1246,7 @@ name = "fx-volume"
 version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
+ "fx-index",
  "fx-ntfs",
  "libc",
  "windows-sys 0.101.0",

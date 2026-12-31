@@ -6,15 +6,15 @@ use crate::model::Model;
 use crate::{Gone, Totals};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-type Facts = (u32, u16, u32, u64, u64, u64, u32);
+pub(super) type Facts = (u32, u16, u32, u64, u64, u64, u32);
 
-fn facts(t: &Tree, node: u32) -> Facts {
+pub(super) fn facts(t: &Tree, node: u32) -> Facts {
     let n = node as usize;
     (t.record[n], t.sequence[n], t.attributes[n], t.modified[n], t.size[n], t.allocated[n], t.files[n])
 }
 
 /// Everything that can be reached from the root, by path.
-fn contents(t: &Tree) -> BTreeMap<String, Facts> {
+pub(super) fn contents(t: &Tree) -> BTreeMap<String, Facts> {
     let mut all = BTreeMap::new();
     let mut todo = vec![(t.root, String::new())];
     while let Some((n, path)) = todo.pop() {
@@ -28,7 +28,7 @@ fn contents(t: &Tree) -> BTreeMap<String, Facts> {
 }
 
 /// Every folder must add up, also those without a place.
-fn check(t: &Tree) {
+pub(super) fn check(t: &Tree) {
     let mut listed = vec![false; t.len()];
     for n in 0..t.len() as u32 {
         if t.record[n as usize] == DEAD {
@@ -58,7 +58,7 @@ fn check(t: &Tree) {
 }
 
 /// What is gone must be in a folder that is there, and nothing else by that name.
-fn check_gone(t: &Tree, live: &Live) {
+pub(super) fn check_gone(t: &Tree, live: &Live) {
     let Some(kept) = &live.kept else { return assert!(t.gone.is_empty()) };
     let mut listed = 0;
     for (&folder, names) in &kept.places {
@@ -83,7 +83,7 @@ fn check_gone(t: &Tree, live: &Live) {
 }
 
 /// Whatever looks different must have been reported.
-fn check_report(before: &[(Facts, u32, Vec<u8>)], t: &Tree, a: &Applied) {
+pub(super) fn check_report(before: &[(Facts, u32, Vec<u8>)], t: &Tree, a: &Applied) {
     let told: BTreeSet<u32> = a.removed.iter().chain(&a.added).chain(&a.changed).copied().collect();
     assert_eq!(told.len(), a.removed.len() + a.added.len() + a.changed.len(), "listed twice");
     let mut different: BTreeSet<u32> = BTreeSet::new();

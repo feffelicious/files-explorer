@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// One line of a folder listing.
@@ -32,6 +32,7 @@ pub(crate) struct Entry<'a> {
 }
 
 /// What the walk has to know about the volume.
+#[derive(Debug)]
 pub(crate) struct Volume {
     /// The low 32 bits of file IDs are MFT record numbers.
     pub ntfs: bool,
@@ -43,27 +44,44 @@ pub(crate) struct Volume {
 }
 
 #[cfg(target_os = "macos")]
-use crate::mac::{Lister, size_on_disk, volume};
+pub(crate) use crate::mac::{Lister, real_path, size_on_disk, volume};
 #[cfg(windows)]
-use crate::win::{Lister, size_on_disk, volume};
+pub(crate) use crate::win::{Lister, real_path, size_on_disk, volume};
 #[cfg(all(unix, not(target_os = "macos")))]
-use unix::{Lister, size_on_disk, volume};
+pub(crate) use unix::{Lister, real_path, size_on_disk, volume};
 
 struct Job {
     path: PathBuf,
     record: u32,
+    sequence: u16,
+}
+
+/// What a walk leaves for listing some of its folders again.
+#[derive(Debug)]
+pub struct Known {
+    pub(crate) root: PathBuf,
+    pub(crate) volume: Volume,
+    pub(crate) numbers: Numbers,
+}
+
+impl Known {
+    /// Whether files have the same numbers in the next walk.
+    pub fn lasts(&self) -> bool {
+        matches!(self.numbers, Numbers::Ntfs { .. })
+    }
 }
 
 /// Gives every file a number: its record number on NTFS, where files can have
 /// several names all over the place, or else just the next one.
-enum Numbers {
+#[derive(Debug)]
+pub(crate) enum Numbers {
     /// A bit for every record seen, in blocks of 2^20 that are made when needed.
     Ntfs {
         root: u32,
         seen: Vec<OnceLock<Vec<AtomicU64>>>,
     },
     Own {
-        next: AtomicU32,
+        next: Arc<AtomicU32>,
         linked: Vec<Mutex<HashMap<u128, u32>>>,
     },
 }
@@ -80,12 +98,12 @@ impl Numbers {
             }
         } else {
             let linked = (0..SHARDS).map(|_| Mutex::default()).collect();
-            Self::Own { next: AtomicU32::new(FIRST_USER_RECORD), linked }
+            Self::Own { next: Arc::new(AtomicU32::new(FIRST_USER_RECORD)), linked }
         })
     }
 
-    /// The file's number, and whether this is the first time it is seen.
-    fn number(&self, id: Option<u128>) -> io::Result<(u32, bool)> {
+    /// The file's record and sequence number, and whether this is the first time it is seen.
+    fn number(&self, id: Option<u128>) -> io::Result<(u32, u16, bool)> {
         match self {
             Self::Ntfs { root, seen } => {
                 let id = id.ok_or_else(|| io::Error::other("a file without an ID on an NTFS volume"))?;
@@ -94,24 +112,45 @@ impl Numbers {
                     .get_or_init(|| (0..BLOCK / 64).map(|_| AtomicU64::new(0)).collect());
                 let (word, bit) = (record as usize % BLOCK / 64, 1u64 << (record % 64));
                 let new = block[word].fetch_or(bit, Relaxed) & bit == 0;
-                Ok((if record == *root { ROOT_RECORD } else { record }, new))
+                Ok(if record == *root { (ROOT_RECORD, 0, new) } else { (record, sequence_of(id), new) })
             }
             Self::Own { next, linked } => {
                 let take = || {
                     let n = next.fetch_add(1, Relaxed);
                     if n < u32::MAX - 100_000 { Ok(n) } else { Err(io::Error::other("too many files")) }
                 };
-                let Some(id) = id else { return Ok((take()?, true)) };
+                let Some(id) = id else { return Ok((take()?, 0, true)) };
                 let mut known = linked[(id ^ (id >> 64)) as usize % SHARDS].lock().unwrap();
                 if let Some(&n) = known.get(&id) {
-                    return Ok((n, false));
+                    return Ok((n, 0, false));
                 }
                 let n = take()?;
                 known.insert(id, n);
-                Ok((n, true))
+                Ok((n, 0, true))
             }
         }
     }
+
+    /// The same for a file that is listed again. Nothing if only its name tells it apart.
+    pub(crate) fn again(&self, id: Option<u128>) -> io::Result<Option<(u32, u16)>> {
+        if let (Self::Own { .. }, None) = (self, id) {
+            return Ok(None);
+        }
+        self.number(id).map(|(record, sequence, _)| Some((record, sequence)))
+    }
+
+    /// Where to take numbers from for files without any.
+    pub(crate) fn next(&self) -> Arc<AtomicU32> {
+        match self {
+            Self::Own { next, .. } => next.clone(),
+            Self::Ntfs { .. } => Arc::default(),
+        }
+    }
+}
+
+/// The high 16 bits of an NTFS file ID count how often the record was used.
+fn sequence_of(id: u128) -> u16 {
+    (id >> 48) as u16
 }
 
 /// The low 48 bits of an NTFS file ID are the record number.
@@ -203,7 +242,7 @@ pub fn walk_into(root: &Path, threads: usize, sink: Sink<'_>) -> io::Result<Scan
     // Not being able to read the starting folder is an error, unlike for any other.
     let mut lister = Lister::new(&volume);
     let mut asked = Asked::default();
-    let job = Job { path: root, record: ROOT_RECORD };
+    let job = Job { path: root, record: ROOT_RECORD, sequence: 0 };
     list(&mut lister, &job, &numbers, &mut first, &mut own, &mut asked)??;
     queue.jobs.lock().unwrap().0 = own;
 
@@ -272,6 +311,7 @@ pub fn walk_into(root: &Path, threads: usize, sink: Sink<'_>) -> io::Result<Scan
         elapsed: start.elapsed(),
         reading: Duration::from_nanos(reading.into_inner()),
         asked: asked.into_inner().unwrap(),
+        known: Some(Known { root: job.path, volume, numbers }),
         ..Scan::default()
     })
 }
@@ -291,7 +331,7 @@ fn list(
         if problem.is_some() {
             return;
         }
-        let (record, new) = match numbers.number(e.id) {
+        let (record, sequence, new) = match numbers.number(e.id) {
             Ok(n) => n,
             Err(e) => {
                 problem = Some(e);
@@ -314,7 +354,7 @@ fn list(
             });
             out.files.push(FileEntry {
                 record,
-                sequence: 0,
+                sequence,
                 is_dir,
                 attributes: e.attributes,
                 modified: e.modified,
@@ -322,16 +362,16 @@ fn list(
                 allocated,
             });
         }
-        out.push_link(record, job.record, 0, e.name);
+        out.push_link(record, job.record, job.sequence, e.name);
         if e.enter {
-            todo.push(Job { path: child(&job.path, e.name), record });
+            todo.push(Job { path: child(&job.path, e.name), record, sequence });
         }
     });
     problem.map_or(Ok(result), Err)
 }
 
 #[cfg(windows)]
-fn child(folder: &Path, name: &[u8]) -> PathBuf {
+pub(crate) fn child(folder: &Path, name: &[u8]) -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
     let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     // Not `join`, which starts over at names like `C:`. Those are not allowed,
@@ -369,7 +409,7 @@ mod unix {
     use fx_ntfs::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
     use std::io;
     use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     pub fn volume(_: &Path) -> io::Result<Volume> {
         Ok(Volume { ntfs: false, cluster_size: 512, root: None })
@@ -378,6 +418,11 @@ mod unix {
     /// Folder listings always tell.
     pub fn size_on_disk(_: &Path) -> u64 {
         0
+    }
+
+    /// The path of a folder as it really is.
+    pub fn real_path(folder: &Path) -> io::Result<PathBuf> {
+        Ok(folder.to_owned())
     }
 
     pub struct Lister;
@@ -410,7 +455,7 @@ mod unix {
 }
 
 #[cfg(unix)]
-fn child(folder: &Path, name: &[u8]) -> PathBuf {
+pub(crate) fn child(folder: &Path, name: &[u8]) -> PathBuf {
     let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     folder.join(String::from_utf16_lossy(&units))
 }
@@ -725,10 +770,11 @@ mod tests {
         let id = |sequence: u128, record: u128| sequence << 48 | record;
         let v = Volume { ntfs: true, cluster_size: 4096, root: Some(id(3, 900)) };
         let numbers = Numbers::new(&v).unwrap();
-        assert_eq!(numbers.number(Some(id(1, 77))).unwrap(), (77, true));
-        assert_eq!(numbers.number(Some(id(1, 77))).unwrap(), (77, false));
-        assert_eq!(numbers.number(Some(id(3, 900))).unwrap().0, ROOT_RECORD);
-        assert_eq!(numbers.number(Some(id(1, 0xFFFF_FFF0))).unwrap(), (0xFFFF_FFF0, true));
+        assert_eq!(numbers.number(Some(id(4, 77))).unwrap(), (77, 4, true));
+        assert_eq!(numbers.number(Some(id(4, 77))).unwrap(), (77, 4, false));
+        assert_eq!(numbers.again(Some(id(5, 77))).unwrap(), Some((77, 5)));
+        assert_eq!(numbers.number(Some(id(3, 900))).unwrap(), (ROOT_RECORD, 0, true));
+        assert_eq!(numbers.number(Some(id(1, 0xFFFF_FFF0))).unwrap(), (0xFFFF_FFF0, 1, true));
         assert!(numbers.number(Some(id(1, 1 << 40))).is_err());
         assert!(numbers.number(None).is_err());
     }
