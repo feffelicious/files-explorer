@@ -64,20 +64,28 @@ impl Cleanup {
         }
     }
 
-    /// `made_up`: the drive does not belong to this PC.
-    fn look(&mut self, ctx: &egui::Context, disk: &Arc<Disk>, made_up: bool) -> Option<&Vec<Found>> {
+    /// `made_up`: the drive does not belong to this PC. `closely`: whether every
+    /// change matters.
+    fn look(
+        &mut self,
+        ctx: &egui::Context,
+        disk: &Arc<Disk>,
+        made_up: bool,
+        closely: bool,
+    ) -> Option<&Vec<Found>> {
         let shared = disk.clone();
-        self.found.get(ctx, disk.id, move || {
+        let work = move || {
             let own = home().filter(|(drive, _)| {
                 let here = shared.label.get(..2);
                 !made_up && here.is_some_and(|d| d.eq_ignore_ascii_case(drive))
             });
             rules::find(&shared, own.as_ref().map(|h| &*h.1))
-        })
+        };
+        if closely { self.found.get(ctx, disk.id, work) } else { self.found.get_roughly(ctx, disk.id, work) }
     }
 
-    /// How much is probably safe to remove from a folder. As this is only one
-    /// line, what has changed since then does not count.
+    /// How much is probably safe to remove from a folder. This is for one line, so
+    /// it can take a moment until what changes is in there.
     pub fn bytes(
         &mut self,
         ctx: &egui::Context,
@@ -88,10 +96,7 @@ impl Cleanup {
         if disk.is_filtered() {
             return None;
         }
-        if self.found.value.is_none() {
-            self.look(ctx, disk, made_up);
-        }
-        let found = self.found.value.as_ref()?;
+        let found = self.look(ctx, disk, made_up, false)?;
         let counts = |f: &&Found| f.group.level() <= Level::Again && is_inside(disk, f.node, location);
         Some(found.iter().filter(counts).map(|f| disk.bytes(f.node)).sum())
     }
@@ -105,7 +110,7 @@ impl Cleanup {
         }
         let location = view.location;
         let found: Vec<Found> = {
-            let all = self.look(ui.ctx(), disk, made_up)?;
+            let all = self.look(ui.ctx(), disk, made_up, true)?;
             all.iter().filter(|f| is_inside(disk, f.node, location)).copied().collect()
         };
         if found.is_empty() {

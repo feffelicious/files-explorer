@@ -48,7 +48,7 @@ try {
     $expected = @(
         '^new game\.pak, \+3\.91 GB, in fx changes\. Then: New\. Now: 3\.91 GB\.$'
         '^old film\.mp4, \u22121\.46 GB, in fx changes\. Then: 1\.46 GB\. Now: Deleted\.$'
-        '^growing\.vhdx, \+600 MB, in fx changes\. Then: 400 MB\. Now: 1,?000 MB\.$'
+        '^growing\.vhdx, \+600 MB, in fx changes\. Then: 400 MB\. Now: 0\.98 GB\.$'
         '^moving\.iso, \u2212900 MB, in fx changes\. Then: 900 MB\. Now: Moved\.$'
         '^moved\.iso, \+900 MB, in fx changes\\deep\\deeper\. Then: Moved\. Now: 900 MB\.$'
     )

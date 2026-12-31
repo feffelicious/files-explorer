@@ -47,7 +47,12 @@ try {
         [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
         Start-Sleep -Milliseconds 150
         $name = [System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name
-        if ($said -and $name -eq $said[-1]) { break }
+        if ($said -and $name -eq $said[-1]) {
+            # It is the last row, or the PC is slow.
+            Start-Sleep 1
+            $name = [System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name
+            if ($name -eq $said[-1]) { break }
+        }
         $said += $name
         if ($name -match '^(Packages in projects|Old installers)') {
             [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
