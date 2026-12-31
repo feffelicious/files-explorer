@@ -1,5 +1,6 @@
 //! Makes all kinds of changes to files in a folder of its own.
 
+use fx_volume::watch::trace::note;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -195,6 +196,7 @@ impl Stir {
             }
             8 => {
                 let path = self.folder().join(self.new_name(""));
+                note(format!("do: create {}", path.display()));
                 fs::create_dir(&path)?;
                 self.folders.push(path);
             }
@@ -211,7 +213,9 @@ impl Stir {
                 if from == self.base || to.starts_with(&from) || to.as_os_str().len() > 230 {
                     return Ok(());
                 }
+                note(format!("do: rename {} => {}", from.display(), to.display()));
                 fs::rename(&from, &to)?;
+                note(format!("done: {}", to.display()));
                 for path in self.files.iter_mut().chain(&mut self.folders) {
                     if let Ok(rest) = path.strip_prefix(&from) {
                         *path = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
@@ -223,7 +227,10 @@ impl Stir {
                 if path != self.base {
                     self.files.retain(|p| !p.starts_with(&path));
                     self.folders.retain(|p| !p.starts_with(&path));
-                    fs::remove_dir_all(path)?;
+                    note(format!("do: remove {}", path.display()));
+                    let result = fs::remove_dir_all(&path);
+                    note(format!("done: remove {} {result:?}", path.display()));
+                    result?;
                 }
             }
             12 => {

@@ -56,6 +56,12 @@ impl Rounds {
     }
 
     pub fn hear(&mut self, heard: Heard) {
+        use super::trace::{note, text};
+        note(match &heard {
+            Heard::Changed(p) => format!("heard in {}: changed {}", self.round, text(p)),
+            Heard::Arrived(p) => format!("heard in {}: arrived {}", self.round, text(p)),
+            Heard::Renamed(a, b) => format!("heard in {}: renamed {} => {}", self.round, text(a), text(b)),
+        });
         match heard {
             Heard::Changed(path) => {
                 self.next.entry(above(&path).to_vec()).or_default();
@@ -84,6 +90,11 @@ impl Rounds {
 
     /// Someone wants to know what is in a folder.
     pub fn ask(&mut self, path: Path, deep: bool, again: bool) {
+        super::trace::note(format!(
+            "asked in {}: {} deep {deep} again {again}",
+            self.round,
+            super::trace::text(&path)
+        ));
         let how = self.next.entry(path).or_default();
         how.deep |= deep;
         how.again |= again;
@@ -133,6 +144,7 @@ impl Rounds {
         self.new.retain(|(_, heard)| heard + NEW >= round);
         if self.missed.is_some_and(|until| until >= round) {
             for (path, _) in self.new.drain(..) {
+                super::trace::note(format!("missed in {round}, so deep: {}", super::trace::text(&path)));
                 self.next.entry(path).or_default().deep = true;
             }
         } else {
@@ -156,7 +168,25 @@ pub fn look(
         let Some((path, how)) = lock().now.pop_first() else { break };
         let first = seen.entries.len();
         let mut folder = SeenFolder { deep: how.deep, again: how.again, ..Default::default() };
-        match list(&path, seen) {
+        use super::trace::{note, text};
+        note(format!("look at {} {how:?}", text(&path)));
+        let result = list(&path, seen);
+        note(match &result {
+            Ok(real) => {
+                let dirs: Vec<_> = (first..seen.entries.len())
+                    .filter(|&i| seen.entries[i].file.is_dir)
+                    .map(|i| format!("{} ({})", text(seen.name(i)), seen.entries[i].file.record))
+                    .collect();
+                format!(
+                    "saw {}: {} names, folders {}",
+                    text(real),
+                    seen.entries.len() - first,
+                    dirs.join(", ")
+                )
+            }
+            Err(e) => format!("failed {}: {e:?}", text(&path)),
+        });
+        match result {
             Ok(real) => {
                 folder.entries = first..seen.entries.len();
                 folder.readable = true;

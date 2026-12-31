@@ -223,6 +223,7 @@ fn listen(
                 let mut path = Vec::with_capacity(name.len());
                 push_name(&mut path, name);
                 path.iter_mut().filter(|b| **b == b'\\').for_each(|b| *b = b'/');
+                crate::watch::trace::note(format!("told {what:?} {}", crate::watch::trace::text(&path)));
                 heard.extend(hearing.note(what, path, |short| long_name(from, short)));
             });
             shared.hear(heard);

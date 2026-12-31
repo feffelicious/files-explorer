@@ -4,6 +4,7 @@ use crate::Result;
 use crate::stir::{Probes, Stir};
 use fx_index::{Live, Tree};
 use fx_volume::walk::{threads_for, walk};
+use fx_volume::watch::trace::note;
 use fx_volume::watch::{Follower, Remote, Watch};
 use std::collections::HashMap;
 use std::io;
@@ -127,7 +128,23 @@ fn keep_up(follower: &mut Follower, followed: &Mutex<Followed>, probes: &Probes)
         let mut f = lock(followed);
         let f = &mut *f;
         let start = Instant::now();
-        let (_, asks) = f.live.look(&mut f.tree, &seen);
+        let (applied, asks) = f.live.look(&mut f.tree, &seen);
+        for (what, all) in
+            [("gone", &applied.removed), ("new", &applied.added), ("changed", &applied.changed)]
+        {
+            for &n in all.iter().filter(|&&n| f.tree.is_dir(n)) {
+                let name = String::from_utf8_lossy(f.tree.name(n)).into_owned();
+                note(format!("tree: {what} {name} ({})", f.tree.record[n as usize]));
+            }
+        }
+        for a in &asks {
+            note(format!(
+                "tree asks for {} deep {} again {}",
+                String::from_utf8_lossy(&a.path),
+                a.deep,
+                a.again
+            ));
+        }
         let took = start.elapsed();
         f.applying += took;
         f.longest = f.longest.max(took);
@@ -138,6 +155,46 @@ fn keep_up(follower: &mut Follower, followed: &Mutex<Followed>, probes: &Probes)
         asks.into_iter().for_each(|a| remote.ask(a.path, a.deep, a.again));
         probes.arrived(&seen.names);
     }
+}
+
+/// Everything about the folders in question.
+fn explain(here: &[String]) {
+    let mut ids: Vec<String> = Vec::new();
+    let number = |name: &str| -> Option<String> {
+        let digits: String = name.trim_start_matches('x').chars().take_while(char::is_ascii_digit).collect();
+        (digits.len() >= 2).then_some(digits)
+    };
+    for line in here.iter().take(3) {
+        let path = line.split(": ").next().unwrap_or_default();
+        ids.extend(path.trim().split('\\').rev().take(3).filter_map(number));
+    }
+    fx_volume::watch::trace::with(|log| {
+        let first = log.first().map(|l| l.0);
+        let has = |text: &str, ids: &[String]| {
+            text.split(|c: char| !c.is_ascii_digit()).any(|part| ids.iter().any(|id| id == part))
+        };
+        // The names that they had before.
+        for (_, text) in log.iter().rev().filter(|(_, t)| t.starts_with("do: rename")) {
+            let Some((from, to)) = text.trim_start_matches("do: rename ").split_once(" => ") else {
+                continue;
+            };
+            let last = |p: &str| p.rsplit('\\').next().and_then(number);
+            if last(to).is_some_and(|id| ids.contains(&id)) {
+                ids.extend(last(from).filter(|id| !ids.contains(id)).into_iter().collect::<Vec<_>>());
+            }
+        }
+        println!("TRACE of {ids:?}, {} lines in all", log.len());
+        let mut lines = 0;
+        for (at, text) in log.iter().filter(|(_, t)| has(t, &ids)) {
+            lines += 1;
+            if lines > 1500 {
+                break;
+            }
+            let short = text.replace(&"x".repeat(20), "").replace("xxxx", "");
+            println!("T {:9.3} {short}", at.duration_since(first.unwrap()).as_secs_f64() * 1e3);
+        }
+        println!("END OF TRACE");
+    });
 }
 
 /// What a scan says about one name.
@@ -217,6 +274,9 @@ fn compare(what: &str, folder: &Path, stir: &Stir, followed: &Mutex<Followed>) -
     );
     for line in here.iter().take(12).chain(elsewhere.iter().take(12)) {
         println!("{line}");
+    }
+    if !here.is_empty() {
+        explain(&here);
     }
     Ok(here.len())
 }

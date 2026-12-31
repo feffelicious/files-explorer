@@ -13,6 +13,25 @@ use std::time::{Duration, Instant};
 
 mod rounds;
 
+/// Only to find a mistake: what was heard and looked at, and when.
+pub mod trace {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LOG: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+
+    pub fn note(text: String) {
+        LOG.lock().unwrap().push((Instant::now(), text));
+    }
+
+    pub fn with(all: impl FnOnce(&[(Instant, String)])) {
+        all(&LOG.lock().unwrap());
+    }
+
+    pub fn text(path: &[u8]) -> String {
+        String::from_utf8_lossy(path).into_owned()
+    }
+}
+
 pub use rounds::{Rounds, look};
 
 /// A change is rarely alone, so it is worth waiting for others.
