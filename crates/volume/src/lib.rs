@@ -4,7 +4,8 @@
 //! * [`layout`]: asks Windows for the same information (`FSCTL_QUERY_FILE_LAYOUT`).
 //! * [`walk`]: lists every folder. Works without administrator rights, and for everything but NTFS.
 //!
-//! After either of the first two, [`journal`] tells what has changed since.
+//! After either of the first two, [`journal`] tells what has changed since, and
+//! [`watch`] after the last.
 //!
 //! Volumes are only ever opened for reading.
 
@@ -14,6 +15,7 @@ pub mod layout;
 pub mod mft;
 pub mod source;
 pub mod walk;
+pub mod watch;
 #[cfg(windows)]
 pub mod win;
 

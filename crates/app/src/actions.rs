@@ -645,22 +645,23 @@ impl Actions {
         let mut failed = Vec::new();
         for (chosen, result) in plan.items.into_iter().zip(results) {
             match result {
-                Ok(()) => moved.push(chosen.node),
+                Ok(()) => moved.push((chosen.node, chosen.item.path)),
                 Err(why) => failed.push((chosen, why)),
             }
         }
+        let count = moved.len();
         let mut freed = failed.is_empty().then_some(plan.freed);
         // Another scan has numbers of its own, and has seen it already.
         if let Some(w) = windows.iter_mut().find(|w| w.target == plan.target && w.whole().id == plan.disk) {
-            freed = freed.or_else(|| Some(w.freed(&moved).0));
-            w.recycled(&moved);
+            let nodes: Vec<u32> = moved.iter().map(|(node, _)| *node).collect();
+            freed = freed.or_else(|| Some(w.freed(&nodes).0));
+            w.recycled(moved);
         }
         let frees = match freed {
             None | Some(0) => String::new(),
             Some(bytes) => format!(" Emptying it frees {}.", size_text(bytes)),
         };
-        let any = !moved.is_empty();
-        let text = match (moved.len(), &failed[..]) {
+        let text = match (count, &failed[..]) {
             (0, [(_, why)]) => format!("{only} was not moved. {why}"),
             (0, _) => format!("None of the {only} were moved."),
             (n, []) => {
@@ -674,7 +675,7 @@ impl Actions {
                 count_text(all as u64)
             ),
         };
-        self.say(text, failed, any);
+        self.say(text, failed, count > 0);
     }
 
     /// Shows a text in the notice, for a while.

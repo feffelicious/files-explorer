@@ -4,7 +4,8 @@ use super::{
     COUNTS, Disk, FILE, FOLDER, Fixed, LARGEST, LEADS, LENGTH, MATCHES, Sums, WIDTH, add, class_of, place_of,
 };
 use crate::kinds::Kind;
-use fx_index::{Applied, Live, NONE, Tree};
+use fx_index::{Applied, Ask, Live, NONE, Tree};
+use fx_ntfs::Seen;
 use fx_volume::journal::Changes;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -47,6 +48,23 @@ pub fn apply(
     change(whole, shown, None, |tree| live.apply(tree, &changes.records, &changes.now))
 }
 
+/// The same for what is in some of its folders now. Also tells which folders
+/// have to be looked at because of that.
+pub fn look(
+    whole: &mut Arc<Disk>,
+    shown: &mut Arc<Disk>,
+    live: &mut Live,
+    seen: &Seen,
+) -> Option<(News, Vec<Ask>)> {
+    let mut asks = Vec::new();
+    let news = change(whole, shown, None, |tree| {
+        let applied;
+        (applied, asks) = live.look(tree, seen);
+        applied
+    })?;
+    Some((news, asks))
+}
+
 /// The same for the drive's capacity and the bytes in use.
 pub fn fill(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, capacity: (u64, u64)) -> Option<News> {
     change(whole, shown, Some(capacity), |_| Applied::default())
@@ -63,7 +81,7 @@ pub fn carry_over(
     change(whole, shown, None, |tree| live.carry_over(tree, &before.tree, then))
 }
 
-/// The same for what the user has moved to the Recycle Bin, on a drive that nobody follows.
+/// The same for what the user has moved to the Recycle Bin, where nobody else tells.
 pub fn recycle(whole: &mut Arc<Disk>, shown: &mut Arc<Disk>, live: &mut Live, nodes: &[u32]) -> Option<News> {
     change(whole, shown, None, |tree| live.recycle(tree, nodes))
 }

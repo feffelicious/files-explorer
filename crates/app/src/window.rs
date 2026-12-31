@@ -31,6 +31,8 @@ const TRUSTED: Duration = Duration::from_secs(7 * 24 * 3600);
 const APART: u64 = 100;
 /// And only if it stays that way for so long.
 const SURE: Duration = Duration::from_secs(10);
+/// For how long to wait until something in the Recycle Bin is gone from its place.
+const LEAVING: Duration = Duration::from_secs(30);
 /// How often to search again while the drive is in use.
 const SEARCH_EVERY: Duration = Duration::from_secs(1);
 
@@ -229,6 +231,8 @@ pub struct Window {
     own: Option<Live>,
     /// Moved to the Recycle Bin, but still to be marked.
     moved: Vec<u32>,
+    /// The same by path, until it shows that they are gone, and since when.
+    leaving: Vec<(Vec<u16>, Instant)>,
     /// Why it has to be read again, if so.
     pub again: Option<&'static str>,
     /// If it was opened from what was kept from an earlier time.
@@ -275,6 +279,7 @@ impl Window {
             follow,
             own: None,
             moved: Vec::new(),
+            leaving: Vec::new(),
             again: None,
             as_of: stored.as_ref().map_or_else(SystemTime::now, |s| s.as_of),
             scanned: stored.as_ref().map_or_else(SystemTime::now, |s| s.scanned),
@@ -330,6 +335,10 @@ impl Window {
             return;
         }
         let (Some(follow), Some(then)) = (&mut self.follow, &old.follow) else { return };
+        if !follow.lasting || !then.lasting {
+            // Nobody can tell what is still the same file.
+            return;
+        }
         let (whole, shown) = (&mut self.whole, &mut self.disk);
         if let Some(news) = disk::carry_over(whole, shown, &mut follow.live, &old.whole, &then.live) {
             self.tell(&news);
@@ -348,12 +357,31 @@ impl Window {
         live.freed(whole, nodes)
     }
 
-    /// These are in the Recycle Bin now. If the drive is followed, that shows up by itself.
-    pub fn recycled(&mut self, nodes: &[u32]) {
+    /// These are in the Recycle Bin now. If the drive is followed, that shows
+    /// up by itself, or at least that they are not in their place any more.
+    pub fn recycled(&mut self, items: Vec<(u32, Vec<u16>)>) {
         let made_up = self.how == How::MadeUp;
         if made_up || !matches!(self.state(), Some(State::Live | State::CatchingUp)) {
-            self.moved = nodes.to_vec();
+            self.moved = items.into_iter().map(|(node, _)| node).collect();
+        } else if self.follow.as_ref().is_some_and(|f| f.remote.is_some()) {
+            let now = Instant::now();
+            self.leaving.extend(items.into_iter().map(|(_, path)| (path, now)));
         }
+    }
+
+    /// Finds what has left for the Recycle Bin among what is gone.
+    fn see_off(&mut self) {
+        if self.leaving.is_empty() || !self.moved.is_empty() {
+            return;
+        }
+        let whole = &self.whole;
+        self.leaving.retain(|(path, since)| {
+            let Some(mark) = whole.gone_at(path) else { return since.elapsed() < LEAVING };
+            if whole.was(mark).is_some_and(|w| !w.recycled) {
+                self.moved.push(mark);
+            }
+            false
+        });
     }
 
     /// Everything there is, without the search.
@@ -466,6 +494,10 @@ impl Window {
         }
         if self.mark_moved() {
             self.apply(ctx);
+            self.see_off();
+            if !self.moved.is_empty() {
+                ctx.request_repaint();
+            }
         } else {
             // Something in the background still uses the old state.
             ctx.request_repaint_after(Duration::from_millis(5));
@@ -509,7 +541,16 @@ impl Window {
             let Some(fresh) = follow.next() else { break };
             let ways = Ways::new(&self.disk, &self.view);
             let (whole, shown) = (&mut self.whole, &mut self.disk);
+            let mut asks = Vec::new();
             let news = match &fresh {
+                Fresh::Seen(seen) => {
+                    any |= !seen.folders.is_empty();
+                    let result = disk::look(whole, shown, &mut follow.live, seen);
+                    result.map(|(news, new)| {
+                        asks = new;
+                        news
+                    })
+                }
                 Fresh::Capacity(capacity) => disk::fill(whole, shown, *capacity),
                 Fresh::Changes(changes) if changes.records.is_empty() => Some(News::default()),
                 Fresh::Changes(changes) => {
@@ -526,7 +567,9 @@ impl Window {
             if let Fresh::Changes(changes) = &fresh {
                 follow.position = Some(changes.position);
             }
-            if matches!(&fresh, Fresh::Changes(changes) if changes.up_to_date) {
+            let is_last = fresh.is_last() && asks.is_empty();
+            follow.ask(asks);
+            if is_last {
                 follow.state = State::Live;
                 // From here on, what is deleted stays visible.
                 follow.live.keep_gone();
@@ -881,6 +924,72 @@ mod tests {
         let mut other = look(2);
         other.carry_over(&old);
         assert!(other.whole.tree.gone.is_empty());
+    }
+
+    /// All the way from the disk to the window, without administrator rights.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_in_use_shows_up_too() {
+        use crate::scan::{Access, Event, Job};
+        let base = std::env::temp_dir().join(format!("fx-app-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for folder in ["a", "b"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+            for file in ["1.txt", "2.txt", "3.txt"] {
+                std::fs::write(base.join(folder).join(file), [1; 5000]).unwrap();
+            }
+        }
+        let target = Target::from_path(&base).unwrap();
+        let job = Job::start(target.clone(), true, Access::new(0), || {});
+        let found = loop {
+            match job.event() {
+                Some(Event::Done(found)) => break *found,
+                Some(Event::Failed(why)) => panic!("{why}"),
+                _ => std::thread::sleep(Duration::from_millis(2)),
+            }
+        };
+        let mut w = Window::new(target, found);
+        let ctx = egui::Context::default();
+        let wait = |w: &mut Window, what: &str, done: &dyn Fn(&Window) -> bool| {
+            let start = Instant::now();
+            while !done(w) {
+                assert!(start.elapsed() < Duration::from_secs(20), "{what} does not come");
+                w.update(&ctx);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let at = |w: &Window, folder: &str, name: &str| {
+            let folder = w.find(&[folder.to_owned()])?;
+            w.whole().tree.children(folder).find(|&n| w.whole().name(n) == name)
+        };
+        let gone = |w: &Window, folder: &str, name: &str| {
+            at(w, folder, name).and_then(|n| w.whole().was(n)).map(|was| (was.allocated > 0, was.recycled))
+        };
+        wait(&mut w, "the beginning", &|w| w.state() == Some(&State::Live));
+
+        std::fs::write(base.join("a/new.bin"), [1; 70_000]).unwrap();
+        wait(&mut w, "a new file", &|w| {
+            at(w, "a", "new.bin").is_some_and(|n| w.whole().tree.size[n as usize] == 70_000)
+        });
+        std::fs::remove_file(base.join("a/1.txt")).unwrap();
+        wait(&mut w, "a deleted file", &|w| gone(w, "a", "1.txt") == Some((true, false)));
+
+        // To the Recycle Bin, whether the window hears of it before or after it is told.
+        for (name, first) in [("1.txt", true), ("2.txt", false)] {
+            let node = at(&w, "b", name).unwrap();
+            let items = vec![(node, w.whole().wide_path(node).unwrap())];
+            std::fs::remove_file(base.join("b").join(name)).unwrap();
+            if first {
+                w.recycled(items);
+            } else {
+                wait(&mut w, "a file that has left", &|w| gone(w, "b", name).is_some());
+                w.recycled(items);
+            }
+            wait(&mut w, "a file in the Recycle Bin", &|w| gone(w, "b", name) == Some((true, true)));
+        }
+        assert_eq!(w.whole().tree.totals.files, 4);
+        std::fs::remove_dir_all(&base).unwrap();
+        wait(&mut w, "the end", &|w| matches!(w.state(), Some(State::Ended(_))));
     }
 
     #[test]

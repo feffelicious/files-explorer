@@ -333,7 +333,8 @@ impl Live {
         (records, now)
     }
 
-    /// Takes out what was moved to the Recycle Bin, in a tree that does not follow the drive.
+    /// Takes out what was moved to the Recycle Bin, if nobody else tells. What
+    /// is known to be gone already is only marked.
     pub fn recycle(&mut self, tree: &mut Tree, nodes: &[u32]) -> Applied {
         self.keep_gone();
         if let Some(kept) = &mut self.kept {
@@ -342,8 +343,12 @@ impl Live {
         }
         let (records, now) = self.without(tree, nodes);
         debug_assert!(!records.contains(&ROOT_RECORD));
-        let applied = self.apply(tree, &records, &now);
-        for (_, place) in &applied.replaced {
+        let mut applied = self.apply(tree, &records, &now);
+        for &node in nodes.iter().filter(|&&n| tree.is_gone(n)) {
+            applied.changed.push(node);
+            applied.folders.push(tree.parent[node as usize]);
+        }
+        for place in applied.replaced.iter().map(|(_, place)| place).chain(nodes) {
             if let (Some(gone), Some(kept)) = (tree.gone.get_mut(place), &mut self.kept) {
                 gone.recycled = true;
                 kept.recycled.insert(gone.record, *place);

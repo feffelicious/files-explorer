@@ -765,9 +765,9 @@ impl App {
 fn live(ui: &mut Ui, state: &State) {
     let palette = theme::palette(ui.visuals().dark_mode);
     let (label, on, hint) = match state {
-        State::CatchingUp => ("Catching up", false, "What has changed since then is still to come."),
+        State::CatchingUp => ("Catching up", false, "What has changed in the meantime is still to come."),
         State::Declined => ("Not live", false, "To see what changes takes administrator rights."),
-        State::Live => ("Live", true, "What changes on the drive shows up by itself."),
+        State::Live => ("Live", true, "What changes shows up by itself."),
         State::Behind => ("Not live", false, "It has to be read again."),
         State::Ended(why) => ("Not live", false, why.as_str()),
     };

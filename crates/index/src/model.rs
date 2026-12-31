@@ -2,9 +2,10 @@
 //! and demonstrations of [`Live`](crate::Live).
 
 use crate::Tree;
-use fx_ntfs::{Batch, FileEntry, Part, ROOT_RECORD};
+use fx_ntfs::{Batch, FIRST_USER_RECORD, FileEntry, Heard, Part, ROOT_RECORD, Seen};
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 struct Rng(u64);
 
@@ -43,6 +44,8 @@ pub struct Model {
     records: Vec<Record>,
     /// Numbers of the records that changed, in order.
     journal: Vec<u32>,
+    /// The same by path, if anyone listens.
+    heard: Option<Vec<Heard>>,
     rng: Rng,
     clock: u64,
     named: u32,
@@ -70,7 +73,7 @@ impl Model {
         records[11] = dir(ROOT_RECORD, "$Extend");
         records[WINDOWS as usize] = dir(ROOT_RECORD, "Windows");
         records[store as usize] = dir(WINDOWS, "WinSxS");
-        Self { records, journal: Vec::new(), rng: Rng(seed), clock: 1, named: 0, store }
+        Self { records, journal: Vec::new(), heard: None, rng: Rng(seed), clock: 1, named: 0, store }
     }
 
     /// With the files and folders of a drive. `now` is the date for all changes.
@@ -93,7 +96,7 @@ impl Model {
             let name = String::from_utf8_lossy(name).into_owned();
             records[l.record as usize].names.push((l.parent, name));
         }
-        let mut model = Self { records, journal: Vec::new(), rng: Rng(seed), clock: now, named: 0, store: 0 };
+        let mut model = Self { records, clock: now, ..Self::new(seed) };
         model.store = model.find(WINDOWS, "WinSxS").unwrap_or(WINDOWS);
         model
     }
@@ -121,6 +124,86 @@ impl Model {
         self.records.iter().position(is).map(|r| r as u32)
     }
 
+    /// What a scan gives that goes through all folders.
+    pub fn walk(&self, numbers: bool, next: &AtomicU32) -> Tree {
+        let mut all = Batch::default();
+        all.files.push(FileEntry { record: ROOT_RECORD, is_dir: true, ..Default::default() });
+        all.push_link(ROOT_RECORD, ROOT_RECORD, 0, b".\0");
+        let mut known = BTreeSet::new();
+        let mut todo = vec![(ROOT_RECORD, (ROOT_RECORD, 0))];
+        while let Some((folder, (parent, parent_sequence))) = todo.pop() {
+            let mut seen = Seen::default();
+            let mut folders = self.look(folder, numbers, &mut seen).into_iter();
+            for (i, entry) in seen.entries.iter().enumerate() {
+                let mut file = entry.file;
+                if !numbers {
+                    file.record = next.fetch_add(1, Relaxed);
+                }
+                if file.is_dir {
+                    todo.push((folders.next().expect("one for each"), (file.record, file.sequence)));
+                }
+                let name = String::from_utf8_lossy(seen.name(i));
+                let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                all.push_link(file.record, parent, parent_sequence, &utf16);
+                if known.insert(file.record) {
+                    all.files.push(file);
+                }
+            }
+        }
+        Tree::build(vec![all])
+    }
+
+    /// The folder with this path, as in [`fx_ntfs::SeenFolder`]. No listing
+    /// shows the file system's own.
+    pub fn at(&self, path: &str) -> Option<u32> {
+        let names = path.split('/').filter(|name| !name.is_empty());
+        let folder = |&r: &u32| self.records[r as usize].dir && r >= FIRST_USER_RECORD;
+        names.into_iter().try_fold(ROOT_RECORD, |at, name| self.find(at, name).filter(folder))
+    }
+
+    /// The path of a folder, unless it is gone.
+    pub fn path(&self, mut folder: u32) -> Option<String> {
+        let mut names = Vec::new();
+        while folder != ROOT_RECORD {
+            let there = |r: &&Record| r.in_use && r.dir && folder >= FIRST_USER_RECORD;
+            let r = self.records.get(folder as usize).filter(there)?;
+            names.push(&r.names[0].1[..]);
+            folder = r.names[0].0;
+        }
+        names.reverse();
+        Some(names.join("/"))
+    }
+
+    /// Folders with something different in them, according to a part of the journal.
+    pub fn changed_folders(&self, part: Range<usize>) -> BTreeSet<u32> {
+        let folders = self.journal[part].iter().map(|&r| (r, &self.records[r as usize]));
+        let folders = folders.filter(|(_, r)| r.in_use && r.dir);
+        // That a folder has changed itself is seen in the one it is in.
+        folders.flat_map(|(n, r)| [n, r.names[0].0]).collect()
+    }
+
+    /// Everything directly in a folder, and the folders among it. Without
+    /// `numbers`, only the names tell files apart.
+    pub fn look(&self, folder: u32, numbers: bool, out: &mut Seen) -> Vec<u32> {
+        let mut folders = Vec::new();
+        for (n, r) in self.records.iter().enumerate().skip(FIRST_USER_RECORD as usize) {
+            for (_, name) in r.names.iter().filter(|(p, _)| r.in_use && *p == folder) {
+                let file = FileEntry {
+                    record: if numbers { n as u32 } else { Seen::NO_RECORD },
+                    sequence: if numbers { r.sequence } else { 0 },
+                    is_dir: r.dir,
+                    attributes: 0x20,
+                    modified: r.modified,
+                    size: r.size,
+                    allocated: r.allocated,
+                };
+                out.push(file, &name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+                folders.extend(r.dir.then_some(n as u32));
+            }
+        }
+        folders
+    }
+
     fn all(&self, dir: bool) -> Vec<u32> {
         let is = |&r: &u32| self.records[r as usize].in_use && self.records[r as usize].dir == dir;
         (0..self.records.len() as u32).filter(is).collect()
@@ -142,14 +225,49 @@ impl Model {
         }
     }
 
+    /// What has changed since the last time, by path.
+    pub fn hear(&mut self) -> Vec<Heard> {
+        self.heard.replace(Vec::new()).unwrap_or_default()
+    }
+
+    fn name_path(&self, parent: u32, name: &str) -> Option<Vec<u8>> {
+        let folder = self.path(parent)?;
+        Some(if folder.is_empty() { name.into() } else { format!("{folder}/{name}").into() })
+    }
+
+    fn tell(&mut self, parent: u32, name: &str, what: impl FnOnce(Vec<u8>) -> Heard) {
+        let path = self.heard.as_ref().and_then(|_| self.name_path(parent, name));
+        if let (Some(heard), Some(path)) = (&mut self.heard, path) {
+            heard.push(what(path));
+        }
+    }
+
     /// Notes that a record and the folders its names are in have changed.
     fn changed(&mut self, record: u32) {
         self.clock += 1;
         self.records[record as usize].modified = self.clock;
         self.journal.push(record);
-        for (parent, _) in self.records[record as usize].names.clone() {
+        for (parent, name) in self.records[record as usize].names.clone() {
+            self.tell(parent, &name, Heard::Changed);
             self.touch(parent);
         }
+    }
+
+    /// Gives one of a file's names another place, or changes it.
+    fn change_name(&mut self, record: u32, which: usize, to: u32, name: String) {
+        let (from, before) = self.records[record as usize].names[which].clone();
+        if from == to {
+            let old = self.name_path(from, &before).unwrap_or_default();
+            self.tell(to, &name, |new| Heard::Renamed(old, new));
+        } else {
+            self.tell(from, &before, Heard::Changed);
+        }
+        self.records[record as usize].names[which] = (to, name.clone());
+        if from != to {
+            self.tell(to, &name, Heard::Arrived);
+        }
+        self.touch(from);
+        self.changed(record);
     }
 
     fn touch(&mut self, folder: u32) {
@@ -157,6 +275,11 @@ impl Model {
         r.modified = self.clock;
         r.allocated = 4096 * (1 + self.clock % 3);
         self.journal.push(folder);
+        if folder != ROOT_RECORD
+            && let Some((parent, name)) = self.records[folder as usize].names.first().cloned()
+        {
+            self.tell(parent, &name, Heard::Changed);
+        }
     }
 
     fn create_any(&mut self, dir: bool) {
@@ -194,13 +317,13 @@ impl Model {
 
     /// For a file with one name.
     pub fn rename(&mut self, record: u32, folder: u32, name: &str) {
-        name.clone_into(&mut self.records[record as usize].names[0].1);
-        self.put(record, folder);
+        self.change_name(record, 0, folder, name.to_owned());
     }
 
     /// Gives a file another name.
     pub fn link(&mut self, record: u32, folder: u32, name: &str) {
         self.records[record as usize].names.push((folder, name.to_owned()));
+        self.tell(folder, name, Heard::Arrived);
         self.changed(record);
     }
 
@@ -213,8 +336,9 @@ impl Model {
             size: if dir { 0 } else { size },
             allocated: if dir { 4096 } else { size.next_multiple_of(4096) },
             modified: 0,
-            names: vec![(parent, name)],
+            names: vec![(parent, name.clone())],
         };
+        self.tell(parent, &name, Heard::Arrived);
         self.changed(record);
     }
 
@@ -227,7 +351,8 @@ impl Model {
         for r in inside {
             self.unlink(r, record);
         }
-        for (parent, _) in std::mem::take(&mut self.records[record as usize].names) {
+        for (parent, name) in std::mem::take(&mut self.records[record as usize].names) {
+            self.tell(parent, &name, Heard::Changed);
             self.touch(parent);
         }
         self.records[record as usize].in_use = false;
@@ -240,7 +365,8 @@ impl Model {
         if r.dir || r.names.iter().all(|(p, _)| *p == folder) {
             return self.delete(record);
         }
-        r.names.retain(|(p, _)| *p != folder);
+        let gone: Vec<_> = r.names.extract_if(.., |(p, _)| *p == folder).collect();
+        gone.into_iter().for_each(|(_, name)| self.tell(folder, &name, Heard::Changed));
         self.touch(folder);
         self.changed(record);
     }
@@ -263,9 +389,8 @@ impl Model {
     }
 
     fn put(&mut self, record: u32, folder: u32) {
-        let from = std::mem::replace(&mut self.records[record as usize].names[0].0, folder);
-        self.touch(from);
-        self.changed(record);
+        let name = self.records[record as usize].names[0].1.clone();
+        self.change_name(record, 0, folder, name);
     }
 
     /// Two folders, one in the other, change places.
@@ -310,30 +435,27 @@ impl Model {
             4 | 5 => self.delete(record),
             // Move, and often under another name.
             6 | 7 => {
-                let to = self.folder();
+                let which = self.rng.below(self.records[r].names.len());
+                let same = self.records[r].names[which].0;
+                let to = if self.rng.below(3) == 0 { same } else { self.folder() };
                 if self.records[r].dir && self.is_inside(to, record) {
                     return;
                 }
-                let which = self.rng.below(self.records[r].names.len());
-                let from = self.records[r].names[which].0;
-                self.records[r].names[which].0 = to;
-                if self.rng.below(2) == 0 {
-                    self.records[r].names[which].1 = self.name();
-                }
-                self.touch(from);
-                self.changed(record);
+                let same = self.records[r].names[which].1.clone();
+                let name = if self.rng.below(2) == 0 { self.name() } else { same };
+                self.change_name(record, which, to, name);
             }
             // Another name, sometimes in the same folder.
             8 | 9 if !self.records[r].dir => {
                 let same = self.records[r].names[0].0;
                 let to = if self.rng.below(3) == 0 { same } else { self.folder() };
                 let name = self.name();
-                self.records[r].names.push((to, name));
-                self.changed(record);
+                self.link(record, to, &name);
             }
             10 if self.records[r].names.len() > 1 => {
                 let which = self.rng.below(self.records[r].names.len());
-                let (folder, _) = self.records[r].names.remove(which);
+                let (folder, name) = self.records[r].names.remove(which);
+                self.tell(folder, &name, Heard::Changed);
                 self.touch(folder);
                 self.changed(record);
             }

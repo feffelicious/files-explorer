@@ -77,6 +77,8 @@ pub struct Scan {
     pub reading: Duration,
     /// Summed over all parser threads.
     pub parsing: Duration,
+    /// After a walk, what it takes to list some of the folders again.
+    pub known: Option<crate::walk::Known>,
 }
 
 struct Job {

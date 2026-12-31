@@ -6,6 +6,8 @@ use crate::stored::{About, Store};
 use fx_index::{NONE, Tree};
 use fx_ipc::{Following, Session};
 use fx_volume::journal::{Changes, Position, Problem};
+use fx_volume::walk::Known;
+use fx_volume::watch::Watch;
 use fx_volume::{Piece, drives, in_order, walk};
 use std::io;
 use std::ops::ControlFlow;
@@ -97,7 +99,7 @@ pub struct Found {
     pub took: Duration,
     /// False while the scan goes on, and if it was stopped.
     pub complete: bool,
-    /// Tells what changes from now on. Only for whole drives.
+    /// Tells what changes from now on.
     pub follow: Option<Follow>,
     /// Tells the drive apart from others. Only for whole drives.
     pub serial: Option<u32>,
@@ -367,7 +369,7 @@ impl Work {
                 let follow = Follow::start(&found.disk, next, || {}, || None, self.wake.clone());
                 Ok(Found { follow: Some(follow), ..found })
             }
-            Target::Folder(path) => self.walk(path, target.name(), None, Why::NoOtherWay),
+            Target::Folder(path) => self.walk(path, target.name(), None, None, Why::NoOtherWay),
             Target::Image(path) => {
                 let source = fx_volume::Source::new(&path.to_string_lossy());
                 Ok(self.whole(target.name(), |sink| fx_ipc::scan_volume(&source, sink))?.0)
@@ -405,7 +407,7 @@ impl Work {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let capacity = volume.as_ref().map(capacity);
-        self.walk(Path::new(&format!(r"{letter}:\")), format!("{letter}:"), capacity, why)
+        self.walk(Path::new(&format!(r"{letter}:\")), format!("{letter}:"), Some(letter), capacity, why)
     }
 
     /// Shows a drive as it was when it was last looked at. What has changed
@@ -480,7 +482,16 @@ impl Work {
     }
 
     /// Reads folder by folder, and shows what there is from time to time.
-    fn walk(&self, root: &Path, label: String, capacity: Option<(u64, u64)>, why: Why) -> io::Result<Found> {
+    fn walk(
+        &self,
+        root: &Path,
+        label: String,
+        letter: Option<char>,
+        capacity: Option<(u64, u64)>,
+        why: Why,
+    ) -> io::Result<Found> {
+        // From before the first folder is read, so that nothing is missed.
+        let watch = Watch::start(root);
         self.progress.reset();
         self.progress.used.store(capacity.map_or(0, |(_, used)| used), Relaxed);
         self.progress.step(Step::Reading);
@@ -517,18 +528,38 @@ impl Work {
             drop(ended);
             end
         });
-        let complete = match end {
-            Ok(_) => true,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => false,
+        let (complete, known) = match end {
+            Ok(scan) => (true, scan.known),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => (false, None),
             Err(e) => return Err(e),
         };
         self.progress.step(Step::Arranging);
         let found = result(pieces.into_inner().unwrap_or_else(PoisonError::into_inner));
         match found {
-            Ok(found) => Ok(Found { complete, ..found }),
+            Ok(found) => {
+                let follow = match (watch, known) {
+                    (Ok(watch), Some(known)) => Some(self.follow_folders(&found.disk, letter, watch, known)),
+                    (Err(e), Some(_)) if cfg!(windows) => Some(Follow::failed(&found.disk, &e)),
+                    _ => None,
+                };
+                Ok(Found { complete, follow, ..found })
+            }
             Err(_) if !complete => Err(io::ErrorKind::Interrupted.into()),
             Err(e) => Err(e),
         }
+    }
+
+    /// Looks at the folders in which something changes from now on.
+    fn follow_folders(&self, disk: &Disk, letter: Option<char>, watch: Watch, known: Known) -> Follow {
+        let lasting = known.lasts();
+        let mut follower = watch.follow(known);
+        let (remote, stopper) = (follower.remote(), follower.remote());
+        let capacity = move || letter.and_then(volume).as_ref().map(capacity);
+        let next = move || follower.read();
+        let mut follow = Follow::start(disk, next, move || stopper.stop(), capacity, self.wake.clone());
+        follow.remote = Some(remote);
+        follow.lasting = lasting;
+        follow
     }
 
     fn found(&self, disk: Disk, how: How) -> Found {

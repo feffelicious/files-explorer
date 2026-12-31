@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::Storage::FileSystem as fs;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+pub(crate) mod watch;
+
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 
 /// Runs a synchronous device control request. Returns the number of bytes written to `output`.
@@ -147,8 +149,33 @@ fn check(ok: i32) -> io::Result<()> {
 
 /// Opens a folder for listing. A link is opened itself, not what it points to.
 fn open_folder(path: &Path) -> io::Result<File> {
+    open_with(path, fs::FILE_FLAG_BACKUP_SEMANTICS | fs::FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+/// The path of a folder as it really is.
+pub(crate) fn real_path(folder: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let file = open_folder(folder)?;
+    if !file.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let mut path = vec![0u16; 512];
+    loop {
+        // SAFETY: the handle is open, and `path` is valid for the length given.
+        let len = unsafe {
+            fs::GetFinalPathNameByHandleW(file.as_raw_handle() as _, path.as_mut_ptr(), path.len() as u32, 0)
+        } as usize;
+        match len {
+            0 => return Err(io::Error::last_os_error()),
+            // It is too long, and this is what it takes.
+            _ if len >= path.len() => path.resize(len + 1, 0),
+            _ => return Ok(std::ffi::OsString::from_wide(&path[..len]).into()),
+        }
+    }
+}
+
+fn open_with(path: &Path, flags: u32) -> io::Result<File> {
     let share = fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE;
-    let flags = fs::FILE_FLAG_BACKUP_SEMANTICS | fs::FILE_FLAG_OPEN_REPARSE_POINT;
     let access = fs::FILE_LIST_DIRECTORY | fs::SYNCHRONIZE;
     OpenOptions::new().access_mode(access).share_mode(share).custom_flags(flags).open(path)
 }

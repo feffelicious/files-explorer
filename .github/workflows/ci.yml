@@ -197,6 +197,51 @@ jobs:
           }
           if ($failed) { throw 'it did not end up the same as a new scan' }
 
+  # The same without administrator rights: folder by folder, also where there
+  # are no records and no journal.
+  follow-folders:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - run: cargo build --release --locked -p fxbench
+      - name: Make drives
+        shell: pwsh
+        run: |
+          foreach ($drive in @('V', 'ntfs'), @('X', 'exfat')) {
+            @(
+              "create vdisk file=$env:RUNNER_TEMP\$($drive[1]).vhdx maximum=8192 type=expandable"
+              'attach vdisk', 'create partition primary', "format fs=$($drive[1]) quick label=test"
+              "assign letter=$($drive[0])"
+            ) | Set-Content script.txt
+            diskpart /s script.txt
+          }
+      - name: Follow them
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($what in @('V:\', 'V:\'), @('X:\', 'X:\'), @('C:\Users', $env:TEMP)) {
+            Remove-Item out.txt, code.txt -ErrorAction Ignore
+            @(
+              '@whoami /groups | findstr /c:"S-1-5-32-544" > out.txt'
+              "@target\release\fxbench.exe follow $($what[0]) --in $($what[1]) --files 20000 --seconds 20 >> out.txt 2>&1"
+              '@echo %ERRORLEVEL% > code.txt'
+            ) | Set-Content run.cmd
+            # As a user without these rights.
+            runas /trustlevel:0x20000 "cmd /c cd /d $PWD & run.cmd"
+            for ($i = 0; $i -lt 240 -and -not (Test-Path code.txt); $i++) { Start-Sleep 1 }
+            $out = Get-Content -Raw out.txt
+            if (-not (Test-Path code.txt) -or [int](Get-Content code.txt) -ne 0) { $failed = $true }
+            Write-Output $out
+            $short = $out.Trim()
+            if ($short.Length -gt 6000) { $short = $short.Substring(0, 6000) }
+            Write-Output ("::notice title=follow $($what[0])::" + $short.Replace('%','%25').Replace("`r",'').Replace("`n",'%0A'))
+          }
+          if ($failed) { throw 'it did not end up the same as a new scan' }
+
   # Moves files to a real Recycle Bin, also where it has no room for them or is off.
   shell:
     runs-on: windows-latest

@@ -1,8 +1,10 @@
-//! Command-line benchmark for scanning NTFS volumes. Only `follow --in` writes, in a folder of its own.
+//! Command-line benchmark for scanning NTFS volumes. Only `follow` with a folder writes, in one of its own.
 
 mod external;
 #[cfg(windows)]
 mod follow;
+#[cfg(windows)]
+mod follow_folders;
 mod generate;
 mod measure;
 mod report;
@@ -28,6 +30,8 @@ fxbench: how fast can this NTFS volume be scanned?
   fxbench follow C:              Scan, and then say how many files change, for --seconds N
                                  --in FOLDER makes changes in a new folder there, measures how
                                  long the news of them takes, and compares with new scans
+  fxbench follow FOLDER          The same for a folder, which needs no administrator.
+                                 Makes its changes in FOLDER, or where --in says
   fxbench list TARGET            Print kind, size, size on disk and path of everything in a
                                  volume, or in a folder
 
@@ -40,7 +44,7 @@ Options for the full benchmark and for scan:
   --read-all       Also read parts of the MFT that hold no files
 
 A drive letter needs an administrator terminal. The volume is only read, never
-written, except by follow with --in, which deletes its folder again. The JSON report holds counts and timings, but no file names.";
+written, except by follow with a folder, which deletes its own again. The JSON report holds counts and timings, but no file names.";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -180,8 +184,12 @@ fn run() -> Result<()> {
         }
         #[cfg(windows)]
         ["follow", target] => {
-            open(target)?;
             let (files, seconds) = (args.files.unwrap_or(50_000), args.seconds.unwrap_or(20) as u64);
+            if !is_drive(target) {
+                let folder = Path::new(target);
+                return follow_folders::run(folder, args.folder.as_deref().unwrap_or(folder), files, seconds);
+            }
+            open(target)?;
             follow::run(target, args.folder.as_deref(), files, seconds)?;
         }
         ["list", target] if Path::new(target).is_dir() && !is_drive(target) => {

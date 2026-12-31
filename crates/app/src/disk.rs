@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 mod live;
-pub use live::{News, apply, carry_over, fill, recycle};
+pub use live::{News, apply, carry_over, fill, look, recycle};
 
 /// Age groups by last change, newest first.
 pub const AGES: usize = 6;
@@ -397,9 +397,24 @@ impl Disk {
         let mut path: Vec<u16> = self.label.encode_utf16().collect();
         for &n in &way[1..] {
             path.push(u16::from(b'\\'));
-            path.extend(wide(self.tree.name(n)));
+            path.extend(fx_ntfs::wide_name(self.tree.name(n)));
         }
         Some(path)
+    }
+
+    /// What marks the place of something that is gone, by its path.
+    pub fn gone_at(&self, path: &[u16]) -> Option<u32> {
+        let label: Vec<u16> = self.label.encode_utf16().collect();
+        let mut names = path.strip_prefix(&label[..])?.split(|&c| c == u16::from(b'\\')).peekable();
+        names.next_if(|n| n.is_empty());
+        let mut at = self.tree.root;
+        while let Some(name) = names.next() {
+            let last = names.peek().is_none();
+            let same =
+                |&n: &u32| self.tree.is_gone(n) == last && fx_ntfs::wide_name(self.tree.name(n)) == name;
+            at = self.tree.children(at).find(same)?;
+        }
+        self.tree.is_gone(at).then_some(at)
     }
 
     /// Files in a folder whose contents are in the cloud only.
@@ -417,31 +432,6 @@ impl Disk {
         let shown = self.ancestors(node).into_iter().filter(|&n| n == node || !self.tree.is_group(n));
         shown.map(|n| self.name(n)).collect::<Vec<_>>().join("\\")
     }
-}
-
-/// From the form in which the tree has names: UTF-8, but with halves of
-/// characters where NTFS has them.
-fn wide(name: &[u8]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(name.len());
-    for part in name.utf8_chunks() {
-        out.extend(part.valid().encode_utf16());
-        // One of three bytes comes in up to three pieces.
-        for &b in part.invalid() {
-            match b {
-                0xED => out.push(0xD000),
-                _ => {
-                    if let Some(last) = out.last_mut() {
-                        *last = if *last == 0xD000 {
-                            0xD000 | u16::from(b & 0x3F) << 6 | 1
-                        } else {
-                            *last & 0xFFC0 | u16::from(b & 0x3F)
-                        };
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Sums for every folder of what matches, and whether there is anything of it inside.

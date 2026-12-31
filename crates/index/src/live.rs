@@ -12,6 +12,9 @@ use std::collections::HashMap;
 
 mod carry;
 mod gone;
+mod places;
+
+pub use places::Ask;
 
 /// Record number of nodes that stand for nothing. They are used again later.
 pub const DEAD: u32 = NONE - 1;
@@ -580,6 +583,9 @@ impl Live {
         let lost = self.lost.iter().map(|(&node, &(folder, sequence))| Lost { node, folder, sequence });
         tree.lost = lost.collect();
         tree.lost.sort_unstable_by_key(|l| l.node);
+        if !tree.unreadable.is_empty() {
+            tree.unreadable.retain(|&n| tree.record[n as usize] != DEAD);
+        }
         if self.wasted > WASTE.max(tree.names.len() / 4) {
             let mut names = Vec::with_capacity(tree.names.len() - self.wasted);
             self.wasted = 0;
