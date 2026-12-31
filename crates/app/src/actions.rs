@@ -134,19 +134,34 @@ struct Outcome {
     any_moved: bool,
     /// What was moved is in the Recycle Bin of this drive, and frees so much.
     frees: Option<(Target, u64)>,
+    /// It has shown up there.
+    in_bin: bool,
     /// A file that was made, to show it.
     made: Option<PathBuf>,
     since: Instant,
 }
 
+/// How much is in the Recycle Bin of a drive, if that is what the window shows.
+fn bin_of(w: Option<&Window>, target: &Target) -> Option<u64> {
+    w.filter(|w| w.target == *target).and_then(Window::in_bin)
+}
+
 impl Outcome {
+    /// Whether what was moved was there and is not any more.
+    fn has_left_bin(&mut self, w: Option<&Window>) -> bool {
+        let Some((target, own)) = &self.frees else { return false };
+        let Some(all) = bin_of(w, target) else { return false };
+        self.in_bin |= all >= *own;
+        self.in_bin && all < *own
+    }
+
     /// With what emptying the Recycle Bin frees. That is all of it, and it can
     /// take a moment until what was moved shows up there.
     fn full_text(&self, w: Option<&Window>) -> String {
         let Some((target, own)) = self.frees.as_ref().filter(|_| self.any_moved) else {
             return self.text.clone();
         };
-        let all = w.filter(|w| w.target == *target).and_then(Window::in_bin).filter(|all| all >= own);
+        let all = bin_of(w, target).filter(|all| all >= own);
         match (all, own) {
             (None | Some(0), 0) => self.text.clone(),
             (Some(all), _) => format!("{} Emptying it frees {} in all.", self.text, size_text(all)),
@@ -724,8 +739,15 @@ impl Actions {
     }
 
     fn say(&mut self, text: String, failed: Vec<(Chosen, Refusal)>, any_moved: bool) {
-        self.outcome =
-            Some(Outcome { text, failed, any_moved, frees: None, made: None, since: Instant::now() });
+        self.outcome = Some(Outcome {
+            text,
+            failed,
+            any_moved,
+            frees: None,
+            in_bin: false,
+            made: None,
+            since: Instant::now(),
+        });
     }
 
     /// Says that there is a new file, with a button that shows it.
@@ -737,6 +759,9 @@ impl Actions {
     /// What goes on or has happened, in front of the panes so that nothing in
     /// them has to move. `middle` is the one in the middle.
     pub fn notice(&mut self, ctx: &egui::Context, middle: egui::Rect, w: Option<&Window>) {
+        if self.outcome.as_mut().is_some_and(|o| o.has_left_bin(w)) {
+            self.outcome = None;
+        }
         if self.moving.is_none() && self.busy.is_none() && self.outcome.is_none() {
             return;
         }
@@ -1061,7 +1086,7 @@ mod tests {
         let rest = w.unaccounted();
         assert!(before > 0 && rest.is_some());
         let mut all = before;
-        for path in [r"Users\Anna\Videos\2022", r"Users\Anna\Videos\2021"] {
+        for path in [r"Users\Anna\Videos\2022", r"Users\Anna\.nuget"] {
             let mut actions = Actions::default();
             let folder = find(&w, path);
             let own = w.disk.bytes(folder);
@@ -1076,12 +1101,17 @@ mod tests {
             assert_eq!(w.in_bin(), Some(all));
             // It has only moved, so as much is in use as before.
             assert_eq!(w.unaccounted(), rest);
-            let outcome = actions.outcome.unwrap();
+            let mut outcome = actions.outcome.unwrap();
             let text = outcome.full_text(Some(&w));
             assert!(text.ends_with(&format!("Emptying it frees {} in all.", size_text(all))), "{text}");
             // Nobody knows what else is in there.
             let text = outcome.full_text(None);
             assert!(text.ends_with(&format!("That frees {} once it is emptied.", size_text(own))), "{text}");
+            // Emptied since, or as good as that.
+            let other = made_up(20_000);
+            assert!(!outcome.has_left_bin(None) && !outcome.has_left_bin(Some(&w)));
+            assert_eq!(outcome.has_left_bin(Some(&other)), own > before);
+            assert_eq!(own > before, path.ends_with("2022"));
         }
         assert!(all > before + (1 << 30));
     }
