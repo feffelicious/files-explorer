@@ -74,7 +74,7 @@ So folders are read at once, and by two threads for each core, but at least 12 a
 
 ## Opening it
 
-The app is not signed with an account at Apple, so macOS stops it the first time. On macOS 15, 26 and 27: try to open it, click Done, and then choose Open Anyway in System Settings, under Privacy & Security. The button is there for about an hour. On macOS 14 and older: Control-click the app and choose Open. From [Apple's guide](https://support.apple.com/guide/mac-help/mh40616/mac) and other pages, read on 2026-12-31. Files made on GitHub's machines are not marked as downloads, so these steps could not be tried there.
+The app is not signed with an account at Apple, so macOS stops it the first time. On macOS 15, 26 and 27: try to open it, click Done, and then choose Open Anyway in System Settings, under Privacy & Security. The button is there for about an hour. On macOS 14 and older: Control-click the app and choose Open. From [Apple's guide](https://support.apple.com/guide/mac-help/mh40616/mac) and other pages, read on 2026-12-31. `mac/look.sh` marks a copy as a download and takes a picture of the warning, which on macOS 26.7 has the buttons Move to Trash and Done. The steps after that were not tried.
 
 ## Trying it on GitHub
 
